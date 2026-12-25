@@ -1,4 +1,5 @@
 import type { ShopSettings } from "#shared/types/backoffice";
+import type { PluginSettings } from "../../utils/settings";
 
 /**
  * Read through the plugin's settings route (shopware-plugin#34): own privilege, ordering switch per
@@ -6,5 +7,9 @@ import type { ShopSettings } from "#shared/types/backoffice";
  */
 export default defineEventHandler(async (event): Promise<ShopSettings> => {
   const channel = await currentSalesChannel(event);
-  return toShopSettings(await adminApi<ShopSettings>(event, `/_action/shopbite/settings/${channel.id}`));
+  return toShopSettings(
+    event,
+    channel,
+    await adminApi<PluginSettings>(event, `/_action/shopbite/settings/${channel.id}`),
+  );
 });

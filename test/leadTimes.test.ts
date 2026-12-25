@@ -65,9 +65,12 @@ beforeEach(() => {
   shopware = { orderingOpen: true, shippingMethods: methods };
 });
 
+/** what the browser gets on top with a plugin that has no timed pause (see pauseUntilTonight.test.ts) */
+const noTimedPause = { pausedUntil: null, canPauseUntilTonight: false };
+
 describe("GET /api/settings", () => {
   it("returns the lead time of every shipping method of the branch", async () => {
-    expect(await get(event)).toEqual({ orderingOpen: true, shippingMethods: methods });
+    expect(await get(event)).toEqual({ orderingOpen: true, ...noTimedPause, shippingMethods: methods });
     expect(calls[0]!.path).toBe(`/_action/shopbite/settings/${channel.id}`);
   });
 
@@ -77,7 +80,7 @@ describe("GET /api/settings", () => {
       shippingMethods: [{ ...methods[0], technicalName: "x", extra: 1 }],
       other: "secret",
     };
-    expect(await get(event)).toEqual({ orderingOpen: false, shippingMethods: [methods[0]] });
+    expect(await get(event)).toEqual({ orderingOpen: false, ...noTimedPause, shippingMethods: [methods[0]] });
   });
 });
 
@@ -92,7 +95,7 @@ describe("PATCH /api/settings", () => {
       },
     ]);
     expect(purges).toEqual([{ layout: true }]);
-    expect(result).toEqual({ orderingOpen: true, shippingMethods: methods });
+    expect(result).toEqual({ orderingOpen: true, ...noTimedPause, shippingMethods: methods });
   });
 
   it.each([

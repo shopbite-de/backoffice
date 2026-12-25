@@ -51,7 +51,7 @@ Installation Pizzeria La Fattoria (ein Dokploy-Stack)
 
 | Bereich | Inhalt | Shopware dahinter | PoC |
 |---|---|---|---|
-| **Heute** | Bestellungen der eigenen Filialen, Fertig/Stornieren, Umsatz, Bestellannahme pausieren | `order`, Zustandsautomat, Plugin-Config | ✔ |
+| **Heute** | Bestellungen der eigenen Filialen, Fertig/Stornieren, Umsatz, Bestellannahme pausieren (auch „Bis heute Abend“, öffnet von selbst wieder) | `order`, Zustandsautomat, Plugin-Config | ✔ |
 | **Speisekarte: Abschnitte** | anlegen, umbenennen, sortieren, ein-/ausblenden, SEO-Titel/-Beschreibung, Adresse im Shop (alte leitet 301 weiter) | `category` (afterCategoryId), `seo_url` (isModified) | ✔ |
 | **Speisekarte: Gericht** | Name, Beschreibung, auf der Karte, Abschnitte, Preis | `product` | ✔ |
 | | Varianten (bis 3 Gruppen, 100 Kombinationen) mit Aufpreis | Konfigurator + Kinder, Aufpreis in `configuratorSetting.price` | ✔ |
@@ -124,7 +124,7 @@ Entscheidungen: Ton nur auf dem Gerät mit offener "Heute"-Seite, abschaltbar. U
 5. Weitere Rollen nach Bedarf (z. B. Fahrer, Filialleitung mit Karte nur für die eigene Filiale).
 
 ### Phase 3: Alltag (S–M)
-- Bon-Ansicht, Push-Benachrichtigung bei neuer Bestellung (PWA). Telefon, Zahlung, Ton und "bis heute Abend pausieren" kommen mit backoffice#28.
+- Bon-Ansicht, Push-Benachrichtigung bei neuer Bestellung (PWA). Telefon, Zahlung und Ton kommen mit backoffice#28, "bis heute Abend pausieren" mit backoffice#36.
 - Restaurant-Kontaktdaten. Feiertage/Betriebsferien kommen mit backoffice#32.
 
 ### Phase 4: Lieferung (M–L)

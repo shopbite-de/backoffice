@@ -9,6 +9,7 @@
   "payment_method:read",
   "sales_channel:read",
   "shipping_method:read",
+  "shopbite_business_hour:read",
   "shopbite_settings:read",
   "shopbite_settings:update",
   "state_machine:read",
