@@ -5,3 +5,5 @@ node_modules
 .env
 
 .idea
+# written by the @nuxt/test-utils module on a test run
+.nuxtrc

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { BellRing, Bike, Clock, MapPin, Phone, Printer, ShoppingBag, Volume2 } from "@lucide/vue";
+import type { VNode } from "vue";
 import type { OrderStatus, OrderSummary, ShippingMethodLeadTime } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "orders" });
@@ -19,18 +20,18 @@ let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
+const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
+// nothing to show for this branch: it could not be read, or the person is back while its save still runs
+const unknown = computed(() => !settings.value);
+
+// The ordering buttons are aria-disabled while saving, never disabled: so they keep the keyboard focus.
+// Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to "Shop wieder öffnen".
 const pauseButton = useTemplateRef("pauseButton");
-async function savePause(change: SettingsChange, message: string) {
-  const id = branch.value;
-  await saveSettings(change, message);
-  await nextTick();
-  // the tapped button was disabled or is gone and dropped the focus: on to pause/open, without scrolling
-  if (branch.value === id && document.activeElement === document.body) {
-    pauseButton.value?.$el.focus({ preventScroll: true });
-  }
+function handFocusOn({ el }: VNode) {
+  if (orderingOpen.value || document.activeElement !== el) return;
+  void nextTick(() => pauseButton.value?.$el.focus({ preventScroll: true }));
 }
 
-const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
 // one time per shipping method of this branch, the usual steps as big buttons
 const shippingMethods = computed(() => settings.value?.shippingMethods ?? []);
 const anyEditable = computed(() => shippingMethods.value.some((m) => m.editable));
@@ -138,24 +139,37 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
     <PasskeyHint />
 
     <section aria-labelledby="annahme">
-      <Card :class="orderingOpen ? 'border-success/40' : 'border-warning-border bg-warning text-warning-foreground'">
+      <Card
+        :class="[
+          !orderingOpen && 'border-warning-border bg-warning text-warning-foreground',
+          orderingOpen && !unknown && 'border-success/40',
+        ]"
+      >
         <CardContent class="space-y-5">
           <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <div class="min-w-0 flex-1 basis-56">
               <h2 id="annahme" class="text-xl font-semibold">
                 {{
-                  orderingOpen
-                    ? "Shop ist offen"
-                    : settings?.pausedUntil
-                      ? `Shop pausiert bis ${settings.pausedUntil}`
-                      : "Shop pausiert"
+                  unknown
+                    ? savingSettings
+                      ? "Änderung wird gespeichert"
+                      : "Shop-Status nicht bekannt"
+                    : orderingOpen
+                      ? "Shop ist offen"
+                      : settings?.pausedUntil
+                        ? `Shop pausiert bis ${settings.pausedUntil}`
+                        : "Shop pausiert"
                 }}
               </h2>
               <p class="pointer-coarse:text-base" :class="orderingOpen ? 'text-muted-foreground' : ''">
                 {{
-                  orderingOpen
-                    ? "Gäste können online bestellen."
-                    : "Gäste sehen die Karte, können aber nicht bestellen."
+                  unknown
+                    ? savingSettings
+                      ? "Gleich steht hier, ob Gäste bestellen können."
+                      : "Bleibt das so, bitte die Seite neu laden."
+                    : orderingOpen
+                      ? "Gäste können online bestellen."
+                      : "Gäste sehen die Karte, können aber nicht bestellen."
                 }}
                 <template v-if="settings?.pausedUntil">Danach öffnet der Shop von selbst.</template>
               </p>
@@ -166,24 +180,31 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 size="lg"
                 class="w-full sm:w-auto"
                 :variant="orderingOpen ? 'outline' : 'default'"
-                :disabled="savingSettings"
+                :aria-disabled="savingSettings"
                 @click="
-                  savePause(
+                  saveSettings(
                     { orderingOpen: !orderingOpen },
                     orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : 'Shop ist wieder offen.',
                   )
                 "
               >
-                {{ orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
+                {{
+                  unknown && savingSettings
+                    ? "Einen Moment"
+                    : orderingOpen
+                      ? "Bestellungen pausieren"
+                      : "Shop wieder öffnen"
+                }}
               </Button>
               <Button
                 v-if="orderingOpen && settings?.canPauseUntilTonight"
                 size="lg"
                 class="w-full sm:w-auto"
                 variant="outline"
-                :disabled="savingSettings"
+                :aria-disabled="savingSettings"
+                @vue:before-unmount="handFocusOn"
                 @click="
-                  savePause({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
+                  saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
                 "
               >
                 Bis heute Abend pausieren
@@ -210,7 +231,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                   size="lg"
                   :variant="isChosen(method, m) ? 'default' : 'outline'"
                   :aria-pressed="isChosen(method, m)"
-                  :disabled="savingSettings"
+                  :aria-disabled="savingSettings"
                   class="min-w-20 tabular-nums"
                   @click="saveLeadTime(method, m)"
                 >
