@@ -11,7 +11,8 @@ export interface SettingsRequest {
   /** the branch the server's session had when the request came in */
   channel: string;
   answer: (settings: Partial<ShopSettings>) => Promise<void>;
-  fail: () => Promise<void>;
+  /** 403 by default, a status that ofetch does not retry */
+  fail: (status?: number) => Promise<void>;
 }
 
 /** Lets everything run that waits for no answer and no clock. */
@@ -51,18 +52,18 @@ export const server = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-vi.stubGlobal("fetch", (input: string | URL | Request, { method = "GET", body }: RequestInit = {}) => {
+vi.stubGlobal("fetch", (input: string | URL | Request, { method = "GET", body, signal }: RequestInit = {}) => {
   const url = input instanceof Request ? input.url : String(input);
   if (!url.endsWith("/api/settings")) return Promise.resolve(json([]));
-  return new Promise<Response>((resolve) => {
+  return new Promise<Response>((resolve, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason));
     const channel = server.branch;
     server.requests.push({
       method,
       body: typeof body === "string" ? JSON.parse(body) : undefined,
       channel,
       answer: (change) => (resolve(json(state(channel, change))), flush()),
-      // a status that ofetch does not retry
-      fail: () => (resolve(json({ statusMessage: "Das hat nicht geklappt" }, 403)), flush()),
+      fail: (status = 403) => (resolve(json({ statusMessage: "Das hat nicht geklappt" }, status)), flush()),
     });
   });
 });
