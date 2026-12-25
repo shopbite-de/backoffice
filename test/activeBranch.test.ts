@@ -13,6 +13,8 @@ const BRANCH_HEADER = "x-backoffice-branch";
 const shopware = {
   /** branches of the logged-in person, null = all */
   bound: null as string[] | null,
+  /** Management, else a role that may only see orders */
+  admin: true,
   /** valid refresh tokens; each works once, like in Shopware */
   refreshTokens: new Set<string>(),
   renewals: 0,
@@ -32,7 +34,8 @@ function answer(path: string, method: string, body: Record<string, unknown>): un
   }
   if (path === "/_info/me") {
     const customFields = { shopbite_sales_channel_ids: shopware.bound };
-    return { data: { username: "chef", firstName: "", lastName: "", admin: true, customFields, aclRoles: [] } };
+    const aclRoles = [{ privileges: ["order:read"] }];
+    return { data: { username: "chef", firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
   }
   if (path === "/search/sales-channel") {
     const filter = (body.filter as { field: string; value: string[] }[]).find((f) => f.field === "id");
@@ -92,10 +95,14 @@ const handle = h3.toWebHandler(
 
 let cookies = new Map<string, string>();
 /** Sends with the cookies of now; `arrive()` is when the browser gets the answer and stores its cookies. */
-function send(method: string, path: string, { body, branch }: { body?: unknown; branch?: string } = {}) {
+function send(
+  method: string,
+  path: string,
+  { body, branch, site = "same-origin" }: { body?: unknown; branch?: string; site?: string } = {},
+) {
   const headers: Record<string, string> = {
     cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; "),
-    "sec-fetch-site": "same-origin",
+    "sec-fetch-site": site,
     "content-type": "application/json",
   };
   if (branch) headers[BRANCH_HEADER] = branch;
@@ -130,7 +137,7 @@ const logIn = () => call("POST", "/api/auth/login", { body: { username: "chef", 
 
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  Object.assign(shopware, { bound: null, renewals: 0, hold: Promise.resolve() });
+  Object.assign(shopware, { bound: null, admin: true, renewals: 0, hold: Promise.resolve() });
   cookies = new Map();
   await logIn();
   await pick(NORD);
@@ -179,6 +186,38 @@ it.each(branchWrites)("refuses $method $path without a branch (page from before 
   const { status } = await call(route.method.toUpperCase(), route.path.replace(":id", ID));
   expect(status).toBe(428);
   expect(shopware.writes).toEqual([]);
+});
+
+describe("the checks see the decoded path", () => {
+  /** The same address with one letter of the segment written as %xx. */
+  const encoded = (path: string, segment: number) => {
+    const parts = path.replace(":id", ID).split("/");
+    parts[segment] = `%${parts[segment]!.charCodeAt(0).toString(16)}${parts[segment]!.slice(1)}`;
+    return parts.join("/");
+  };
+
+  it.each(branchWrites)("$method $path needs a branch", async ({ method, path }) => {
+    expect((await call(method.toUpperCase(), encoded(path, 2))).status).toBe(428);
+    expect((await call(method.toUpperCase(), encoded(path, 1))).status).toBe(428);
+    expect(shopware.writes).toEqual([]);
+  });
+
+  it("the role, the login and the origin count", async () => {
+    shopware.admin = false;
+    shopware.bound = [NORD];
+    await logIn();
+    expect((await call("GET", encoded("/api/menu", 2))).status).toBe(403);
+    expect((await call("GET", encoded("/api/orders/today", 2))).status).toBe(200);
+    const foreign = { body: { id: NORD }, site: "cross-site" };
+    expect((await call("PUT", encoded("/api/channels/active", 1), foreign)).status).toBe(403);
+    await call("POST", "/api/auth/logout");
+    expect((await call("GET", encoded("/api/orders/today", 1))).status).toBe(401);
+  });
+
+  it("a path that cannot be decoded is refused", async () => {
+    expect((await call("GET", "/api/orders/%ff")).status).toBe(400);
+    expect((await call("GET", "/api/orders/%")).status).toBe(400);
+  });
 });
 
 describe("answers that arrive after a switch", () => {
