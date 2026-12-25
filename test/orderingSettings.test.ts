@@ -55,19 +55,40 @@ vi.stubGlobal(
         });
       }),
 );
+/** Nuxt's useAsyncData as far as it matters here: the read started last wins, a failed one leaves no data. */
+let refreshPage: () => Promise<void>;
+vi.stubGlobal("useAsyncData", (_key: string, load: () => Promise<ShopSettings | undefined>) => {
+  const data = vue.shallowRef<ShopSettings>();
+  let latest: Promise<void> | undefined;
+  const refresh = (): Promise<void> => {
+    const read: Promise<void> = Promise.resolve(load())
+      .catch(() => undefined)
+      .then((value) => (read === latest ? void (data.value = value) : latest));
+    return (latest = read);
+  };
+  refreshPage = refresh;
+  return Object.assign(refresh(), { data, refresh });
+});
 const { useOrderingSettings } = await import("../app/composables/useOrderingSettings");
 
-function card(change: Partial<ShopSettings> = {}) {
-  const settings = vue.ref<ShopSettings | undefined>(state("nord", change));
+/** Opens the page on Nord. */
+async function card(change: Partial<ShopSettings> = {}) {
   const branch = vue.ref("nord");
-  const ordering = useOrderingSettings(settings, branch);
-  /** what the header does: the server's session, the shown branch, then the page data again */
-  const switchTo = (id: string, loaded: Partial<ShopSettings> = {}) => {
-    serverBranch = id;
-    branch.value = id;
-    settings.value = state(id, loaded);
+  const opening = useOrderingSettings(branch);
+  await last().answer(change);
+  const ordering = await opening;
+  requests = [];
+  return {
+    ...ordering,
+    message: () => ordering.saveState.value?.message ?? null,
+    /** what the header does: the server's session, the shown branch, then the page data again; returns that read */
+    switchTo: (id: string) => {
+      serverBranch = id;
+      branch.value = id;
+      void refreshPage();
+      return last();
+    },
   };
-  return { settings, ...ordering, message: () => ordering.saveState.value?.message ?? null, switchTo };
 }
 const last = () => requests.at(-1)!;
 
@@ -79,25 +100,25 @@ beforeEach(() => {
 });
 
 describe("saving", () => {
-  it("shows the answer of the save without asking again", async () => {
-    const { settings, save, saving, message } = card();
+  it("reads what is set after the write and shows the message", async () => {
+    const { settings, save, saving, message } = await card();
     const done = save({ pauseUntilTonight: true }, "Pausiert.");
     expect(saving.value).toBe(true);
     expect(last()).toMatchObject({ method: "PATCH", body: { pauseUntilTonight: true } });
+    await last().answer(pausedUntil);
+    expect(last().method).toBe("GET");
+    expect(saving.value).toBe(true);
     await last().answer(pausedUntil);
     await done;
     expect(settings.value).toEqual(state("nord", pausedUntil));
     expect(message()).toBe("Pausiert.");
     expect(saving.value).toBe(false);
-    expect(requests).toHaveLength(1);
   });
 
-  it("reads the state again after a refusal (409) and keeps the reason", async () => {
-    const { settings, save, saving, message } = card();
+  it("does the same after a refusal (409) and keeps the reason", async () => {
+    const { settings, save, saving, message } = await card();
     const done = save({ pauseUntilTonight: true }, "Pausiert.");
     await last().fail();
-    expect(last().method).toBe("GET");
-    expect(saving.value).toBe(true);
     await last().answer(paused);
     await done;
     expect(settings.value).toEqual(state("nord", paused));
@@ -106,7 +127,7 @@ describe("saving", () => {
   });
 
   it("keeps the state when the server does not answer at all", async () => {
-    const { settings, save, saving } = card(pausedUntil);
+    const { settings, save, saving } = await card(pausedUntil);
     const done = save({ orderingOpen: true }, "Offen.");
     await last().fail();
     await last().fail();
@@ -118,92 +139,119 @@ describe("saving", () => {
 
 describe("switching the branch while a save waits", () => {
   it("never shows the answer on the other branch", async () => {
-    const { settings, save, switchTo } = card();
+    const { settings, save, switchTo } = await card();
     const done = save({ orderingOpen: false }, "Pausiert.");
     const patch = last();
-    switchTo("sued");
+    await switchTo("sued").answer({});
     await patch.answer(paused);
     expect(settings.value).toEqual(state("sued"));
-    if (last() !== patch) await last().answer({});
+    await last().answer({});
     await done;
     expect(settings.value).toEqual(state("sued"));
   });
 
-  it("never shows its message or the wait on the other branch, but still on its own", async () => {
-    const { save, saving, message, switchTo } = card();
+  it.each([
+    ["its message", "Pausiert.", (patch: Request) => patch.answer(paused)],
+    ["a refusal", "Das hat nicht geklappt", (patch: Request) => patch.fail()],
+  ])("shows neither the wait nor %s on the other branch, but still on its own", async (_name, text, settle) => {
+    const { save, saving, message, switchTo } = await card();
     const done = save({ orderingOpen: false }, "Pausiert.");
     const patch = last();
-    switchTo("sued");
+    await switchTo("sued").answer({});
     expect(saving.value).toBe(false);
     expect(message()).toBeNull();
-    await patch.answer(paused);
-    if (last() !== patch) await last().answer({});
+    await settle(patch);
+    await last().answer({});
     await done;
     expect(message()).toBeNull();
-    switchTo("nord", paused);
-    expect(message()).toBe("Pausiert.");
-  });
-
-  it("never shows a refusal on the other branch either", async () => {
-    const { settings, save, message, switchTo } = card();
-    const done = save({ pauseUntilTonight: true }, "Pausiert.");
-    const patch = last();
-    switchTo("sued");
-    await patch.fail();
-    if (last() !== patch) await last().answer({});
-    await done;
-    expect(settings.value).toEqual(state("sued"));
-    expect(message()).toBeNull();
-  });
-
-  it("does not show the state read after a refusal when the branch changed during that read", async () => {
-    const { settings, save, switchTo } = card();
-    const done = save({ pauseUntilTonight: true }, "Pausiert.");
-    await last().fail();
-    const read = last();
-    switchTo("sued");
-    await read.answer(paused);
-    await done;
-    expect(settings.value).toEqual(state("sued"));
-  });
-
-  it("reads again when the person is back before the answer: the page may have loaded the old state", async () => {
-    const { settings, save, saving, switchTo } = card();
-    const done = save({ orderingOpen: false }, "Pausiert.");
-    const patch = last();
-    switchTo("sued");
-    switchTo("nord");
-    expect(saving.value).toBe(true);
-    await patch.answer(paused);
-    expect(last().method).toBe("GET");
-    await last().answer(paused);
-    await done;
-    expect(settings.value).toEqual(state("nord", paused));
+    await switchTo("nord").answer(paused);
+    expect(message()).toBe(text);
   });
 
   it("leaves a save on the other branch alone", async () => {
-    const { settings, save, saving, switchTo } = card();
+    const { settings, save, saving, switchTo } = await card();
     const first = save({ orderingOpen: false }, "Pausiert.");
     const north = last();
-    switchTo("sued");
+    await switchTo("sued").answer({});
     const second = save({ pauseUntilTonight: true }, "Bis heute Abend.");
     const south = last();
     await north.answer(paused);
-    const read = last();
+    const before = last();
     expect(saving.value).toBe(true);
     await south.answer(pausedUntil);
-    await second;
+    const after = last();
     // read before the save on this branch, answered after it
-    if (read !== south) await read.answer({});
-    await first;
+    await after.answer(pausedUntil);
+    await before.answer({});
+    await Promise.all([first, second]);
     expect(settings.value).toEqual(state("sued", pausedUntil));
     expect(saving.value).toBe(false);
   });
 });
 
+describe("a page load from before the write", () => {
+  it("does not win when it lands during the read after the save", async () => {
+    const { settings, save, saving, switchTo } = await card();
+    const done = save({ orderingOpen: false }, "Pausiert.");
+    const patch = last();
+    await switchTo("sued").answer({});
+    const pageLoad = switchTo("nord");
+    expect(saving.value).toBe(true);
+    await patch.answer(paused);
+    const reread = last();
+    expect(reread).not.toBe(pageLoad);
+    await pageLoad.answer({});
+    await reread.answer(paused);
+    await done;
+    expect(settings.value).toEqual(state("nord", paused));
+  });
+
+  it("does not win when it lands after the read after the save", async () => {
+    const { settings, save, switchTo } = await card();
+    const done = save({ orderingOpen: false }, "Pausiert.");
+    const patch = last();
+    await switchTo("sued").answer({});
+    const pageLoad = switchTo("nord");
+    await patch.answer(paused);
+    await last().answer(paused);
+    await pageLoad.answer({});
+    await done;
+    expect(settings.value).toEqual(state("nord", paused));
+  });
+
+  it("does not win over a tap made while it was still running", async () => {
+    const { settings, save, switchTo } = await card();
+    const pageLoad = switchTo("sued");
+    const done = save({ orderingOpen: false }, "Pausiert.");
+    const patch = last();
+    await patch.answer(paused);
+    if (last() !== patch) await last().answer(paused);
+    await pageLoad.answer({});
+    await done;
+    expect(settings.value).toEqual(state("sued", paused));
+  });
+});
+
+describe("an answer for another branch than the shown one", () => {
+  it("is not shown: another tab switched the session", async () => {
+    const { settings, message } = await card(pausedUntil);
+    serverBranch = "sued";
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer({});
+    expect(settings.value).toEqual(state("nord", pausedUntil));
+    expect(message()).toBeNull();
+  });
+
+  it("does not keep the old branch's state either when the new one cannot be loaded", async () => {
+    const { settings, switchTo } = await card(paused);
+    await switchTo("sued").fail();
+    expect(settings.value).toBeUndefined();
+  });
+});
+
 describe("while a timed pause is shown", () => {
   it("opens by itself once the server says so", async () => {
-    const { settings, message } = card(pausedUntil);
+    const { settings, message } = await card(pausedUntil);
     await vi.advanceTimersByTimeAsync(POLL);
     await last().answer(pausedUntil);
     expect(message()).toBeNull();
@@ -219,58 +267,38 @@ describe("while a timed pause is shown", () => {
     ["while the shop is open", {}],
     ["during a pause without an end", paused],
   ])("asks for nothing %s", async (_name, change) => {
-    card(change);
+    await card(change);
     await vi.advanceTimersByTimeAsync(3 * POLL);
     expect(requests).toEqual([]);
   });
 
   it("keeps the pause when the server does not answer", async () => {
-    const { settings } = card(pausedUntil);
+    const { settings } = await card(pausedUntil);
     await vi.advanceTimersByTimeAsync(POLL);
     await last().fail();
     expect(settings.value).toEqual(state("nord", pausedUntil));
   });
 
   it("a tap wins over an answer that was on its way", async () => {
-    const { settings, save } = card(pausedUntil);
+    const { settings, save } = await card(pausedUntil);
     await vi.advanceTimersByTimeAsync(POLL);
     const poll = last();
     const done = save({ orderingOpen: true }, "Offen.");
-    await poll.answer(pausedUntil);
+    await last().answer({});
     await last().answer({});
     await done;
-    expect(settings.value).toEqual(state("nord"));
-
-    // the other order: the answer comes after the save is through
-    const pausing = save({ pauseUntilTonight: true }, "Pausiert.");
-    await last().answer(pausedUntil);
-    await pausing;
-    await vi.advanceTimersByTimeAsync(POLL);
-    const late = last();
-    const reopening = save({ orderingOpen: true }, "Offen.");
-    await last().answer({});
-    await reopening;
-    await late.answer(pausedUntil);
+    await poll.answer(pausedUntil);
     expect(settings.value).toEqual(state("nord"));
   });
 
-  it("does not show an answer of the branch left meanwhile", async () => {
-    const { settings, message, switchTo } = card(pausedUntil);
+  it("does not say so for the branch the person switched to meanwhile", async () => {
+    const { settings, message, switchTo } = await card(pausedUntil);
     await vi.advanceTimersByTimeAsync(POLL);
     const poll = last();
-    switchTo("sued", paused);
+    const pageLoad = switchTo("sued");
     await poll.answer({});
-    expect(settings.value).toEqual(state("sued", paused));
-    expect(message()).toBeNull();
-  });
-
-  it("does not say the shop reopened when the answer is the other branch's", async () => {
-    const { settings, message } = card(pausedUntil);
-    // another tab switched the session; this page still shows Nord
-    serverBranch = "sued";
-    await vi.advanceTimersByTimeAsync(POLL);
-    await last().answer({});
-    expect(settings.value).toEqual(state("nord", pausedUntil));
+    await pageLoad.answer({});
+    expect(settings.value).toEqual(state("sued"));
     expect(message()).toBeNull();
   });
 });
