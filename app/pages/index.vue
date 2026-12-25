@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { BellRing, Bike, Clock, MapPin, Phone, Printer, ShoppingBag, Volume2 } from "@lucide/vue";
-import type { OrderStatus, OrderSummary, ShippingMethodLeadTime, ShopSettings } from "#shared/types/backoffice";
+import type { OrderStatus, OrderSummary, ShippingMethodLeadTime } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "orders" });
 const api = useBackofficeApi();
 // feedback where it was tapped, by order id; the ordering card has its own (useOrderingSettings)
 const saves = useSaveState();
 
-const { data: settings } = await useAsyncData("settings", () => api<ShopSettings>("/api/settings"));
+const session = useAuthState();
+const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
+const { settings, save: saveSettings, saving: savingSettings, saveState } = await useOrderingSettings(branch);
 const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", () =>
   api<OrderSummary[]>("/api/orders/today"),
 );
@@ -17,21 +19,15 @@ let timer: ReturnType<typeof setInterval> | undefined;
 onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
-const session = useAuthState();
-const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
-const { save, saving: savingSettings, saveState } = useOrderingSettings(settings, branch);
 const pauseButton = useTemplateRef("pauseButton");
-async function saveSettings(change: SettingsChange, message: string) {
-  const tapped = document.activeElement;
-  const saved = branch.value;
-  await save(change, message);
+async function savePause(change: SettingsChange, message: string) {
+  const id = branch.value;
+  await saveSettings(change, message);
   await nextTick();
-  // the tapped button was disabled or is gone, which drops the focus: back to it, else to pause/open.
-  // Never when the person is somewhere else by now; a change from polling does not come through here.
-  if (document.activeElement !== document.body || branch.value !== saved) return;
-  // Safari does not focus a tapped button; a lead time then stays without focus instead of moving to "pausieren"
-  if (tapped instanceof HTMLButtonElement && tapped.isConnected) tapped.focus();
-  else if (!change.leadTimes) pauseButton.value?.$el.focus();
+  // the tapped button was disabled or is gone and dropped the focus: on to pause/open, without scrolling
+  if (branch.value === id && document.activeElement === document.body) {
+    pauseButton.value?.$el.focus({ preventScroll: true });
+  }
 }
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
@@ -172,7 +168,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 :variant="orderingOpen ? 'outline' : 'default'"
                 :disabled="savingSettings"
                 @click="
-                  saveSettings(
+                  savePause(
                     { orderingOpen: !orderingOpen },
                     orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : 'Shop ist wieder offen.',
                   )
@@ -187,7 +183,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 variant="outline"
                 :disabled="savingSettings"
                 @click="
-                  saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
+                  savePause({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
                 "
               >
                 Bis heute Abend pausieren
