@@ -19,7 +19,7 @@ const AREAS: [prefix: string, capability: Capability][] = [
  * branch names it.
  */
 export default defineEventHandler(async (event) => {
-  const path = getRequestURL(event).pathname;
+  const path = requestPath(event);
   if (!path.startsWith("/api/")) return;
   assertSameOriginWrite(event);
   if (path.startsWith("/api/auth/")) return;

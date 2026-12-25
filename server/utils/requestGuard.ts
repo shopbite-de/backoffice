@@ -1,5 +1,18 @@
 import type { H3Event } from "h3";
 
+/**
+ * The path every check matches: decoded once by h3, the same one the router looks up, without the query.
+ * What cannot be decoded is refused.
+ */
+export function requestPath(event: H3Event): string {
+  try {
+    decodeURIComponent(getRequestURL(event).pathname);
+  } catch {
+    throw createError({ statusCode: 400, statusMessage: "Ungültige Adresse" });
+  }
+  return event.path.split("?")[0]!;
+}
+
 /** Reads change nothing. */
 export const isRead = (method: string) => ["GET", "HEAD"].includes(method.toUpperCase());
 
