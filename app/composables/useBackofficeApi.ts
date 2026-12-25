@@ -3,11 +3,13 @@ import { FetchError } from "ofetch";
 
 /** $fetch against the backoffice server; a lost session goes to the login. */
 export function useBackofficeApi() {
-  const session = useAuthState();
   const stale = useStorefrontStale();
   // untyped on purpose: Nitro's typed routes overflow the type checker here
   const request = $fetch as unknown as (url: string, options?: object) => Promise<unknown>;
-  return async <T>(url: string, options: { method?: string; body?: unknown; query?: Record<string, unknown> } = {}) => {
+  return async <T>(
+    url: string,
+    options: { method?: string; body?: unknown; query?: Record<string, unknown>; timeout?: number } = {},
+  ) => {
     try {
       return (await request(url, {
         ...options,
@@ -18,12 +20,19 @@ export function useBackofficeApi() {
       })) as T;
     } catch (error) {
       if (error instanceof FetchError && error.statusCode === 401) {
-        session.value = { loggedIn: false };
-        await navigateTo("/login");
+        await endSession();
       }
       throw error;
     }
   };
+}
+
+/** To the login; what the last person saved is none of the next one's business. */
+export async function endSession() {
+  useAuthState().value = { loggedIn: false };
+  // a save still on its way reports to the old state, which nobody shows any more
+  clearNuxtState("ordering-saves");
+  await navigateTo("/login");
 }
 
 export function errorMessage(error: unknown): string {

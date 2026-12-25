@@ -1,11 +1,12 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
-import { clearNuxtState, nextTick, useAuthState } from "#imports";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
+import Layout from "../../app/layouts/default.vue";
 import Heute from "../../app/pages/index.vue";
 import type { ShippingMethodLeadTime, ShopSettings } from "../../shared/types/backoffice";
 import { firstRead, flush, paused, pausedUntil, server, type SettingsRequest } from "./server";
 
-/* The keyboard focus on the ordering card: whoever presses Enter twice must not hit another button. */
+/* The ordering card as the person sees and uses it, above all with Enter pressed twice and late answers. */
 const { last } = server;
 const delivery: ShippingMethodLeadTime = {
   id: "a".repeat(32),
@@ -35,6 +36,24 @@ async function press(label: string): Promise<SettingsRequest> {
   return last();
 }
 
+const logIn = (channelId = "nord") => {
+  server.branch = channelId;
+  useAuthState().value = {
+    loggedIn: true,
+    username: "theke",
+    name: "Theke",
+    role: "personal",
+    capabilities: ["orders", "settings"],
+    restaurant: "Mein Restaurant",
+    channels: [
+      { id: "nord", name: "Nord" },
+      { id: "sued", name: "Süd" },
+    ],
+    channelId,
+  };
+};
+const title = () => page.get("#annahme").text();
+
 async function visit(change: Partial<ShopSettings>) {
   const mounting = mountSuspended(Heute, { attachTo: document.body });
   await firstRead(mounting);
@@ -45,16 +64,7 @@ async function visit(change: Partial<ShopSettings>) {
 beforeEach(async () => {
   clearNuxtState();
   server.reset();
-  useAuthState().value = {
-    loggedIn: true,
-    username: "theke",
-    name: "Theke",
-    role: "personal",
-    capabilities: ["orders", "settings"],
-    restaurant: "Mein Restaurant",
-    channels: [{ id: "nord", name: "Nord" }],
-    channelId: "nord",
-  };
+  logIn();
   await visit(open);
 });
 afterEach(() => page.unmount());
@@ -122,3 +132,92 @@ it("shows what the save answered when nothing can be read afterwards", async () 
   await settle();
   expect(page.get("#annahme").text()).toBe("Shop pausiert bis 22:00");
 });
+
+it("shows and changes nothing after a switch until the new branch has answered", async () => {
+  logIn("sued");
+  void refreshNuxtData();
+  await settle();
+  const read = last();
+  expect(title()).toBe("Shop-Status wird geladen");
+  expect(page.text()).not.toContain("45 Min.");
+  for (const b of page.get("section").findAll("button")) (b.element as HTMLElement).click();
+  await settle();
+  expect(last()).toBe(read);
+  await read.answer({ ...open, ...pausedUntil });
+  await settle();
+  expect(title()).toBe("Shop pausiert bis 22:00");
+  expect(button("Shop wieder öffnen").getAttribute("aria-disabled")).toBe("false");
+});
+
+it("changes nothing while the settings could not be read", async () => {
+  logIn("sued");
+  void refreshNuxtData();
+  await last().fail();
+  await settle();
+  const read = last();
+  expect(title()).toBe("Shop-Status nicht bekannt");
+  page.get("section button").element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await settle();
+  expect(last()).toBe(read);
+});
+
+it("stays blocked during the read after a refused save when the person is back", async () => {
+  const save = await press("Bis heute Abend pausieren");
+  page.unmount();
+  await flush();
+  page = await mountSuspended(Heute, { attachTo: document.body });
+  await save.fail();
+  await settle();
+  const read = last();
+  expect(read).not.toBe(save);
+  expect(title()).toBe("Shop-Status wird geladen");
+  page.get<HTMLElement>("section button").element.click();
+  await settle();
+  expect(last()).toBe(read);
+  await read.answer(paused);
+  await settle();
+  expect(title()).toBe("Shop pausiert");
+});
+
+it("never scrolls to the button that has or gets the focus", async () => {
+  const save = await press("Bis heute Abend pausieren");
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  await save.fail();
+  await last().answer(open);
+  await settle();
+  // it never lost the focus
+  expect(focus).not.toHaveBeenCalled();
+  button("Bis heute Abend pausieren").click();
+  await settle();
+  await last().answer(pausedUntil);
+  await settle();
+  expect(focused()).toBe("Shop wieder öffnen");
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  focus.mockRestore();
+});
+
+it.each([
+  ["the session had ended (401)", (save: SettingsRequest) => save.fail(401)],
+  ["the person logged out, then it failed", (save: SettingsRequest) => logOut().then(() => save.fail())],
+  ["it failed, then the person logged out", (save: SettingsRequest) => save.fail().then(logOut)],
+])("shows no message of a save from before the login: %s", async (_name, end) => {
+  const save = await press("Bis heute Abend pausieren");
+  page.unmount();
+  await flush();
+  await end(save);
+  await settle();
+  expect(useAuthState().value).toEqual({ loggedIn: false });
+  logIn();
+  await visit(open);
+  expect(title()).toBe("Shop ist offen");
+  expect(page.text()).not.toContain("Das hat nicht geklappt");
+});
+async function logOut() {
+  const layout = await mountSuspended(Layout);
+  await layout
+    .findAll("button")
+    .find((b) => b.text().includes("Abmelden"))!
+    .trigger("click");
+  await flush();
+  layout.unmount();
+}

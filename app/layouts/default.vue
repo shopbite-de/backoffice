@@ -31,8 +31,7 @@ watch(
 
 async function logout() {
   await $fetch("/api/auth/logout", { method: "POST" });
-  session.value = { loggedIn: false };
-  await navigateTo("/login");
+  await endSession();
 }
 
 // menu, hours and settings belong to one branch; reload the page data after a switch

@@ -105,6 +105,23 @@ describe("saving", () => {
   });
 });
 
+it("a save without an answer ends as a failed one, and the settings are read again", async () => {
+  const { settings, save, saving, message } = await card();
+  const done = save({ pauseUntilTonight: true }, "Pausiert.");
+  const patch = last();
+  await vi.advanceTimersByTimeAsync(29_000);
+  expect(saving.value).toBe(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await flush();
+  expect(saving.value).toBe(false);
+  expect(message()).toBe("Das hat nicht geklappt");
+  expect(last()).not.toBe(patch);
+  // the write had gone through after all
+  await last().answer(pausedUntil);
+  await done;
+  expect(settings.value).toEqual(state("nord", pausedUntil));
+});
+
 describe("switching the branch while a save waits", () => {
   it("never shows the answer on the other branch", async () => {
     const { settings, save, switchTo } = await card();
@@ -281,6 +298,15 @@ describe("while a timed pause is shown", () => {
     expect(message()).toBe("Shop ist wieder offen.");
     await vi.advanceTimersByTimeAsync(3 * POLL);
     expect(server.requests).toHaveLength(2);
+  });
+
+  it("asks again for settings that could not be read", async () => {
+    const { settings, message, switchTo } = await card();
+    await switchTo("sued").fail();
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer({});
+    expect(settings.value).toEqual(state("sued"));
+    expect(message()).toBeNull();
   });
 
   it.each([

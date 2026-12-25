@@ -10,7 +10,13 @@ const saves = useSaveState();
 
 const session = useAuthState();
 const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
-const { settings, save: saveSettings, saving: savingSettings, saveState } = await useOrderingSettings(branch);
+const {
+  settings,
+  loading: loadingSettings,
+  save: saveSettings,
+  saving: savingSettings,
+  saveState,
+} = await useOrderingSettings(branch);
 const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", () =>
   api<OrderSummary[]>("/api/orders/today"),
 );
@@ -21,10 +27,17 @@ onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
-// nothing to show for this branch: it could not be read, or the person is back while its save still runs
-const unknown = computed(() => !settings.value);
+// nothing to show for this branch (yet): then nothing can be changed either
+const unknown = computed(() => {
+  if (settings.value) return null;
+  const hint = "Gleich steht hier, ob Gäste bestellen können.";
+  if (savingSettings.value) return { title: "Änderung wird gespeichert", hint };
+  if (loadingSettings.value) return { title: "Shop-Status wird geladen", hint };
+  return { title: "Shop-Status nicht bekannt", hint: "Bleibt das so, bitte die Seite neu laden." };
+});
+const blocked = computed(() => savingSettings.value || !!unknown.value);
 
-// The ordering buttons are aria-disabled while saving, never disabled: so they keep the keyboard focus.
+// The ordering buttons are aria-disabled while blocked, never disabled: so they keep the keyboard focus.
 // Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to "Shop wieder öffnen".
 const pauseButton = useTemplateRef("pauseButton");
 function handFocusOn({ el }: VNode) {
@@ -151,9 +164,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
               <h2 id="annahme" class="text-xl font-semibold">
                 {{
                   unknown
-                    ? savingSettings
-                      ? "Änderung wird gespeichert"
-                      : "Shop-Status nicht bekannt"
+                    ? unknown.title
                     : orderingOpen
                       ? "Shop ist offen"
                       : settings?.pausedUntil
@@ -164,9 +175,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
               <p class="pointer-coarse:text-base" :class="orderingOpen ? 'text-muted-foreground' : ''">
                 {{
                   unknown
-                    ? savingSettings
-                      ? "Gleich steht hier, ob Gäste bestellen können."
-                      : "Bleibt das so, bitte die Seite neu laden."
+                    ? unknown.hint
                     : orderingOpen
                       ? "Gäste können online bestellen."
                       : "Gäste sehen die Karte, können aber nicht bestellen."
@@ -180,7 +189,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 size="lg"
                 class="w-full sm:w-auto"
                 :variant="orderingOpen ? 'outline' : 'default'"
-                :aria-disabled="savingSettings"
+                :aria-disabled="blocked"
                 @click="
                   saveSettings(
                     { orderingOpen: !orderingOpen },
@@ -188,20 +197,14 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                   )
                 "
               >
-                {{
-                  unknown && savingSettings
-                    ? "Einen Moment"
-                    : orderingOpen
-                      ? "Bestellungen pausieren"
-                      : "Shop wieder öffnen"
-                }}
+                {{ unknown ? "Einen Moment" : orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
               </Button>
               <Button
                 v-if="orderingOpen && settings?.canPauseUntilTonight"
                 size="lg"
                 class="w-full sm:w-auto"
                 variant="outline"
-                :aria-disabled="savingSettings"
+                :aria-disabled="blocked"
                 @vue:before-unmount="handFocusOn"
                 @click="
                   saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
@@ -231,7 +234,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                   size="lg"
                   :variant="isChosen(method, m) ? 'default' : 'outline'"
                   :aria-pressed="isChosen(method, m)"
-                  :aria-disabled="savingSettings"
+                  :aria-disabled="blocked"
                   class="min-w-20 tabular-nums"
                   @click="saveLeadTime(method, m)"
                 >
