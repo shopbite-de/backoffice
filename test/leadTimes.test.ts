@@ -66,7 +66,7 @@ beforeEach(() => {
 });
 
 /** what the browser gets on top with a plugin that has no timed pause (see pauseUntilTonight.test.ts) */
-const noTimedPause = { pausedUntil: null, canPauseUntilTonight: false };
+const noTimedPause = { channelId: channel.id, pausedUntil: null, canPauseUntilTonight: false };
 
 describe("GET /api/settings", () => {
   it("returns the lead time of every shipping method of the branch", async () => {

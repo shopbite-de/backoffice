@@ -77,6 +77,9 @@ function closings(hours: Interval[], day: number, timeZone: string): number[] {
 /**
  * The end of today's last opening interval in the shop's time zone, or midnight when today has none
  * left. While an interval of yesterday still runs (after midnight), "tonight" is that one.
+ *
+ * Left out: the plugin does not count yesterday's interval when yesterday was a holiday. Staff may not
+ * read holidays, and the case only makes a pause started in those few hours end when that interval closes.
  */
 export function endOfTonight(hours: Interval[], timeZone: string, now: Date): Date {
   const wall = wallClock(now.getTime(), timeZone);

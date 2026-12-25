@@ -51,7 +51,7 @@ Installation Pizzeria La Fattoria (ein Dokploy-Stack)
 
 | Bereich | Inhalt | Shopware dahinter | PoC |
 |---|---|---|---|
-| **Heute** | Bestellungen der eigenen Filialen, Fertig/Stornieren, Umsatz, Bestellannahme pausieren (auch „Bis heute Abend“, öffnet von selbst wieder) | `order`, Zustandsautomat, Plugin-Config | ✔ |
+| **Heute** | Bestellungen der eigenen Filialen, Fertig/Stornieren, Umsatz, Bestellannahme pausieren (auch „Bis heute Abend pausieren“, öffnet von selbst wieder) | `order`, Zustandsautomat, Plugin-Config | ✔ |
 | **Speisekarte: Abschnitte** | anlegen, umbenennen, sortieren, ein-/ausblenden, SEO-Titel/-Beschreibung, Adresse im Shop (alte leitet 301 weiter) | `category` (afterCategoryId), `seo_url` (isModified) | ✔ |
 | **Speisekarte: Gericht** | Name, Beschreibung, auf der Karte, Abschnitte, Preis | `product` | ✔ |
 | | Varianten (bis 3 Gruppen, 100 Kombinationen) mit Aufpreis | Konfigurator + Kinder, Aufpreis in `configuratorSetting.price` | ✔ |

@@ -75,6 +75,8 @@ export interface ShippingMethodLeadTime {
 }
 
 export interface ShopSettings {
+  /** the branch these settings belong to: a late answer must not show on another branch's card */
+  channelId: string;
   /** guests can order now (within the opening hours); false while a pause with or without an end runs */
   orderingOpen: boolean;
   /** when a timed pause ends, ready to show ("22:00", "morgen 02:00", shop time zone); null = no timed pause */

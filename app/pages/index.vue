@@ -19,7 +19,20 @@ onBeforeUnmount(() => clearInterval(timer));
 
 const session = useAuthState();
 const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
-const { save: saveSettings, saving: savingSettings, saveState } = useOrderingSettings(settings, branch);
+const { save, saving: savingSettings, saveState } = useOrderingSettings(settings, branch);
+const pauseButton = useTemplateRef("pauseButton");
+async function saveSettings(change: SettingsChange, message: string) {
+  const tapped = document.activeElement;
+  const saved = branch.value;
+  await save(change, message);
+  await nextTick();
+  // the tapped button was disabled or is gone, which drops the focus: back to it, else to pause/open.
+  // Never when the person is somewhere else by now; a change from polling does not come through here.
+  if (document.activeElement !== document.body || branch.value !== saved) return;
+  // Safari does not focus a tapped button; a lead time then stays without focus instead of moving to "pausieren"
+  if (tapped instanceof HTMLButtonElement && tapped.isConnected) tapped.focus();
+  else if (!change.leadTimes) pauseButton.value?.$el.focus();
+}
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
 // one time per shipping method of this branch, the usual steps as big buttons
@@ -153,6 +166,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
             </div>
             <div class="flex w-full flex-wrap gap-2 sm:w-auto">
               <Button
+                ref="pauseButton"
                 size="lg"
                 class="w-full sm:w-auto"
                 :variant="orderingOpen ? 'outline' : 'default'"
@@ -176,7 +190,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                   saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
                 "
               >
-                Bis heute Abend<span class="sr-only"> pausieren</span>
+                Bis heute Abend pausieren
               </Button>
             </div>
           </div>
