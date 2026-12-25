@@ -4,7 +4,7 @@ import type { OrderStatus, OrderSummary, ShippingMethodLeadTime, ShopSettings } 
 
 definePageMeta({ capability: "orders" });
 const api = useBackofficeApi();
-// feedback where it was tapped: "settings" for the ordering card, the order id for each order
+// feedback where it was tapped, by order id; the ordering card has its own (useOrderingSettings)
 const saves = useSaveState();
 
 const { data: settings } = await useAsyncData("settings", () => api<ShopSettings>("/api/settings"));
@@ -14,41 +14,12 @@ const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", ()
 
 // new orders arrive without a reload; the kitchen tablet stays on this page
 let timer: ReturnType<typeof setInterval> | undefined;
-onMounted(
-  () =>
-    (timer = setInterval(() => {
-      refreshOrders();
-      watchTimedPause();
-    }, 20_000)),
-);
+onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
-const savingSettings = ref(false);
-type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true; leadTimes?: Record<string, number> };
-async function saveSettings(change: SettingsChange, message: string) {
-  savingSettings.value = true;
-  const saved = await saves.run(
-    "settings",
-    async () => (settings.value = await api<ShopSettings>("/api/settings", { method: "PATCH", body: change })),
-    message,
-  );
-  // refused, maybe because somebody else changed it: show what is set now
-  if (!saved) settings.value = (await loadSettings()) ?? settings.value;
-  savingSettings.value = false;
-}
-/** null when the server does not answer: the card then keeps what it shows instead of claiming "offen" */
-const loadSettings = () => api<ShopSettings>("/api/settings").catch(() => null);
-
-// a timed pause ends by itself: ask the server, the clock of this device does not count
-async function watchTimedPause() {
-  const shown = settings.value;
-  if (!shown?.pausedUntil || savingSettings.value) return;
-  const fresh = await loadSettings();
-  // a tap in the meantime is newer than this answer
-  if (!fresh || savingSettings.value || settings.value !== shown) return;
-  settings.value = fresh;
-  if (fresh.orderingOpen) saves.set("settings", { kind: "saved", message: "Shop ist wieder offen." });
-}
+const session = useAuthState();
+const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
+const { save: saveSettings, saving: savingSettings, saveState } = useOrderingSettings(settings, branch);
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
 // one time per shipping method of this branch, the usual steps as big buttons
@@ -136,7 +107,6 @@ const grouped = computed(() =>
 const active = computed(() => grouped.value.filter((g) => g.status === "neu" || g.status === "in_arbeit"));
 const done = computed(() => grouped.value.filter((g) => g.status === "fertig" || g.status === "storniert"));
 
-const session = useAuthState();
 const multiChannel = computed(() => session.value?.loggedIn && session.value.channels.length > 1);
 const revenue = computed(() =>
   (orders.value ?? []).filter((o) => o.status !== "storniert").reduce((sum, o) => sum + o.total, 0),
@@ -256,7 +226,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
           <p v-if="anyEditable" class="text-sm text-muted-foreground pointer-coarse:text-base">
             Die Zeit gehört zur Versandart und gilt in jeder Filiale, die sie anbietet.
           </p>
-          <SaveStatus :state="saves.state('settings')" />
+          <SaveStatus :state="saveState" />
         </CardContent>
       </Card>
     </section>
