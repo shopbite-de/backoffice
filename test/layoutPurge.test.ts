@@ -17,6 +17,7 @@ vi.stubGlobal("readValidBody", async (_event: unknown, schema: { parse: (v: unkn
 vi.stubGlobal("getRouterParam", () => holiday.id);
 vi.stubGlobal("createError", (input: { statusMessage?: string }) => new Error(input.statusMessage));
 vi.stubGlobal("toShopSettings", (await import("../server/utils/settings")).toShopSettings);
+vi.stubGlobal("endOfTonight", () => new Date("2026-11-16T21:00:00Z"));
 vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("loadBusinessHours", async () => ({ channel, hours: [] }));
 vi.stubGlobal("loadHolidays", async () => ({ channel, holidays: [holiday] }));
@@ -33,6 +34,7 @@ type Handler = (event: never) => Promise<unknown>;
 const load = async (path: string) => (await import(path)).default as Handler;
 const writes: [string, Handler, unknown][] = [
   ["settings", await load("../server/api/settings/index.patch"), { orderingOpen: false }],
+  ["pause until tonight", await load("../server/api/settings/index.patch"), { pauseUntilTonight: true }],
   [
     "hours",
     await load("../server/api/hours/index.put"),

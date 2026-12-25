@@ -7,25 +7,47 @@ const api = useBackofficeApi();
 // feedback where it was tapped: "settings" for the ordering card, the order id for each order
 const saves = useSaveState();
 
-const { data: settings, refresh: refreshSettings } = await useAsyncData("settings", () =>
-  api<ShopSettings>("/api/settings"),
-);
+const { data: settings } = await useAsyncData("settings", () => api<ShopSettings>("/api/settings"));
 const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", () =>
   api<OrderSummary[]>("/api/orders/today"),
 );
 
 // new orders arrive without a reload; the kitchen tablet stays on this page
 let timer: ReturnType<typeof setInterval> | undefined;
-onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
+onMounted(
+  () =>
+    (timer = setInterval(() => {
+      refreshOrders();
+      watchTimedPause();
+    }, 20_000)),
+);
 onBeforeUnmount(() => clearInterval(timer));
 
 const savingSettings = ref(false);
-type SettingsChange = { orderingOpen?: boolean; leadTimes?: Record<string, number> };
+type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true; leadTimes?: Record<string, number> };
 async function saveSettings(change: SettingsChange, message: string) {
   savingSettings.value = true;
-  await saves.run("settings", () => api("/api/settings", { method: "PATCH", body: change }), message);
-  await refreshSettings();
+  const saved = await saves.run(
+    "settings",
+    async () => (settings.value = await api<ShopSettings>("/api/settings", { method: "PATCH", body: change })),
+    message,
+  );
+  // refused, maybe because somebody else changed it: show what is set now
+  if (!saved) settings.value = (await loadSettings()) ?? settings.value;
   savingSettings.value = false;
+}
+/** null when the server does not answer: the card then keeps what it shows instead of claiming "offen" */
+const loadSettings = () => api<ShopSettings>("/api/settings").catch(() => null);
+
+// a timed pause ends by itself: ask the server, the clock of this device does not count
+async function watchTimedPause() {
+  const shown = settings.value;
+  if (!shown?.pausedUntil || savingSettings.value) return;
+  const fresh = await loadSettings();
+  // a tap in the meantime is newer than this answer
+  if (!fresh || savingSettings.value || settings.value !== shown) return;
+  settings.value = fresh;
+  if (fresh.orderingOpen) saves.set("settings", { kind: "saved", message: "Shop ist wieder offen." });
 }
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
@@ -142,7 +164,13 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
           <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <div class="min-w-0 flex-1 basis-56">
               <h2 id="annahme" class="text-xl font-semibold">
-                {{ orderingOpen ? "Shop ist offen" : "Shop pausiert" }}
+                {{
+                  orderingOpen
+                    ? "Shop ist offen"
+                    : settings?.pausedUntil
+                      ? `Shop pausiert bis ${settings.pausedUntil}`
+                      : "Shop pausiert"
+                }}
               </h2>
               <p class="pointer-coarse:text-base" :class="orderingOpen ? 'text-muted-foreground' : ''">
                 {{
@@ -150,22 +178,37 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                     ? "Gäste können online bestellen."
                     : "Gäste sehen die Karte, können aber nicht bestellen."
                 }}
+                <template v-if="settings?.pausedUntil">Danach öffnet der Shop von selbst.</template>
               </p>
             </div>
-            <Button
-              size="lg"
-              class="w-full sm:w-auto"
-              :variant="orderingOpen ? 'outline' : 'default'"
-              :disabled="savingSettings"
-              @click="
-                saveSettings(
-                  { orderingOpen: !orderingOpen },
-                  orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : 'Shop ist wieder offen.',
-                )
-              "
-            >
-              {{ orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
-            </Button>
+            <div class="flex w-full flex-wrap gap-2 sm:w-auto">
+              <Button
+                size="lg"
+                class="w-full sm:w-auto"
+                :variant="orderingOpen ? 'outline' : 'default'"
+                :disabled="savingSettings"
+                @click="
+                  saveSettings(
+                    { orderingOpen: !orderingOpen },
+                    orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : 'Shop ist wieder offen.',
+                  )
+                "
+              >
+                {{ orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
+              </Button>
+              <Button
+                v-if="orderingOpen && settings?.canPauseUntilTonight"
+                size="lg"
+                class="w-full sm:w-auto"
+                variant="outline"
+                :disabled="savingSettings"
+                @click="
+                  saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
+                "
+              >
+                Bis heute Abend<span class="sr-only"> pausieren</span>
+              </Button>
+            </div>
           </div>
 
           <div

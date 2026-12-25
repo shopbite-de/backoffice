@@ -16,6 +16,7 @@ const settingsCalls: (string[] | null)[] = [];
 vi.stubGlobal("useRuntimeConfig", () => ({ salesChannels: "" }));
 vi.stubGlobal("createError", (input: unknown) => input);
 vi.stubGlobal("useShopwareSession", async () => ({ data: user }));
+vi.stubGlobal("shopTimeZone", (await import("../server/utils/orderingPause")).shopTimeZone);
 vi.stubGlobal("adminSearch", async () => ({
   data: Object.keys(CHANNELS)
     .filter((id) => !user.channelIds || user.channelIds.includes(id))
@@ -25,6 +26,8 @@ vi.stubGlobal("adminSearch", async () => ({
       navigationCategoryId: `nav-${id}`,
       currencyId: "c",
       languageId: "l",
+      // Shopware 6.7.13+; older ones do not send the field
+      ...(id === "nord" ? { businessTimeZone: "Europe/Lisbon" } : {}),
     })),
 }));
 // the plugin answers only with the branches of the calling person
@@ -70,5 +73,16 @@ describe("menu category cache", () => {
     (CHANNELS.sued as { menuCategoryId?: string }).menuCategoryId = undefined;
     expect(await menus()).toEqual({ nord: "menu-nord", sued: "nav-sued" });
     CHANNELS.sued.menuCategoryId = saved;
+  });
+});
+
+describe("time zone", () => {
+  it("is the branch's business time zone, Europe/Berlin without one", async () => {
+    user = { channelIds: null };
+    const channels = await restaurantChannels({} as never);
+    expect(channels.map((c) => [c.id, c.timeZone])).toEqual([
+      ["nord", "Europe/Lisbon"],
+      ["sued", "Europe/Berlin"],
+    ]);
   });
 });

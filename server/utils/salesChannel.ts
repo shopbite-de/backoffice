@@ -7,6 +7,8 @@ export interface SalesChannel {
   currencyId: string;
   languageId: string;
   menuCategoryId: string;
+  /** the shop's wall clock, for "today" and "tonight" */
+  timeZone: string;
 }
 
 interface SalesChannelRow {
@@ -15,6 +17,7 @@ interface SalesChannelRow {
   navigationCategoryId: string;
   currencyId: string;
   languageId: string;
+  businessTimeZone?: string | null; // Shopware 6.7.13+
 }
 
 /** NUXT_SALES_CHANNELS: "channelId:menuCategoryId,..." (menu category optional, the plugin configuration knows it). */
@@ -83,7 +86,7 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
   const result = await adminSearch<SalesChannelRow>(event, "sales-channel", {
     filter,
     includes: {
-      sales_channel: ["id", "translated", "navigationCategoryId", "currencyId", "languageId"],
+      sales_channel: ["id", "translated", "navigationCategoryId", "currencyId", "languageId", "businessTimeZone"],
     },
   });
   const menus = await pluginMenuCategories(
@@ -102,6 +105,7 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
       // NUXT_SALES_CHANNELS wins, then the plugin configuration, then the navigation category
       menuCategoryId:
         configured.find((c) => c.id === row.id)?.menuCategoryId ?? menus[row.id] ?? row.navigationCategoryId,
+      timeZone: shopTimeZone(row.businessTimeZone),
     }));
 }
 
