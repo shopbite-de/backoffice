@@ -51,15 +51,21 @@ export const server = {
   data: {} as Record<string, (branch: string) => unknown>,
   /** paths whose answers wait, after the server has done its part */
   hold: new Map<string, Promise<unknown>>(),
+  refusal: "Andere Filiale aktiv",
+  failure: "Das hat nicht geklappt",
   last: () => server.requests.at(-1)!,
   reset() {
     server.branch = "nord";
-    Object.assign(server, { requests: [], calls: [], data: {}, hold: new Map() });
+    Object.assign(server, { requests: [], calls: [], data: {}, hold: new Map(), failure: "Das hat nicht geklappt" });
   },
 };
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+/** `named`: the server confirms the branch of the request */
+const json = (body: unknown, status = 200, named: string | null = null) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...(named ? { [BRANCH_HEADER]: named } : {}) },
+  });
 
 export const BRANCHES = [
   { id: "nord", name: "Nord" },
@@ -76,7 +82,7 @@ export const loggedIn = (channelId: string): AuthState => ({
   channelId,
 });
 const refused = (active: string) =>
-  json({ statusMessage: "Andere Filiale aktiv", data: { branch: BRANCHES.find((b) => b.id === active) } }, 412);
+  json({ statusMessage: server.refusal, data: { branch: BRANCHES.find((b) => b.id === active) } }, 412);
 
 vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
   const { method = "GET", body, signal } = init;
@@ -90,7 +96,7 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
     const active = server.branch;
     const answer = server.data[path]?.(active) ?? (path === "/api/auth/session" ? loggedIn(active) : []);
     await server.hold.get(path);
-    return elsewhere ? refused(active) : answer instanceof Response ? answer : json(answer);
+    return answer instanceof Response ? answer : elsewhere ? refused(active) : json(answer, 200, named);
   }
   return new Promise<Response>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
@@ -100,8 +106,8 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
       method,
       body: typeof body === "string" ? JSON.parse(body) : undefined,
       channel,
-      answer: (change) => (resolve(elsewhere ? refused(channel) : json(state(channel, change))), flush()),
-      fail: (status = 403) => (resolve(json({ statusMessage: "Das hat nicht geklappt" }, status)), flush()),
+      answer: (change) => (resolve(elsewhere ? refused(channel) : json(state(channel, change), 200, named)), flush()),
+      fail: (status = 403) => (resolve(json({ statusMessage: server.failure }, status)), flush()),
     });
   });
 });

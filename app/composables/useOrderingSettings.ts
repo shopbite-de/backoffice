@@ -28,7 +28,9 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | re-read answered        | → known                                                                           |
  * | re-read failed          | stays unconfirmed; the next poll that succeeds ends it                            |
  * | server: the session is  | → elsewhere, for a read as for a save (another tab switched it). Nothing was      |
- * | on another branch       | changed, and nothing is read again for it. The layout asks which branch to show   |
+ * | on another branch       | changed, so it is not read again at once. The layout asks which branch to show    |
+ * | elsewhere: read         | → known (it was switched back). Only an answer in which the server confirms the   |
+ * | answered                | branch counts, never one of a route that did not check it                         |
  * | elsewhere: stay here    | the state from before, and it is read again at once                               |
  * | elsewhere: go there     | a branch switch                                                                   |
  * | branch picked           | → unknown until the server has confirmed it. Not confirmed: as it was, read again |
@@ -128,7 +130,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
           if (sameSession()) put({ settings: answer, confirmed: true });
         } catch (error) {
           // maybe the write went through, or somebody else changed it; refused for its branch it did neither
-          refused = isOtherBranch(error);
+          refused = !!otherBranch(error);
           if (!refused && sameSession() && data.value?.settings.channelId === id)
             put({ ...data.value, confirmed: false });
           throw error;

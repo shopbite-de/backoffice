@@ -78,7 +78,8 @@ async function pluginMenuCategories(event: H3Event, channelIds: string[]): Promi
  */
 export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]> {
   const configured = configuredChannels();
-  const { channelIds } = (await useShopwareSession(event)).data;
+  const session = await useShopwareSession(event);
+  const { channelIds } = session.data;
   const listed = configured.map((c) => c.id);
   const filter: Record<string, unknown>[] = listed.length
     ? [{ type: "equalsAny", field: "id", value: listed }]
@@ -90,12 +91,15 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
       sales_channel: ["id", "translated", "navigationCategoryId", "currencyId", "languageId", "businessTimeZone"],
     },
   });
+  // the search may have renewed the token, and with it the person's branches
+  const allowed = session.data.channelIds;
+  const rows = result.data.filter((row) => !allowed || allowed.includes(row.id));
   const menus = await pluginMenuCategories(
     event,
-    result.data.map((row) => row.id),
+    rows.map((row) => row.id),
   );
   const order = (id: string) => (listed.includes(id) ? listed.indexOf(id) : 0);
-  return result.data
+  return rows
     .sort((a, b) => order(a.id) - order(b.id))
     .map((row) => ({
       id: row.id,
@@ -132,14 +136,20 @@ export async function currentSalesChannel(event: H3Event): Promise<SalesChannel>
   return channel;
 }
 
-/** Every write of a branch has to name it, also where the handler itself needs no channel. */
-export async function assertNamedBranch(event: H3Event) {
-  if (!getRequestHeader(event, BRANCH_HEADER)) {
-    // a page from before an update of the backoffice
+/**
+ * Runs before every route of a branch (auth middleware), also where the handler itself needs no channel: a request that
+ * names its branch gets it confirmed in the same header or is refused, and a write has to name one.
+ */
+export async function assertBranch(event: H3Event) {
+  if (getRequestHeader(event, BRANCH_HEADER)) {
+    setResponseHeader(event, BRANCH_HEADER, (await currentSalesChannel(event)).id);
+    return;
+  }
+  // a page from before an update of the backoffice; with a single branch there is no other one to hit
+  if (!isRead(event.method) && (await restaurantChannels(event)).length > 1) {
     throw createError({
       statusCode: 428,
       statusMessage: "Nicht gespeichert, das Backoffice wurde aktualisiert. Bitte die Seite neu laden.",
     });
   }
-  await currentSalesChannel(event);
 }

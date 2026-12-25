@@ -122,7 +122,7 @@ function send(
         if (value) cookies.set(name!, value);
         else cookies.delete(name!);
       }
-      return { status: response.status, json: await response.json() };
+      return { status: response.status, json: await response.json(), confirmed: response.headers.get(BRANCH_HEADER) };
     },
   };
 }
@@ -144,10 +144,10 @@ beforeEach(async () => {
   shopware.writes = [];
 });
 
-/** Every write of a branch, found in server/api: a new one is checked here without being added. */
-const branchWrites = routes.filter(
-  ({ path, method }) => method !== "get" && !/^\/api\/(auth|channels|passkeys|orders)(\/|$)/.test(path),
-);
+/** Every route of a branch, found in server/api: a new one is checked here without being added. */
+const branchRoutes = routes.filter(({ path }) => !/^\/api\/(auth|channels|passkeys|orders)(\/|$)/.test(path));
+const branchWrites = branchRoutes.filter(({ method }) => method !== "get");
+const branchReads = branchRoutes.filter(({ method }) => method === "get");
 
 describe("two tabs, the second one has switched to Süd", () => {
   it("a pause in the first tab pauses neither branch and says which one is active", async () => {
@@ -165,14 +165,14 @@ describe("two tabs, the second one has switched to Süd", () => {
     expect(shopware.writes).toEqual([]);
   });
 
-  it.each(["/api/settings", "/api/hours", "/api/holidays", "/api/menu", "/api/sections", "/api/dishes/options"])(
-    "does not answer GET %s for Nord with Süd",
-    async (path) => {
-      await pick(SUED);
-      expect((await call("GET", path, { branch: NORD })).status).toBe(412);
-      expect((await call("GET", path, { branch: SUED })).status).toBe(200);
-    },
-  );
+  it.each(branchReads)("does not answer GET $path for Nord with Süd", async ({ path }) => {
+    await pick(SUED);
+    expect((await call("GET", path.replace(":id", ID), { branch: NORD })).status).toBe(412);
+    const { status, confirmed } = await call("GET", path.replace(":id", ID), { branch: SUED });
+    // the fake Shopware has no dish
+    expect(status).toBe(path === "/api/dishes/:id" ? 404 : 200);
+    expect(confirmed).toBe(SUED);
+  });
 
   it("each branch can still be changed by the tab that shows it", async () => {
     await call(...pause(NORD));
@@ -186,6 +186,33 @@ it.each(branchWrites)("refuses $method $path without a branch (page from before 
   const { status } = await call(route.method.toUpperCase(), route.path.replace(":id", ID));
   expect(status).toBe(428);
   expect(shopware.writes).toEqual([]);
+});
+
+it("a person with a single branch still saves from a page from before an update", async () => {
+  shopware.bound = [NORD];
+  await logIn();
+  expect((await call(...pause())).status).toBe(200);
+  expect(shopware.writes).toEqual([paused(NORD)]);
+});
+
+describe("a new login after the session has expired", () => {
+  const passkey = { credential: { id: "k", rawId: "k", type: "public-key" } };
+  const logIns = { password: logIn, passkey: () => call("POST", "/api/auth/passkey/login", { body: passkey }) };
+
+  it.each(["password", "passkey"] as const)("starts on the first branch (%s)", async (way) => {
+    await pick(SUED);
+    // the browser drops the session cookie, or a refused renewal does
+    cookies.delete("sb-backoffice");
+    expect((await logIns[way]()).status).toBe(200);
+    expect(await active()).toBe(NORD);
+  });
+
+  it("while the renewed session of the same person keeps the branch", async () => {
+    await pick(SUED);
+    expireToken();
+    expect(await active()).toBe(SUED);
+    expect(shopware.renewals).toBe(1);
+  });
 });
 
 describe("the checks see the decoded path", () => {
@@ -290,8 +317,11 @@ describe("a branch the person may not see", () => {
     await pick(SUED);
     expireToken();
     shopware.bound = [NORD];
-    expect((await call(...pause(SUED))).status).toBe(412);
+    // a write whose handler does not look at the branch itself
+    const { status } = await call("PATCH", `/api/products/${ID}`, { body: { onMenu: false }, branch: SUED });
+    expect(status).not.toBe(200);
     expect(shopware.writes).toEqual([]);
+    expect((await call(...pause(SUED))).status).toBe(412);
     expect(await active()).toBe(NORD);
   });
 });

@@ -30,10 +30,13 @@ async function sessionOf(token: TokenResponse) {
   return { accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt, ...profile };
 }
 
-async function storeTokens(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
+/** A login: nothing of the session before it stays, whoever that was. */
+async function startSession(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
   const data = await sessionOf(token);
   const session = await useShopwareSession(event);
-  await session.update({ ...data, ...extra });
+  // named one by one, because h3 reads the old cookie again after a clear()
+  await session.update({ ...data, ...extra, channelId: undefined, verifiedToken: undefined, verifiedUntil: undefined });
+  setActiveBranch(event, null);
 }
 
 /** Longer than a request may take (30 s): until then the browser may still send the cookie from before a renewal. */
@@ -59,10 +62,10 @@ function renew(refreshToken: string) {
  * grant (grant_type=shopbite_passkey), which answers like a password login.
  */
 export async function loginWithPasskey(event: H3Event, credential: unknown) {
-  const token = await requestToken({ grant_type: "shopbite_passkey", credential: JSON.stringify(credential) });
-  const session = await useShopwareSession(event);
-  await session.clear();
-  await storeTokens(event, token);
+  await startSession(
+    event,
+    await requestToken({ grant_type: "shopbite_passkey", credential: JSON.stringify(credential) }),
+  );
 }
 
 /** Logs in with the person's Shopware user; the password is never stored. */
@@ -72,9 +75,7 @@ export async function loginWithPassword(event: H3Event, username: string, passwo
     username,
     password,
   });
-  const session = await useShopwareSession(event);
-  await session.clear();
-  await storeTokens(event, token, { username });
+  await startSession(event, token, { username });
 }
 
 async function accessToken(event: H3Event, forceRefresh = false) {
