@@ -37,6 +37,9 @@ async function logout() {
 }
 
 const branchName = computed(() => auth.value?.channels.find((c) => c.id === auth.value?.channelId)?.name);
+// branch names can be long: the buttons of the notice wrap instead of widening a phone's page
+const CHOICE =
+  "h-auto min-h-8 w-full max-w-full shrink py-1.5 whitespace-normal wrap-anywhere sm:w-auto pointer-coarse:h-auto pointer-coarse:min-h-12";
 /** The choice after another tab has switched the branch; its buttons go away, so the focus moves on. */
 function decide(id: string) {
   document.getElementById("inhalt")?.focus({ preventScroll: true });
@@ -159,15 +162,15 @@ function decide(id: string) {
         class="mb-4 border-warning-border bg-warning text-warning-foreground"
       >
         <TriangleAlert aria-hidden="true" />
-        <AlertTitle>Diese Anmeldung ist jetzt auf „{{ elsewhere.name }}“</AlertTitle>
+        <AlertTitle class="wrap-anywhere">Diese Anmeldung ist jetzt auf „{{ elsewhere.name }}“</AlertTitle>
         <AlertDescription class="text-warning-foreground">
-          <p>
+          <p class="wrap-anywhere">
             Die Filiale wurde in einem anderen Fenster gewechselt. Hier steht noch „{{ branchName }}“, darum wird nichts
             gespeichert. Welche Filiale möchten Sie hier bedienen?
           </p>
           <div class="mt-3 flex flex-wrap gap-2">
-            <Button size="lg" @click="decide(elsewhere.id)">Zu {{ elsewhere.name }} wechseln</Button>
-            <Button size="lg" variant="outline" class="text-foreground" @click="decide(auth.channelId)">
+            <Button size="lg" :class="CHOICE" @click="decide(elsewhere.id)">Zu {{ elsewhere.name }} wechseln</Button>
+            <Button size="lg" variant="outline" :class="[CHOICE, 'text-foreground']" @click="decide(auth.channelId)">
               Bei {{ branchName }} bleiben
             </Button>
           </div>

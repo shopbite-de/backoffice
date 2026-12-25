@@ -42,7 +42,8 @@ function hold(path: string) {
     await settle();
   };
 }
-const refuse = (statusMessage: string) => new Response(JSON.stringify({ statusMessage }), { status: 404 });
+const refuse = (statusMessage: string, status = 404) =>
+  new Response(JSON.stringify({ statusMessage }), { status, headers: { "content-type": "application/json" } });
 
 beforeEach(() => {
   clearNuxtState();
@@ -115,6 +116,82 @@ describe("another tab has switched to Süd", () => {
     await settle();
     expect(app.get<HTMLInputElement>("#auf-0-0").element.value).toBe("10:00");
   });
+});
+
+describe("the message of the refused save", () => {
+  const message = "Nicht gespeichert, inzwischen ist eine andere Filiale aktiv.";
+  /** Saves Nord's hours after another tab has switched. */
+  async function refusedSave() {
+    server.refusal = message;
+    await open("/oeffnungszeiten");
+    server.branch = "sued";
+    await app.get("form").trigger("submit");
+    await settle();
+  }
+
+  it("goes once the person has decided to stay", async () => {
+    await refusedSave();
+    expect(app.get("form").text()).toContain(message);
+    await button("Bei Nord bleiben").trigger("click");
+    await settle();
+    expect(app.get("form").text()).not.toContain("Nicht gespeichert");
+  });
+
+  it("does not ask for a decision that was made while the save was on its way", async () => {
+    await open("/oeffnungszeiten");
+    server.refusal = message;
+    server.branch = "sued";
+    const answer = hold("/api/hours");
+    await app.get("form").trigger("submit");
+    await app.findAll("form")[1]!.trigger("submit");
+    await settle();
+    await button("Bei Nord bleiben").trigger("click");
+    await settle();
+    await answer();
+    expect(app.get("form").text()).toContain("Bitte noch einmal.");
+    expect(app.find("main .bg-warning").exists()).toBe(false);
+  });
+});
+
+it("an answer in which the server has not confirmed the branch does not end the notice", async () => {
+  await open("/oeffnungszeiten");
+  server.branch = "sued";
+  await app.get("form").trigger("submit");
+  await settle();
+  expect(app.find("main .bg-warning").exists()).toBe(true);
+  server.data["/api/holidays"] = () => new Response("[]", { headers: { "content-type": "application/json" } });
+  await app.findAll("form")[1]!.trigger("submit");
+  await settle();
+  expect(writes().at(-1)).toBe("POST /api/holidays for nord");
+  expect(app.find("main .bg-warning").exists()).toBe(true);
+});
+
+it.each([
+  [
+    "Heute",
+    "/",
+    () =>
+      button("Bestellungen pausieren")
+        .trigger("click")
+        .then(() => last().fail(412)),
+  ],
+  [
+    "opening hours",
+    "/oeffnungszeiten",
+    () => {
+      server.data["/api/hours"] = () => refuse(server.failure, 412);
+      return app.get("form").trigger("submit");
+    },
+  ],
+])("a 412 of Shopware is an error like any other: %s", async (_name, path, fail) => {
+  await open(path);
+  server.failure = "Shopware hat die Anfrage abgelehnt";
+  await fail();
+  await settle();
+  if (path === "/") await last().answer({});
+  await settle();
+  expect(text()).toContain("Shopware hat die Anfrage abgelehnt");
+  expect(app.find("main .bg-warning").exists()).toBe(false);
 });
 
 describe("this tab switches to Süd", () => {

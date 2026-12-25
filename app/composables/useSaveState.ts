@@ -1,4 +1,9 @@
-export type SaveState = { kind: "saving" | "saved" | "error"; message: string };
+export type SaveState = {
+  kind: "saving" | "saved" | "error";
+  message: string;
+  /** refused, because another branch is active: gone once the person has decided */
+  refused?: true;
+};
 
 /**
  * Save feedback per row or button (key), shown where the person tapped (`SaveStatus`).
@@ -6,6 +11,11 @@ export type SaveState = { kind: "saving" | "saved" | "error"; message: string };
  * Pass `states` to keep the feedback longer than the page that started the save.
  */
 export function useSaveState(states = shallowReactive(new Map<string, SaveState>())) {
+  const { elsewhere } = useBranch();
+  watch(elsewhere, (now) => {
+    if (!now) states.forEach((state, key) => state.refused && states.delete(key));
+  });
+
   function set(key: string, state: SaveState | null) {
     if (!state) {
       states.delete(key);
@@ -24,7 +34,10 @@ export function useSaveState(states = shallowReactive(new Map<string, SaveState>
       set(key, { kind: "saved", message: done });
       return true;
     } catch (e) {
-      set(key, { kind: "error", message: errorMessage(e) });
+      if (!otherBranch(e)) set(key, { kind: "error", message: errorMessage(e) });
+      else if (elsewhere.value) set(key, { kind: "error", message: errorMessage(e), refused: true });
+      // answered after the decision
+      else set(key, { kind: "error", message: "Nicht gespeichert, die Filiale wurde gewechselt. Bitte noch einmal." });
       return false;
     }
   }

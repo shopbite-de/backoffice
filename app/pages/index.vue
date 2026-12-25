@@ -184,7 +184,10 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                         : "Shop pausiert"
                 }}
               </h2>
-              <p class="pointer-coarse:text-base" :class="orderingOpen || uncertain ? 'text-muted-foreground' : ''">
+              <p
+                class="wrap-anywhere pointer-coarse:text-base"
+                :class="orderingOpen || uncertain ? 'text-muted-foreground' : ''"
+              >
                 {{
                   uncertain
                     ? uncertain.hint

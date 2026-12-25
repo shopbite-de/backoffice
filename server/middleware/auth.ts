@@ -15,8 +15,8 @@ const AREAS: [prefix: string, capability: Capability][] = [
 
 /**
  * Every write to /api must come from this app (requestGuard.ts), login included. Every /api
- * route except login and session needs a logged-in user with the right role, and every write of a
- * branch names it.
+ * route except login and session needs a logged-in user with the right role, and every
+ * request that names a branch is answered for this branch only (`assertBranch`).
  */
 export default defineEventHandler(async (event) => {
   const path = requestPath(event);
@@ -31,5 +31,5 @@ export default defineEventHandler(async (event) => {
   if (!area) return;
   await requireCapability(event, area[1]);
   // orders are checked against all branches of the person, everything else belongs to the active one
-  if (area[1] !== "orders" && !isRead(event.method)) await assertNamedBranch(event);
+  if (area[1] !== "orders") await assertBranch(event);
 });

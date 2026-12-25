@@ -4,7 +4,8 @@ import { BRANCH_HEADER } from "#shared/utils/branch";
 
 /**
  * $fetch against the backoffice server; a lost session goes to the login. `branch` names the branch the request is
- * for; when another one is active the server refuses it, and `useBranch().elsewhere` says which.
+ * for; when another one is active the server refuses it, and `useBranch().elsewhere` says which. Only an answer in which
+ * the server confirms the branch ends that again.
  */
 export function useBackofficeApi() {
   const stale = useStorefrontStale();
@@ -24,6 +25,7 @@ export function useBackofficeApi() {
     const timer = timeout ? setTimeout(() => limit.abort(), timeout) : undefined;
     const sent = switches.value;
     const stillShown = () => !!branch && branch === shown.value && sent === switches.value;
+    let confirmed = false;
     try {
       const answer = (await request(url, {
         ...options,
@@ -31,16 +33,18 @@ export function useBackofficeApi() {
         signal: limit.signal,
         // a save that could not empty a storefront's cache (server/utils/storefrontCache.ts)
         onResponse: ({ response }: { response: Response }) => {
+          confirmed = response.ok && response.headers.get(BRANCH_HEADER) === branch;
           if (options.method && options.method !== "GET") stale.value = response.headers.has("x-storefront-stale");
         },
       })) as T;
-      if (stillShown()) elsewhere.value = null;
+      if (confirmed && stillShown()) elsewhere.value = null;
       return answer;
     } catch (error) {
       if (error instanceof FetchError && error.statusCode === 401) {
         await endSession();
       }
-      if (isOtherBranch(error) && stillShown()) elsewhere.value = error.data.data.branch;
+      const other = otherBranch(error);
+      if (other && stillShown()) elsewhere.value = other;
       throw error;
     } finally {
       clearTimeout(timer);
@@ -59,9 +63,15 @@ export async function endSession() {
   await navigateTo("/login");
 }
 
-/** Refused because another branch is active: nothing was changed. */
-export const isOtherBranch = (error: unknown): error is FetchError =>
-  error instanceof FetchError && error.statusCode === 412;
+/**
+ * The active branch when the server refused a request because it is not the named one: nothing was changed.
+ * Shopware has a 412 of its own, that one is an error like any other.
+ */
+export function otherBranch(error: unknown): { id: string; name: string } | undefined {
+  if (!(error instanceof FetchError) || error.statusCode !== 412) return undefined;
+  const branch = error.data?.data?.branch;
+  return typeof branch?.id === "string" ? branch : undefined;
+}
 
 export function errorMessage(error: unknown): string {
   if (error instanceof BranchSwitching) return error.message;
