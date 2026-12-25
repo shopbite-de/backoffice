@@ -1,61 +1,77 @@
 import type { ShopSettings } from "#shared/types/backoffice";
+import type { SaveState } from "./useSaveState";
 
 export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true; leadTimes?: Record<string, number> };
 
 /**
  * The settings behind the ordering card of "Heute": loads and saves them and follows a timed pause to its end.
  *
- * Every read is a refresh of the same useAsyncData, where the read started last wins, and every save ends
- * with one. So a page load or poll from before the write never replaces what is read after it. Wait and
- * message belong to the branch that was saved: the person may switch while a save waits for the storefronts.
+ * A save can take seconds (it waits for the storefronts), and meanwhile the person may switch the branch or
+ * leave the page. So wait and message are kept per branch and outlive the page. While a branch is saving
+ * nothing is read for it, what the save answers is shown, and reads from before it are dropped.
  */
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
-  const saves = useSaveState();
-  const pending = reactive(new Set<string>());
+  const states = useState("ordering-saves", () => shallowReactive(new Map<string, SaveState>())).value;
+  const saves = useSaveState(states);
+  const isSaving = (id: string) => saves.state(id)?.kind === "saving";
 
   const request = useAsyncData("settings", load);
-  const { data: settings, refresh } = request;
+  const { data: settings, refresh, clear } = request;
 
   async function load(): Promise<ShopSettings | undefined> {
-    try {
-      const answer = await api<ShopSettings>("/api/settings");
-      if (answer.channelId === branch.value) return answer;
-    } catch (error) {
-      if (settings.value?.channelId !== branch.value) throw error;
+    // the state from before the save or the one after it, nobody knows: wait for its answer
+    if (!isSaving(branch.value)) {
+      try {
+        const answer = await api<ShopSettings>("/api/settings");
+        if (answer.channelId === branch.value) return answer;
+      } catch (error) {
+        if (settings.value?.channelId !== branch.value) throw error;
+      }
     }
-    // no answer, or one for another branch: keep what this branch shows instead of claiming "offen"
+    // nothing for this branch: keep what it shows instead of claiming "offen"
     return settings.value?.channelId === branch.value ? settings.value : undefined;
+  }
+
+  /** The answer of a save is the newest state; `clear` drops reads still on their way. */
+  function show(answer: ShopSettings) {
+    if (answer.channelId !== branch.value) return;
+    clear();
+    settings.value = answer;
   }
 
   async function save(change: SettingsChange, message: string) {
     const id = branch.value;
-    pending.add(id);
-    await saves.run(id, () => api("/api/settings", { method: "PATCH", body: change }), message);
-    // also after a refusal: maybe somebody else changed it
-    await refresh();
-    pending.delete(id);
+    if (isSaving(id)) return;
+    const patch = async () => show(await api<ShopSettings>("/api/settings", { method: "PATCH", body: change }));
+    const saved = await saves.run(id, patch, message);
+    // refused: maybe somebody else changed it. Through Nuxt, because this page may be closed or opened anew.
+    if (!saved && branch.value === id) await refreshNuxtData("settings");
   }
 
   // a timed pause ends by itself: ask the server, the clock of this device does not count
   async function poll() {
     const id = branch.value;
-    if (!settings.value?.pausedUntil || pending.has(id)) return;
+    if (!settings.value?.pausedUntil || isSaving(id)) return;
     await refresh();
-    if (branch.value === id && !pending.has(id) && settings.value?.orderingOpen) {
+    if (branch.value === id && !isSaving(id) && settings.value?.orderingOpen) {
       saves.set(id, { kind: "saved", message: "Shop ist wieder offen." });
     }
   }
   let timer: ReturnType<typeof setInterval> | undefined;
   onMounted(() => (timer = setInterval(poll, 20_000)));
-  onBeforeUnmount(() => clearInterval(timer));
+  onBeforeUnmount(() => {
+    clearInterval(timer);
+    // messages that were seen; a running save still reports when the person is back
+    states.forEach((state, id) => state.kind !== "saving" && states.delete(id));
+  });
 
   await request;
   return {
     settings,
     save,
     /** a save of the shown branch is on its way */
-    saving: computed(() => pending.has(branch.value)),
+    saving: computed(() => isSaving(branch.value)),
     saveState: computed(() => saves.state(branch.value)),
   };
 }
