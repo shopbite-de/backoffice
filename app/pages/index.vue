@@ -32,7 +32,7 @@ const unknown = computed(() => {
   if (settings.value) return null;
   const hint = "Gleich steht hier, ob Gäste bestellen können.";
   if (savingSettings.value) return { title: "Änderung wird gespeichert", hint };
-  if (loadingSettings.value) return { title: "Shop-Status wird geladen", hint };
+  if (loadingSettings.value || !branch.value) return { title: "Shop-Status wird geladen", hint };
   return { title: "Shop-Status nicht bekannt", hint: "Bleibt das so, bitte die Seite neu laden." };
 });
 const blocked = computed(() => savingSettings.value || !!unknown.value);

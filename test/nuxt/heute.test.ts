@@ -212,6 +212,28 @@ it.each([
   expect(title()).toBe("Shop ist offen");
   expect(page.text()).not.toContain("Das hat nicht geklappt");
 });
+it("reads again instead of showing what a save from before the login answers", async () => {
+  const save = await press("Bis heute Abend pausieren");
+  page.unmount();
+  await flush();
+  await logOut();
+  logIn();
+  // meanwhile somebody paused without an end
+  await visit(paused);
+  const before = last();
+  await save.answer(pausedUntil);
+  expect(last()).not.toBe(before);
+  await last().answer(paused);
+  await settle();
+  expect(title()).toBe("Shop pausiert");
+});
+
+it("does not claim an unknown state while logging out", async () => {
+  useAuthState().value = { loggedIn: false };
+  await nextTick();
+  expect(title()).toBe("Shop-Status wird geladen");
+});
+
 async function logOut() {
   const layout = await mountSuspended(Layout);
   await layout

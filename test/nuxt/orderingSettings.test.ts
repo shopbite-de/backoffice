@@ -94,14 +94,32 @@ describe("saving", () => {
     expect(saving.value).toBe(false);
   });
 
-  it("keeps the state when the server does not answer at all", async () => {
-    const { settings, save, saving } = await card(pausedUntil);
-    const done = save({ orderingOpen: true }, "Offen.");
+  it("knows nothing after a failed save until a read has succeeded", async () => {
+    const { settings, save, saving, message } = await card();
+    const done = save({ pauseUntilTonight: true }, "Pausiert.");
     await last().fail();
+    // until then the card stays, and with it the focus
+    expect(settings.value).toEqual(state("nord"));
     await last().fail();
     await done;
-    expect(settings.value).toEqual(state("nord", pausedUntil));
+    expect(settings.value).toBeUndefined();
     expect(saving.value).toBe(false);
+    expect(message()).toBe("Das hat nicht geklappt");
+    // the write had gone through after all
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer(pausedUntil);
+    expect(settings.value).toEqual(state("nord", pausedUntil));
+  });
+
+  it("does not come back to the state from before a failed save after switching away and back", async () => {
+    const { settings, save, switchTo } = await card();
+    const done = save({ pauseUntilTonight: true }, "Pausiert.");
+    const patch = last();
+    switchTo("sued");
+    await patch.fail();
+    await switchTo("nord").fail();
+    await done;
+    expect(settings.value).toBeUndefined();
   });
 });
 
@@ -298,6 +316,37 @@ describe("while a timed pause is shown", () => {
     expect(message()).toBe("Shop ist wieder offen.");
     await vi.advanceTimersByTimeAsync(3 * POLL);
     expect(server.requests).toHaveLength(2);
+  });
+
+  it("lets a slow read finish", async () => {
+    const { settings, switchTo } = await card();
+    const read = switchTo("sued");
+    await vi.advanceTimersByTimeAsync(POLL + 5_000);
+    expect(last()).toBe(read);
+    await read.answer({});
+    expect(settings.value).toEqual(state("sued"));
+  });
+
+  it.each([
+    ["without an answer", 0],
+    ["that failed once and then got no answer", 502],
+  ])("gives up a read %s and asks again", async (_name, status) => {
+    const { settings, loading, switchTo } = await card();
+    const read = switchTo("sued");
+    // ofetch repeats a read once by itself
+    if (status) await read.fail(status);
+    const sent = server.requests.length;
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(loading.value).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    expect(loading.value).toBe(false);
+    expect(settings.value).toBeUndefined();
+    expect(server.requests).toHaveLength(sent);
+    await vi.advanceTimersByTimeAsync(POLL);
+    expect(server.requests).toHaveLength(sent + 1);
+    await last().answer({});
+    expect(settings.value).toEqual(state("sued"));
   });
 
   it("asks again for settings that could not be read", async () => {

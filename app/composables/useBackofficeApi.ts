@@ -8,11 +8,18 @@ export function useBackofficeApi() {
   const request = $fetch as unknown as (url: string, options?: object) => Promise<unknown>;
   return async <T>(
     url: string,
-    options: { method?: string; body?: unknown; query?: Record<string, unknown>; timeout?: number } = {},
+    {
+      timeout,
+      ...options
+    }: { method?: string; body?: unknown; query?: Record<string, unknown>; timeout?: number } = {},
   ) => {
+    // not ofetch's own timeout: that one ends neither its repeated read nor a body that stops half way
+    const limit = new AbortController();
+    const timer = timeout ? setTimeout(() => limit.abort(), timeout) : undefined;
     try {
       return (await request(url, {
         ...options,
+        signal: limit.signal,
         // a save that could not empty a storefront's cache (server/utils/storefrontCache.ts)
         onResponse: ({ response }: { response: Response }) => {
           if (options.method && options.method !== "GET") stale.value = response.headers.has("x-storefront-stale");
@@ -23,6 +30,8 @@ export function useBackofficeApi() {
         await endSession();
       }
       throw error;
+    } finally {
+      clearTimeout(timer);
     }
   };
 }
