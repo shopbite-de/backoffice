@@ -82,6 +82,62 @@ it.each(["Bis heute Abend pausieren", "Bestellungen pausieren", "45 Min."])(
   },
 );
 
+const orderingButtons = () => page.get("section").findAll("button");
+const writes = () => server.requests.filter((r) => r.method === "PATCH");
+/** Taps every button of the ordering card: all of them are blocked and nothing is sent. */
+async function expectBlocked() {
+  const sent = writes().length;
+  for (const b of orderingButtons()) {
+    expect(b.attributes("aria-disabled")).toBe("true");
+    (b.element as HTMLElement).click();
+  }
+  await settle();
+  expect(writes()).toHaveLength(sent);
+}
+
+it("blocks every ordering button after a failed save until the state was read again", async () => {
+  const save = await press("Bis heute Abend pausieren");
+  await save.fail();
+  await settle();
+  const read = last();
+  expect(read.method).toBe("GET");
+  await expectBlocked();
+  expect(title()).toBe("Shop-Status wird geprüft");
+  expect(focused()).toBe("Bis heute Abend pausieren");
+  // the pause had gone through after all, and is still the timed one
+  await read.answer({ ...open, ...pausedUntil });
+  await settle();
+  expect(title()).toBe("Shop pausiert bis 22:00");
+  expect(button("Shop wieder öffnen").getAttribute("aria-disabled")).toBe("false");
+});
+
+it("stays blocked when that read fails too, keeps the focus and recovers by itself", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    page.unmount();
+    await flush();
+    await visit(open);
+    await (await press("Bis heute Abend pausieren")).fail();
+    await last().fail();
+    await settle();
+    expect(title()).toBe("Shop-Status wird geprüft");
+    expect(page.get("section").text()).toContain("Sobald der Shop antwortet, geht es hier von selbst weiter.");
+    expect(focused()).toBe("Bis heute Abend pausieren");
+    await expectBlocked();
+    const before = last();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(last()).not.toBe(before);
+    await last().answer(open);
+    await settle();
+    expect(title()).toBe("Shop ist offen");
+    expect(page.text()).not.toContain("Das hat nicht geklappt");
+    expect(focused()).toBe("Bis heute Abend pausieren");
+    expect((await press(focused()!)).body).toEqual({ pauseUntilTonight: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("a second Enter while it saves does nothing", async () => {
   const save = await press("Bis heute Abend pausieren");
   (document.activeElement as HTMLElement).click();
@@ -226,6 +282,26 @@ it("reads again instead of showing what a save from before the login answers", a
   await last().answer(paused);
   await settle();
   expect(title()).toBe("Shop pausiert");
+});
+
+it.each([
+  ["fails", (save: SettingsRequest) => save.fail()],
+  ["is answered", (save: SettingsRequest) => save.answer(paused)],
+])("a save from before the login that %s does not disturb one after it", async (_name, settleOld) => {
+  const old = await press("Bis heute Abend pausieren");
+  page.unmount();
+  await flush();
+  await logOut();
+  logIn();
+  await visit(open);
+  const save = await press("Bis heute Abend pausieren");
+  await settleOld(old);
+  await settle();
+  expect(title()).toBe("Shop ist offen");
+  expect(focused()).toBe("Bis heute Abend pausieren");
+  await save.answer(pausedUntil);
+  await settle();
+  expect(title()).toBe("Shop pausiert bis 22:00");
 });
 
 it("does not claim an unknown state while logging out", async () => {

@@ -12,9 +12,9 @@ const session = useAuthState();
 const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
 const {
   settings,
+  state: orderingState,
   loading: loadingSettings,
   save: saveSettings,
-  saving: savingSettings,
   saveState,
 } = await useOrderingSettings(branch);
 const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", () =>
@@ -27,15 +27,21 @@ onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
-// nothing to show for this branch (yet): then nothing can be changed either
-const unknown = computed(() => {
-  if (settings.value) return null;
+// what the card says instead of "offen" or "pausiert" while that is not certain (states: useOrderingSettings)
+const uncertain = computed(() => {
   const hint = "Gleich steht hier, ob Gäste bestellen können.";
-  if (savingSettings.value) return { title: "Änderung wird gespeichert", hint };
+  if (orderingState.value === "unconfirmed") {
+    return {
+      title: "Shop-Status wird geprüft",
+      hint: "Vielleicht ist die Änderung trotzdem angekommen. Sobald der Shop antwortet, geht es hier von selbst weiter.",
+    };
+  }
+  if (settings.value) return null;
+  if (orderingState.value === "saving") return { title: "Änderung wird gespeichert", hint };
   if (loadingSettings.value || !branch.value) return { title: "Shop-Status wird geladen", hint };
   return { title: "Shop-Status nicht bekannt", hint: "Bleibt das so, bitte die Seite neu laden." };
 });
-const blocked = computed(() => savingSettings.value || !!unknown.value);
+const blocked = computed(() => orderingState.value !== "known");
 
 // The ordering buttons are aria-disabled while blocked, never disabled: so they keep the keyboard focus.
 // Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to "Shop wieder öffnen".
@@ -154,8 +160,8 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
     <section aria-labelledby="annahme">
       <Card
         :class="[
-          !orderingOpen && 'border-warning-border bg-warning text-warning-foreground',
-          orderingOpen && !unknown && 'border-success/40',
+          !orderingOpen && !uncertain && 'border-warning-border bg-warning text-warning-foreground',
+          orderingOpen && !uncertain && 'border-success/40',
         ]"
       >
         <CardContent class="space-y-5">
@@ -163,8 +169,8 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
             <div class="min-w-0 flex-1 basis-56">
               <h2 id="annahme" class="text-xl font-semibold">
                 {{
-                  unknown
-                    ? unknown.title
+                  uncertain
+                    ? uncertain.title
                     : orderingOpen
                       ? "Shop ist offen"
                       : settings?.pausedUntil
@@ -172,15 +178,15 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                         : "Shop pausiert"
                 }}
               </h2>
-              <p class="pointer-coarse:text-base" :class="orderingOpen ? 'text-muted-foreground' : ''">
+              <p class="pointer-coarse:text-base" :class="orderingOpen || uncertain ? 'text-muted-foreground' : ''">
                 {{
-                  unknown
-                    ? unknown.hint
+                  uncertain
+                    ? uncertain.hint
                     : orderingOpen
                       ? "Gäste können online bestellen."
                       : "Gäste sehen die Karte, können aber nicht bestellen."
                 }}
-                <template v-if="settings?.pausedUntil">Danach öffnet der Shop von selbst.</template>
+                <template v-if="!uncertain && settings?.pausedUntil">Danach öffnet der Shop von selbst.</template>
               </p>
             </div>
             <div class="flex w-full flex-wrap gap-2 sm:w-auto">
@@ -197,7 +203,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                   )
                 "
               >
-                {{ unknown ? "Einen Moment" : orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
+                {{ !settings ? "Einen Moment" : orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
               </Button>
               <Button
                 v-if="orderingOpen && settings?.canPauseUntilTonight"

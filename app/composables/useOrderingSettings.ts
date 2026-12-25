@@ -3,21 +3,49 @@ import type { SaveState } from "./useSaveState";
 
 export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true; leadTimes?: Record<string, number> };
 
-/** A request without an answer must not block the card for good. */
-const TIMEOUT = 30_000;
-
 /**
  * The settings behind the ordering card of "Heute": loads and saves them and follows a timed pause to its end.
  *
- * A save can take seconds (it waits for the storefronts), and meanwhile the person may switch the branch or
- * leave the page. So wait and message are kept per branch and outlive the page. While a branch is saving
- * nothing is read for it, what the save answers is shown, and reads from before it are dropped.
- * Settings of another branch than the chosen one count as unknown, and so do those from before a failed save
- * until a read has succeeded. Without settings nothing is saved.
+ * A save can take seconds (it waits for the storefronts), and meanwhile the person may switch the branch or leave
+ * the page. The card is always in exactly one state, for the chosen branch, and only "known" lets a tap write:
+ *
+ * | state       | meaning                              | the card shows                           | a tap  |
+ * | ----------- | ------------------------------------ | ---------------------------------------- | ------ |
+ * | unknown     | nothing was read for this branch     | "wird geladen" or "nicht bekannt"        | none   |
+ * | known       | read, or answered by a save          | the state                                | writes |
+ * | saving      | a save of this branch is on its way  | the state from before it, if there is one | none   |
+ * | unconfirmed | a save failed, but may have worked   | "wird geprüft", the buttons stay in place | none   |
+ *
+ * | event                   | what happens                                                                      |
+ * | ----------------------- | --------------------------------------------------------------------------------- |
+ * | page load, poll: answer | → known. Polled every 20 s: unknown, unconfirmed, and known with a timed pause     |
+ * | page load, poll: failed | the state stays (unknown stays unknown, unconfirmed stays unconfirmed)            |
+ * | tap in known            | → saving. Nothing is read for a branch while it is saving                         |
+ * | save answered           | → known with that answer; reads still on their way are dropped                    |
+ * | save failed             | → unconfirmed (unknown if the card had no state), and it is read again at once     |
+ * | re-read answered        | → known                                                                           |
+ * | re-read failed          | stays unconfirmed; the next poll that succeeds ends it                            |
+ * | branch switch           | the other branch's state: saving if it is, else unknown until it was read         |
+ * | leaving and returning   | like a page load: saving if it still is, else unknown until it was read           |
+ * | logout, 401             | → unknown. An answer to a save from before only causes a read, nothing else       |
+ *
+ * An error message stays while the state it was shown with stays: the first read after the failed save keeps it (it
+ * is the reason for that state), a later one that brings another state, or ends "unconfirmed", removes it.
  */
+export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed";
+
+/** What was read last; no longer confirmed once a save after it has failed. */
+type Reading = { settings: ShopSettings; confirmed: boolean };
+/** `read`: the settings were asked for since this message */
+type Message = SaveState & { read?: boolean };
+
+/** A request without an answer must not block the card for good. */
+const TIMEOUT = 30_000;
+
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
-  const kept = useState("ordering-saves", () => shallowReactive(new Map<string, SaveState>()));
+  // per branch, and longer than the page: a save reports to whoever looks when it is done
+  const kept = useState("ordering-saves", () => shallowReactive(new Map<string, Message>()));
   const states = kept.value;
   /** false after a logout, see `endSession` */
   const sameSession = () => kept.value === states;
@@ -26,52 +54,78 @@ export async function useOrderingSettings(branch: Ref<string>) {
 
   const request = useAsyncData("settings", load);
   const { data, pending: loading, refresh, clear } = request;
-  const settings = computed(() => (data.value?.channelId === branch.value ? data.value : undefined));
+  const reading = computed(() => (data.value?.settings.channelId === branch.value ? data.value : undefined));
+  const settings = computed(() => reading.value?.settings);
+  const state = computed<OrderingState>(() => {
+    if (isSaving(branch.value)) return "saving";
+    if (!reading.value) return "unknown";
+    return reading.value.confirmed ? "known" : "unconfirmed";
+  });
 
-  async function load(): Promise<ShopSettings | undefined> {
+  async function load(_app: unknown, { signal }: { signal: AbortSignal }): Promise<Reading | undefined> {
     // the state from before the save or the one after it, nobody knows: wait for its answer
-    if (!isSaving(branch.value)) {
-      try {
-        const answer = await api<ShopSettings>("/api/settings", { timeout: TIMEOUT });
-        if (answer.channelId === branch.value) return answer;
-      } catch (error) {
-        if (!settings.value) throw error;
-      }
+    if (isSaving(branch.value)) return reading.value;
+    try {
+      const answer = await api<ShopSettings>("/api/settings", { timeout: TIMEOUT });
+      const settings = answer.channelId === branch.value ? answer : undefined;
+      // Nuxt drops the result of a read that was overtaken, so it must not touch the message either
+      if (!signal.aborted) reviewError(settings);
+      if (settings) return { settings, confirmed: true };
+    } catch (error) {
+      if (!signal.aborted) reviewError();
+      if (!reading.value) throw error;
     }
-    // nothing for this branch: keep what it shows instead of claiming "offen"
-    return settings.value;
+    // nothing for this branch: what is there stays as it is
+    return reading.value;
   }
 
-  /** The answer of a save is the newest state; `clear` drops reads still on their way. */
-  function show(answer: ShopSettings) {
-    if (answer.channelId !== branch.value || !sameSession()) return;
-    clear();
-    data.value = answer;
+  /** After a read, with what it brought for the shown branch: does the error still belong to the state? */
+  function reviewError(answer?: ShopSettings) {
+    const message = states.get(branch.value);
+    if (message?.kind !== "error") return;
+    const same = state.value === "known" && JSON.stringify(settings.value) === JSON.stringify(answer);
+    if (message.read && answer && !same) states.delete(branch.value);
+    message.read = true;
+  }
+
+  /** What a save says about its branch; `clear` drops reads still on their way, they are older. */
+  function put(next: Reading) {
+    const id = next.settings.channelId;
+    if (id === branch.value) clear();
+    // another branch is shown and being read: only correct what is left of this one
+    else if (data.value?.settings.channelId !== id) return;
+    data.value = next;
   }
 
   async function save(change: SettingsChange, message: string) {
+    if (state.value !== "known") return;
     const id = branch.value;
-    if (isSaving(id) || !settings.value) return;
-    const options = { method: "PATCH", body: change, timeout: TIMEOUT };
-    const patch = async () => show(await api<ShopSettings>("/api/settings", options));
-    const saved = await saves.run(id, patch, message);
-    if (saved && sameSession()) return;
-    // Failed: maybe the write went through, or somebody else changed it. An answer from before a logout may be old.
-    const before = data.value;
+    const saved = await saves.run(
+      id,
+      async () => {
+        try {
+          const answer = await api<ShopSettings>("/api/settings", { method: "PATCH", body: change, timeout: TIMEOUT });
+          if (sameSession()) put({ settings: answer, confirmed: true });
+        } catch (error) {
+          // maybe the write went through, or somebody else changed it
+          if (sameSession() && data.value?.settings.channelId === id) put({ ...data.value, confirmed: false });
+          throw error;
+        }
+      },
+      message,
+    );
     // through Nuxt, because this page may be closed or opened anew
-    if (branch.value === id) await refreshNuxtData("settings");
-    // still the same object: no read has succeeded since
-    if (before?.channelId === id && data.value === before && !isSaving(id)) data.value = undefined;
+    if ((!saved || !sameSession()) && branch.value === id) await refreshNuxtData("settings");
   }
 
   // a timed pause ends by itself: ask the server, the clock of this device does not count.
-  // Settings that could not be read are asked for again too.
+  // A state that is not known is asked for again too.
   async function poll() {
     const id = branch.value;
-    const before = settings.value;
-    if (loading.value || isSaving(id) || (before && !before.pausedUntil)) return;
+    const wasKnown = state.value === "known";
+    if (loading.value || state.value === "saving" || (wasKnown && !settings.value?.pausedUntil)) return;
     await refresh();
-    if (before && branch.value === id && !isSaving(id) && settings.value?.orderingOpen) {
+    if (wasKnown && branch.value === id && state.value === "known" && settings.value?.orderingOpen) {
       saves.set(id, { kind: "saved", message: "Shop ist wieder offen." });
     }
   }
@@ -85,12 +139,12 @@ export async function useOrderingSettings(branch: Ref<string>) {
 
   await request;
   return {
-    /** undefined while the state of the chosen branch is not known */
+    /** what was read last for the chosen branch, undefined without any; the present state only while "known" */
     settings,
+    /** see the table above */
+    state,
     loading,
     save,
-    /** a save of the shown branch is on its way */
-    saving: computed(() => isSaving(branch.value)),
     saveState: computed(() => saves.state(branch.value)),
   };
 }

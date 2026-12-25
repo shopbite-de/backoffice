@@ -1,8 +1,8 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { defineComponent, ref } from "vue";
+import { computed, defineComponent, ref } from "vue";
 import { clearNuxtState, refreshNuxtData } from "#imports";
-import { useOrderingSettings } from "../../app/composables/useOrderingSettings";
+import { useOrderingSettings, type OrderingState } from "../../app/composables/useOrderingSettings";
 import type { ShopSettings } from "../../shared/types/backoffice";
 import { firstRead, flush, paused, pausedUntil, server, state, type SettingsRequest } from "./server";
 
@@ -34,6 +34,14 @@ async function open() {
     close.push(() => page.unmount());
     return {
       ...ordering,
+      saving: computed(() => ordering.state.value === "saving"),
+      /** taps "Bestellungen pausieren": was anything sent? */
+      tap: async () => {
+        const sent = server.requests.length;
+        void ordering.save({ orderingOpen: false }, "Pausiert.");
+        await flush();
+        return server.requests.slice(sent).some((r) => r.method === "PATCH");
+      },
       message: () => ordering.saveState.value?.message ?? null,
       /** to another page */
       leave: async () => {
@@ -94,32 +102,182 @@ describe("saving", () => {
     expect(saving.value).toBe(false);
   });
 
-  it("knows nothing after a failed save until a read has succeeded", async () => {
-    const { settings, save, saving, message } = await card();
+  it("is not sure after a failed save until a read has succeeded", async () => {
+    const { settings, state: cardState, save, message } = await card();
     const done = save({ pauseUntilTonight: true }, "Pausiert.");
     await last().fail();
-    // until then the card stays, and with it the focus
-    expect(settings.value).toEqual(state("nord"));
+    expect(cardState.value).toBe("unconfirmed");
     await last().fail();
     await done;
-    expect(settings.value).toBeUndefined();
-    expect(saving.value).toBe(false);
+    // the buttons stay, and with them the focus
+    expect(settings.value).toEqual(state("nord"));
+    expect(cardState.value).toBe("unconfirmed");
     expect(message()).toBe("Das hat nicht geklappt");
     // the write had gone through after all
     await vi.advanceTimersByTimeAsync(POLL);
     await last().answer(pausedUntil);
     expect(settings.value).toEqual(state("nord", pausedUntil));
+    expect(cardState.value).toBe("known");
   });
 
   it("does not come back to the state from before a failed save after switching away and back", async () => {
-    const { settings, save, switchTo } = await card();
+    const { state: cardState, save, switchTo } = await card();
     const done = save({ pauseUntilTonight: true }, "Pausiert.");
     const patch = last();
     switchTo("sued");
     await patch.fail();
     await switchTo("nord").fail();
     await done;
-    expect(settings.value).toBeUndefined();
+    expect(cardState.value).toBe("unconfirmed");
+  });
+
+  it("keeps what a save answered while the person was on a branch that never answered", async () => {
+    const { settings, save, switchTo } = await card();
+    const done = save({ pauseUntilTonight: true }, "Pausiert.");
+    const patch = last();
+    switchTo("sued");
+    await patch.answer(pausedUntil);
+    await done;
+    // "offen" here would let a tap replace the timed pause by one without an end
+    switchTo("nord");
+    expect(settings.value).toEqual(state("nord", pausedUntil));
+  });
+});
+
+/* The table in useOrderingSettings.ts, row by row: how the card gets there, its state, and whether a tap writes. */
+describe("a tap writes only in the state known", () => {
+  type Card = Awaited<ReturnType<typeof card>>;
+  const failSave = async (page: Card) => {
+    void page.save({ pauseUntilTonight: true }, "Pausiert.");
+    await last().fail();
+    expect(last().method).toBe("GET");
+  };
+  const comeBack = async (page: Card) => {
+    await page.leave();
+    return open();
+  };
+  const rows: [string, OrderingState, boolean, (page: Card) => Promise<unknown>][] = [
+    ["read", "known", true, async () => {}],
+    ["branch switch, not read yet", "unknown", false, async (page) => void page.switchTo("sued")],
+    ["branch switch, read", "known", true, (page) => page.switchTo("sued").answer({})],
+    ["branch switch, read failed", "unknown", false, (page) => page.switchTo("sued").fail()],
+    [
+      "branch switch, read failed, poll answered",
+      "known",
+      true,
+      async (page) => {
+        await page.switchTo("sued").fail();
+        await vi.advanceTimersByTimeAsync(POLL);
+        await last().answer({});
+      },
+    ],
+    ["save on its way", "saving", false, async (page) => void page.save({ pauseUntilTonight: true }, "Pausiert.")],
+    [
+      "save answered",
+      "known",
+      true,
+      async (page) => {
+        void page.save({ pauseUntilTonight: true }, "Pausiert.");
+        await last().answer(pausedUntil);
+      },
+    ],
+    ["save failed, not read again yet", "unconfirmed", false, failSave],
+    ["save failed, read again", "known", true, (page) => failSave(page).then(() => last().answer(pausedUntil))],
+    ["save failed, reading again failed", "unconfirmed", false, (page) => failSave(page).then(() => last().fail())],
+    [
+      "save failed, reading again failed, the next poll too",
+      "unconfirmed",
+      false,
+      async (page) => {
+        await failSave(page);
+        await last().fail();
+        await vi.advanceTimersByTimeAsync(POLL);
+        await last().fail();
+      },
+    ],
+    [
+      "save failed, reading again failed, poll answered",
+      "known",
+      true,
+      async (page) => {
+        await failSave(page);
+        await last().fail();
+        await vi.advanceTimersByTimeAsync(POLL);
+        await last().answer(pausedUntil);
+      },
+    ],
+    [
+      "save failed, switched away and back, not read yet",
+      "unknown",
+      false,
+      async (page) => {
+        await failSave(page);
+        await page.switchTo("sued").answer({});
+        page.switchTo("nord");
+      },
+    ],
+    [
+      "back on the page while the save is on its way",
+      "saving",
+      false,
+      async (page) => {
+        void page.save({ pauseUntilTonight: true }, "Pausiert.");
+        return (await comeBack(page))();
+      },
+    ],
+    [
+      "back on the page after a failed save, read failed",
+      "unknown",
+      false,
+      async (page) => {
+        await failSave(page);
+        const opened = await comeBack(page);
+        await last().fail();
+        return opened();
+      },
+    ],
+    ["logout", "unknown", false, async () => void (branch.value = "")],
+  ];
+  it.each(rows)("%s: %s, writes: %s", async (_name, expected, writes, bring) => {
+    const first = await card();
+    const page = ((await bring(first)) as Card | undefined) ?? first;
+    const reached = page.state?.value;
+    expect(await page.tap()).toBe(writes);
+    expect(reached).toBe(expected);
+  });
+});
+
+describe("the error message", () => {
+  it("goes when a later read ends the doubt", async () => {
+    const { save, message } = await card();
+    void save({ pauseUntilTonight: true }, "Pausiert.");
+    await last().fail();
+    await last().fail();
+    expect(message()).toBe("Das hat nicht geklappt");
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer(pausedUntil);
+    expect(message()).toBeNull();
+  });
+
+  it("goes when the branch is read again later", async () => {
+    const { save, message, switchTo } = await card();
+    void save({ pauseUntilTonight: true }, "Pausiert.");
+    await last().fail();
+    await last().answer(paused);
+    expect(message()).toBe("Das hat nicht geklappt");
+    await switchTo("sued").answer({});
+    await switchTo("nord").answer({});
+    expect(message()).toBeNull();
+  });
+
+  it("stays while the polls of a timed pause bring nothing new", async () => {
+    const { save, message } = await card(pausedUntil);
+    void save({ orderingOpen: true }, "Offen.");
+    await last().fail();
+    await last().answer(pausedUntil);
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer(pausedUntil);
+    expect(message()).toBe("Das hat nicht geklappt");
   });
 });
 
