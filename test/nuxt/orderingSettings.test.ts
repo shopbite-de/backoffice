@@ -171,6 +171,38 @@ describe("a tap writes only in the state known", () => {
         await last().answer({});
       },
     ],
+    [
+      "branch switch and back before the other branch answered",
+      "known",
+      true,
+      async (page) => {
+        page.switchTo("sued");
+        page.switchTo("nord");
+      },
+    ],
+    [
+      "save failed, branch switch and back before the other branch answered",
+      "unconfirmed",
+      false,
+      async (page) => {
+        await failSave(page);
+        page.switchTo("sued");
+        page.switchTo("nord");
+      },
+    ],
+    [
+      "save failed, read again with an answer for another branch",
+      "unconfirmed",
+      false,
+      async (page) => {
+        void page.save({ pauseUntilTonight: true }, "Pausiert.");
+        const patch = last();
+        // another tab switched the session
+        server.branch = "sued";
+        await patch.fail();
+        await last().answer({});
+      },
+    ],
     ["save on its way", "saving", false, async (page) => void page.save({ pauseUntilTonight: true }, "Pausiert.")],
     [
       "save answered",

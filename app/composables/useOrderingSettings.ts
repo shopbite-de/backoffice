@@ -25,7 +25,10 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | save failed             | → unconfirmed (unknown if the card had no state), and it is read again at once     |
  * | re-read answered        | → known                                                                           |
  * | re-read failed          | stays unconfirmed; the next poll that succeeds ends it                            |
- * | branch switch           | the other branch's state: saving if it is, else unknown until it was read         |
+ * | branch switch           | saving if that branch is, else unknown until it was read. Back again before the   |
+ * |                         | other branch has answered: known or unconfirmed at once, as it was left           |
+ * | answer for another      | dropped, the state stays (another tab switched the session's branch)              |
+ * | branch                  |                                                                                   |
  * | leaving and returning   | like a page load: saving if it still is, else unknown until it was read           |
  * | logout, 401             | → unknown. An answer to a save from before only causes a read, nothing else       |
  *

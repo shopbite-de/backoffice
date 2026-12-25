@@ -33,7 +33,7 @@ const uncertain = computed(() => {
   if (orderingState.value === "unconfirmed") {
     return {
       title: "Shop-Status wird geprüft",
-      hint: "Vielleicht ist die Änderung trotzdem angekommen. Sobald der Shop antwortet, geht es hier von selbst weiter.",
+      hint: "Vielleicht ist die Änderung trotzdem angekommen. Der Shop wird noch einmal gefragt. Bleibt das so, bitte die Seite neu laden.",
     };
   }
   if (settings.value) return null;
