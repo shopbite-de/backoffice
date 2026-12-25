@@ -3,8 +3,8 @@ import type { SaveState } from "./useSaveState";
 
 export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true; leadTimes?: Record<string, number> };
 
-/** A save normally takes seconds; one without an answer must not block its branch for good. */
-const SAVE_TIMEOUT = 30_000;
+/** A request without an answer must not block the card for good. */
+const TIMEOUT = 30_000;
 
 /**
  * The settings behind the ordering card of "Heute": loads and saves them and follows a timed pause to its end.
@@ -12,11 +12,15 @@ const SAVE_TIMEOUT = 30_000;
  * A save can take seconds (it waits for the storefronts), and meanwhile the person may switch the branch or
  * leave the page. So wait and message are kept per branch and outlive the page. While a branch is saving
  * nothing is read for it, what the save answers is shown, and reads from before it are dropped.
- * Settings of another branch than the chosen one count as unknown, and without settings nothing is saved.
+ * Settings of another branch than the chosen one count as unknown, and so do those from before a failed save
+ * until a read has succeeded. Without settings nothing is saved.
  */
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
-  const states = useState("ordering-saves", () => shallowReactive(new Map<string, SaveState>())).value;
+  const kept = useState("ordering-saves", () => shallowReactive(new Map<string, SaveState>()));
+  const states = kept.value;
+  /** false after a logout, see `endSession` */
+  const sameSession = () => kept.value === states;
   const saves = useSaveState(states);
   const isSaving = (id: string) => saves.state(id)?.kind === "saving";
 
@@ -28,7 +32,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
     // the state from before the save or the one after it, nobody knows: wait for its answer
     if (!isSaving(branch.value)) {
       try {
-        const answer = await api<ShopSettings>("/api/settings");
+        const answer = await api<ShopSettings>("/api/settings", { timeout: TIMEOUT });
         if (answer.channelId === branch.value) return answer;
       } catch (error) {
         if (!settings.value) throw error;
@@ -40,7 +44,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
 
   /** The answer of a save is the newest state; `clear` drops reads still on their way. */
   function show(answer: ShopSettings) {
-    if (answer.channelId !== branch.value) return;
+    if (answer.channelId !== branch.value || !sameSession()) return;
     clear();
     data.value = answer;
   }
@@ -48,11 +52,16 @@ export async function useOrderingSettings(branch: Ref<string>) {
   async function save(change: SettingsChange, message: string) {
     const id = branch.value;
     if (isSaving(id) || !settings.value) return;
-    const options = { method: "PATCH", body: change, timeout: SAVE_TIMEOUT };
+    const options = { method: "PATCH", body: change, timeout: TIMEOUT };
     const patch = async () => show(await api<ShopSettings>("/api/settings", options));
     const saved = await saves.run(id, patch, message);
-    // refused: maybe somebody else changed it. Through Nuxt, because this page may be closed or opened anew.
-    if (!saved && branch.value === id) await refreshNuxtData("settings");
+    if (saved && sameSession()) return;
+    // Failed: maybe the write went through, or somebody else changed it. An answer from before a logout may be old.
+    const before = data.value;
+    // through Nuxt, because this page may be closed or opened anew
+    if (branch.value === id) await refreshNuxtData("settings");
+    // still the same object: no read has succeeded since
+    if (before?.channelId === id && data.value === before && !isSaving(id)) data.value = undefined;
   }
 
   // a timed pause ends by itself: ask the server, the clock of this device does not count.
@@ -60,7 +69,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
   async function poll() {
     const id = branch.value;
     const before = settings.value;
-    if (isSaving(id) || (before && !before.pausedUntil)) return;
+    if (loading.value || isSaving(id) || (before && !before.pausedUntil)) return;
     await refresh();
     if (before && branch.value === id && !isSaving(id) && settings.value?.orderingOpen) {
       saves.set(id, { kind: "saved", message: "Shop ist wieder offen." });

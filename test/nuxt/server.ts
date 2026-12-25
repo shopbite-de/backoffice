@@ -56,6 +56,7 @@ vi.stubGlobal("fetch", (input: string | URL | Request, { method = "GET", body, s
   const url = input instanceof Request ? input.url : String(input);
   if (!url.endsWith("/api/settings")) return Promise.resolve(json([]));
   return new Promise<Response>((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
     signal?.addEventListener("abort", () => reject(signal.reason));
     const channel = server.branch;
     server.requests.push({
