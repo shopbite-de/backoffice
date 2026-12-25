@@ -13,7 +13,7 @@ const monday = { dayOfWeek: 1, openingTime: "11:00", closingTime: "22:00" };
 let body: unknown = {};
 let plugin: Record<string, unknown> = {};
 let refuse: { statusCode: number; statusMessage: string } | null = null;
-let hoursAllowed = true;
+let hoursError: { statusCode: number; statusMessage: string } | null = null;
 const calls: { path: string; options?: { method?: string; body?: unknown } }[] = [];
 const purges: unknown[] = [];
 
@@ -22,6 +22,7 @@ afterAll(() => void vi.useRealTimers());
 
 const refusal = (input: { statusCode: number; statusMessage: string }) =>
   Object.assign(new Error(input.statusMessage), input);
+const FORBIDDEN = { statusCode: 403, statusMessage: "Dafür fehlt dieser Anmeldung die Berechtigung" };
 vi.stubGlobal("defineEventHandler", (handler: unknown) => handler);
 vi.stubGlobal("createError", refusal);
 vi.stubGlobal("readValidBody", async (_event: unknown, schema: { parse: (v: unknown) => unknown }) =>
@@ -33,7 +34,7 @@ vi.stubGlobal("toShopSettings", (await import("../server/utils/settings")).toSho
 vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("loadBusinessHours", async (_event: unknown, known: unknown) => {
   expect(known).toBe(channel);
-  if (!hoursAllowed) throw refusal({ statusCode: 403, statusMessage: "Dafür fehlt dieser Anmeldung die Berechtigung" });
+  if (hoursError) throw refusal(hoursError);
   return { channel, hours: [monday] };
 });
 vi.stubGlobal("adminApi", async (_event: unknown, path: string, options?: { method?: string; body?: unknown }) => {
@@ -55,7 +56,7 @@ beforeEach(() => {
   purges.length = 0;
   body = { pauseUntilTonight: true };
   refuse = null;
-  hoursAllowed = true;
+  hoursError = null;
   plugin = { orderingOpen: true, orderingPausedUntil: null, shippingMethods: [] };
 });
 
@@ -70,13 +71,19 @@ describe("GET /api/settings", () => {
   });
 
   it("offers no button to a role that may not read the opening hours, the rest stays", async () => {
-    hoursAllowed = false;
+    hoursError = FORBIDDEN;
     expect(await get(event)).toMatchObject({ orderingOpen: true, canPauseUntilTonight: false });
+  });
+
+  it("keeps the button when the opening hours fail for another reason", async () => {
+    hoursError = { statusCode: 502, statusMessage: "Shopware ist gerade nicht erreichbar" };
+    expect(await get(event)).toMatchObject({ orderingOpen: true, canPauseUntilTonight: true });
   });
 
   it("gives the end of a running pause in the shop's time zone, never the raw time", async () => {
     plugin = { orderingOpen: false, orderingPausedUntil: UNTIL, shippingMethods: [] };
     expect(await get(event)).toEqual({
+      channelId: channel.id,
       orderingOpen: false,
       pausedUntil: "22:00",
       canPauseUntilTonight: false,
@@ -131,7 +138,7 @@ describe("PATCH /api/settings", () => {
   });
 
   it("writes nothing when the opening hours cannot be read", async () => {
-    hoursAllowed = false;
+    hoursError = FORBIDDEN;
     await expect(patch(event)).rejects.toMatchObject({ statusCode: 403 });
     expect(calls).toEqual([]);
     expect(purges).toEqual([]);

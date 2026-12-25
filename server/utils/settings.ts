@@ -19,6 +19,7 @@ export async function toShopSettings(
 ): Promise<ShopSettings> {
   const { orderingOpen, orderingPausedUntil, shippingMethods } = settings;
   return {
+    channelId: channel.id,
     orderingOpen,
     pausedUntil: orderingPausedUntil
       ? pauseEndLabel(new Date(orderingPausedUntil), channel.timeZone, new Date())
@@ -37,9 +38,12 @@ export async function toShopSettings(
   };
 }
 
-/** The end of the pause comes from the opening hours; a role that may not read them gets no button. */
+/**
+ * The end of the pause comes from the opening hours; a role that may not read them (403) gets no button.
+ * Any other error may be over by the time somebody taps, so it keeps the button.
+ */
 const canReadHours = (event: H3Event, channel: SalesChannel) =>
   loadBusinessHours(event, channel).then(
     () => true,
-    () => false,
+    (error: { statusCode?: number }) => error.statusCode !== 403,
   );
