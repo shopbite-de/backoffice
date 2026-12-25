@@ -18,11 +18,12 @@ args = p.parse_args()
 B = args.backoffice.rstrip("/"); SW = args.shopware.rstrip("/")
 cj=http.cookiejar.CookieJar(); op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
 def call(url, body=None, method=None, headers=None):
-    r=urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, method=method or ("POST" if body is not None else "GET"), headers={"content-type":"application/json","accept":"application/json",**(headers or {})})
+    r=urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, method=method or ("POST" if body is not None else "GET"), headers={"content-type":"application/json","accept":"application/json","origin":B,**(headers or {})})
     try:
         with op.open(r) as x: return json.loads(x.read() or b"null")
     except urllib.error.HTTPError as e: return {"error": e.code, "msg": e.read()[:300].decode()}
 call(B+"/api/auth/login", {"username":args.user,"password":args.password})
+BRANCH={"x-backoffice-branch":call(B+"/api/auth/session")["channelId"]}
 tok=call(SW+"/api/oauth/token",{"grant_type":"password","client_id":"administration","scope":"write","username":args.admin,"password":args.admin_password})["access_token"]
 H={"Authorization":"Bearer "+tok}
 def snap(pid):
@@ -36,7 +37,7 @@ for d in dishes:
     a=snap(d["id"]); dd=call(B+f"/api/dishes/{d['id']}")
     if "error" in dd: print("LADEN", d["number"], d["name"], dd); bad+=1; continue
     body={k:v for k,v in dd.items() if k not in ("id","number","taxRate")}
-    r=call(B+f"/api/dishes/{d['id']}", body, "PUT")
+    r=call(B+f"/api/dishes/{d['id']}", body, "PUT", BRANCH)
     if "error" in r: print("SPEICHERN", d["number"], d["name"], r); bad+=1; continue
     b=snap(d["id"])
     if a!=b or r!=dd:

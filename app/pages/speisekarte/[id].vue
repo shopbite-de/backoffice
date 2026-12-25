@@ -5,14 +5,14 @@ import type { DishDetail, DishFormOptions, DishInput } from "#shared/types/backo
 
 definePageMeta({ capability: "menu" });
 const route = useRoute();
-const api = useBackofficeApi();
+const api = useBranchApi();
 const id = route.params.id as string;
 const saves = useSaveState();
 const saving = ref(false);
 
 const [{ data: dish }, { data: options }] = await Promise.all([
-  useAsyncData(`dish-${id}`, () => api<DishDetail>(`/api/dishes/${id}`)),
-  useAsyncData("dish-options", () => api<DishFormOptions>("/api/dishes/options")),
+  useBranchData<DishDetail>(`dish-${id}`, `/api/dishes/${id}`),
+  useBranchData<DishFormOptions>("dish-options", "/api/dishes/options"),
 ]);
 useHead({ title: () => dish.value?.name ?? "Gericht" });
 

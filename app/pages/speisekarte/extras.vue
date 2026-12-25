@@ -4,14 +4,14 @@ import type { ExtraGroup, ExtraGroupList, ExtraProduct } from "#shared/types/bac
 
 definePageMeta({ capability: "menu" });
 useHead({ title: "Extras-Gruppen" });
-const api = useBackofficeApi();
+const api = useBranchApi();
 // feedback at the group that changed, "neu" at the create form
 const saves = useSaveState();
 const busy = ref<string | null>(null);
 // groups are closed by default: the name and what is in them is enough to find the right one
 const open = ref(new Set<string>());
 const toggleOpen = (id: string) => (open.value.has(id) ? open.value.delete(id) : open.value.add(id));
-const { data } = await useAsyncData("extra-groups", () => api<ExtraGroupList>("/api/extra-groups"));
+const { data } = await useBranchData<ExtraGroupList>("extra-groups", "/api/extra-groups");
 
 // every group is edited on its own copy and saved on its own
 const drafts = ref<Record<string, { name: string; productIds: string[] }>>({});

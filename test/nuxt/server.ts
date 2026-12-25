@@ -1,9 +1,12 @@
 import { vi } from "vitest";
+import type { AuthState } from "../../app/composables/useBackofficeApi";
 import type { ShopSettings } from "../../shared/types/backoffice";
+import { BRANCH_HEADER } from "../../shared/utils/branch";
 
 /**
  * A backoffice server for the ordering card of "Heute" that answers a settings request only when the test
- * says so, for the branch that was active when the request was sent. Everything else answers at once.
+ * says so, for the branch that was active when the request was sent. Everything else answers at once, or after
+ * `server.hold`. Like the real one it refuses (412) a request that names another branch than the active one.
  */
 export interface SettingsRequest {
   method: string;
@@ -42,19 +45,53 @@ export const pausedUntil = { ...paused, pausedUntil: "22:00" };
 export const server = {
   branch: "nord",
   requests: [] as SettingsRequest[],
+  /** everything but the settings, e.g. "PUT /api/hours for nord" */
+  calls: [] as string[],
+  /** what other paths answer, by path */
+  data: {} as Record<string, (branch: string) => unknown>,
+  /** paths whose answers wait, after the server has done its part */
+  hold: new Map<string, Promise<unknown>>(),
   last: () => server.requests.at(-1)!,
   reset() {
     server.branch = "nord";
-    server.requests = [];
+    Object.assign(server, { requests: [], calls: [], data: {}, hold: new Map() });
   },
 };
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-vi.stubGlobal("fetch", (input: string | URL | Request, { method = "GET", body, signal }: RequestInit = {}) => {
+export const BRANCHES = [
+  { id: "nord", name: "Nord" },
+  { id: "sued", name: "Süd" },
+];
+export const loggedIn = (channelId: string): AuthState => ({
+  loggedIn: true,
+  username: "chef",
+  name: "Chefin",
+  role: "management",
+  capabilities: ["orders", "settings", "menu", "hours"],
+  restaurant: "Mein Restaurant",
+  channels: BRANCHES,
+  channelId,
+});
+const refused = (active: string) =>
+  json({ statusMessage: "Andere Filiale aktiv", data: { branch: BRANCHES.find((b) => b.id === active) } }, 412);
+
+vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit = {}) => {
+  const { method = "GET", body, signal } = init;
   const url = input instanceof Request ? input.url : String(input);
-  if (!url.endsWith("/api/settings")) return Promise.resolve(json([]));
+  const named = new Headers(init.headers).get(BRANCH_HEADER);
+  const elsewhere = !!named && named !== server.branch;
+  if (!url.endsWith("/api/settings")) {
+    const path = url.slice(url.indexOf("/api"));
+    server.calls.push(`${method} ${path}${named ? ` for ${named}` : ""}`);
+    if (path === "/api/channels/active") server.branch = JSON.parse(String(body)).id;
+    const active = server.branch;
+    const answer = server.data[path]?.(active) ?? (path === "/api/auth/session" ? loggedIn(active) : []);
+    await server.hold.get(path);
+    return elsewhere ? refused(active) : answer instanceof Response ? answer : json(answer);
+  }
   return new Promise<Response>((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason);
     signal?.addEventListener("abort", () => reject(signal.reason));
@@ -63,7 +100,7 @@ vi.stubGlobal("fetch", (input: string | URL | Request, { method = "GET", body, s
       method,
       body: typeof body === "string" ? JSON.parse(body) : undefined,
       channel,
-      answer: (change) => (resolve(json(state(channel, change))), flush()),
+      answer: (change) => (resolve(elsewhere ? refused(channel) : json(state(channel, change))), flush()),
       fail: (status = 403) => (resolve(json({ statusMessage: "Das hat nicht geklappt" }, status)), flush()),
     });
   });

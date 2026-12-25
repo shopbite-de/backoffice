@@ -5,6 +5,8 @@ import type { Capability } from "#shared/types/backoffice";
 const route = useRoute();
 const session = useAuthState();
 const stale = useStorefrontStale();
+const { picked, elsewhere, error: switchError } = useBranch();
+const switchTo = useBranchSwitch();
 const auth = computed(() => (session.value?.loggedIn ? session.value : null));
 
 // `short` is the label in the bottom bar of phones, where four words must fit in 360 px
@@ -34,11 +36,11 @@ async function logout() {
   await endSession();
 }
 
-// menu, hours and settings belong to one branch; reload the page data after a switch
-async function switchChannel(id: unknown) {
-  await $fetch("/api/channels/active", { method: "PUT", body: { id } });
-  session.value = await $fetch<AuthState>("/api/auth/session");
-  await refreshNuxtData();
+const branchName = computed(() => auth.value?.channels.find((c) => c.id === auth.value?.channelId)?.name);
+/** The choice after another tab has switched the branch; its buttons go away, so the focus moves on. */
+function decide(id: string) {
+  document.getElementById("inhalt")?.focus({ preventScroll: true });
+  void switchTo(id);
 }
 </script>
 
@@ -68,11 +70,12 @@ async function switchChannel(id: unknown) {
               <NativeSelect
                 id="filiale"
                 class="w-full"
-                :model-value="auth.channelId"
-                @update:model-value="switchChannel"
+                :model-value="picked ?? auth.channelId"
+                @update:model-value="switchTo(String($event))"
               >
                 <option v-for="c in auth.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
               </NativeSelect>
+              <ErrorAlert :message="switchError" />
             </div>
             <div class="flex items-center justify-between gap-3">
               <span>Darstellung</span>
@@ -112,8 +115,8 @@ async function switchChannel(id: unknown) {
             <NativeSelect
               id="filiale-sidebar"
               class="w-full"
-              :model-value="auth.channelId"
-              @update:model-value="switchChannel"
+              :model-value="picked ?? auth.channelId"
+              @update:model-value="switchTo(String($event))"
             >
               <option v-for="c in auth.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
             </NativeSelect>
@@ -149,6 +152,27 @@ async function switchChannel(id: unknown) {
       class="mx-auto w-full max-w-4xl px-4 pt-6 pb-[calc(var(--nav-bottom)+1.5rem)] md:px-8 md:py-8"
     >
       <OfflineNotice class="mb-4 rounded-lg" />
+      <ErrorAlert class="mb-4" :message="switchError" />
+      <Alert
+        v-if="auth && elsewhere && !picked"
+        role="alert"
+        class="mb-4 border-warning-border bg-warning text-warning-foreground"
+      >
+        <TriangleAlert aria-hidden="true" />
+        <AlertTitle>Diese Anmeldung ist jetzt auf „{{ elsewhere.name }}“</AlertTitle>
+        <AlertDescription class="text-warning-foreground">
+          <p>
+            Die Filiale wurde in einem anderen Fenster gewechselt. Hier steht noch „{{ branchName }}“, darum wird nichts
+            gespeichert. Welche Filiale möchten Sie hier bedienen?
+          </p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <Button size="lg" @click="decide(elsewhere.id)">Zu {{ elsewhere.name }} wechseln</Button>
+            <Button size="lg" variant="outline" class="text-foreground" @click="decide(auth.channelId)">
+              Bei {{ branchName }} bleiben
+            </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
       <Alert v-if="stale" role="status" class="mb-4 border-warning-border bg-warning text-warning-foreground">
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>Gespeichert, im Shop eventuell erst später sichtbar</AlertTitle>

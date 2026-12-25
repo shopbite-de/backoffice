@@ -4,14 +4,14 @@ import type { Holiday, OpeningInterval } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "hours" });
 useHead({ title: "Öffnungszeiten" });
-const api = useBackofficeApi();
+const api = useBranchApi();
 const saves = useSaveState();
 const saving = ref(false);
 
 type Times = { open: string; close: string };
 const DEFAULT: Times = { open: "11:00", close: "22:00" };
 
-const { data } = await useAsyncData("hours", () => api<OpeningInterval[]>("/api/hours"));
+const { data } = await useBranchData<OpeningInterval[]>("hours", "/api/hours");
 const week = ref<Times[][]>([]);
 // what a day had before it became a closed day, so switching it back on brings the times back
 const remembered = new Map<number, Times[]>();
@@ -58,9 +58,7 @@ async function save() {
 }
 
 // holidays and company vacations: saved at once, independent of the week
-const { data: holidays, refresh: refreshHolidays } = await useAsyncData("holidays", () =>
-  api<Holiday[]>("/api/holidays"),
-);
+const { data: holidays, refresh: refreshHolidays } = await useBranchData<Holiday[]>("holidays", "/api/holidays");
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(new Date());
 const newStart = ref(today);
 const newEnd = ref("");
@@ -134,7 +132,9 @@ async function removeHoliday(h: Holiday) {
         </ul>
       </Card>
       <div class="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="lg" class="w-full sm:w-auto" :disabled="saving">Öffnungszeiten speichern</Button>
+        <Button type="submit" size="lg" class="w-full sm:w-auto" :disabled="saving || !data"
+          >Öffnungszeiten speichern</Button
+        >
         <SaveStatus :state="saves.state('week')" />
       </div>
     </form>

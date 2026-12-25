@@ -1,10 +1,10 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { computed, defineComponent, ref } from "vue";
-import { clearNuxtState, refreshNuxtData } from "#imports";
+import { computed, defineComponent } from "vue";
+import { clearNuxtState, refreshNuxtData, useAuthState, useBranch } from "#imports";
 import { useOrderingSettings, type OrderingState } from "../../app/composables/useOrderingSettings";
 import type { ShopSettings } from "../../shared/types/backoffice";
-import { firstRead, flush, paused, pausedUntil, server, state, type SettingsRequest } from "./server";
+import { firstRead, flush, loggedIn, paused, pausedUntil, server, state, type SettingsRequest } from "./server";
 
 /*
  * The ordering card of "Heute" when answers come late: a save waits for the storefronts' cache purge
@@ -17,7 +17,11 @@ let close: (() => void)[] = [];
 vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
 afterAll(() => void vi.useRealTimers());
 
-const branch = ref("nord");
+/** the shown branch, "" after a logout */
+const branch = computed({
+  get: () => useBranch().shown.value,
+  set: (id) => (useAuthState().value = id ? loggedIn(id) : { loggedIn: false }),
+});
 /** Mounts what the page does with the settings; the first read is still open. */
 async function open() {
   let ordering!: Awaited<ReturnType<typeof useOrderingSettings>>;
@@ -152,6 +156,13 @@ describe("a tap writes only in the state known", () => {
     await last().fail();
     expect(last().method).toBe("GET");
   };
+  /** another tab switches to Süd, then the person taps here */
+  const tapElsewhere = async (page: Card) => {
+    server.branch = "sued";
+    void page.save({ orderingOpen: false }, "Pausiert.");
+    await last().answer({});
+    expect(page.settings.value).toEqual(state("nord"));
+  };
   const comeBack = async (page: Card) => {
     await page.leave();
     return open();
@@ -191,16 +202,46 @@ describe("a tap writes only in the state known", () => {
       },
     ],
     [
-      "save failed, read again with an answer for another branch",
-      "unconfirmed",
+      "save failed, read again when another tab had switched the branch",
+      "elsewhere",
       false,
       async (page) => {
         void page.save({ pauseUntilTonight: true }, "Pausiert.");
         const patch = last();
-        // another tab switched the session
         server.branch = "sued";
         await patch.fail();
         await last().answer({});
+      },
+    ],
+    ["another tab had switched the branch before the tap", "elsewhere", false, tapElsewhere],
+    [
+      "another tab had switched the branch, and back until the next poll",
+      "known",
+      true,
+      async (page) => {
+        await tapElsewhere(page);
+        server.branch = "nord";
+        await vi.advanceTimersByTimeAsync(POLL);
+        await last().answer({});
+      },
+    ],
+    [
+      "another tab had switched the branch, still so at the next poll",
+      "elsewhere",
+      false,
+      async (page) => {
+        await tapElsewhere(page);
+        await vi.advanceTimersByTimeAsync(POLL);
+        await last().answer({});
+      },
+    ],
+    [
+      "branch picked, not confirmed yet",
+      "unknown",
+      false,
+      async () => {
+        useBranch().picked.value = "sued";
+        await vi.advanceTimersByTimeAsync(POLL);
       },
     ],
     ["save on its way", "saving", false, async (page) => void page.save({ pauseUntilTonight: true }, "Pausiert.")],
