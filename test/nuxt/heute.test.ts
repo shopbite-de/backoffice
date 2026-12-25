@@ -4,7 +4,7 @@ import { clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#import
 import Layout from "../../app/layouts/default.vue";
 import Heute from "../../app/pages/index.vue";
 import type { ShippingMethodLeadTime, ShopSettings } from "../../shared/types/backoffice";
-import { firstRead, flush, paused, pausedUntil, server, type SettingsRequest } from "./server";
+import { firstRead, flush, loggedIn, paused, pausedUntil, server, type SettingsRequest } from "./server";
 
 /* The ordering card as the person sees and uses it, above all with Enter pressed twice and late answers. */
 const { last } = server;
@@ -38,19 +38,7 @@ async function press(label: string): Promise<SettingsRequest> {
 
 const logIn = (channelId = "nord") => {
   server.branch = channelId;
-  useAuthState().value = {
-    loggedIn: true,
-    username: "theke",
-    name: "Theke",
-    role: "personal",
-    capabilities: ["orders", "settings"],
-    restaurant: "Mein Restaurant",
-    channels: [
-      { id: "nord", name: "Nord" },
-      { id: "sued", name: "Süd" },
-    ],
-    channelId,
-  };
+  useAuthState().value = loggedIn(channelId);
 };
 const title = () => page.get("#annahme").text();
 

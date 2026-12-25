@@ -15,27 +15,34 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | known       | read, or answered by a save          | the state                                | writes |
  * | saving      | a save of this branch is on its way  | the state from before it, if there is one | none   |
  * | unconfirmed | a save failed, but may have worked   | "wird geprüft", the buttons stay in place | none   |
+ * | elsewhere   | the session is on another branch     | which one, the buttons stay in place     | none   |
  *
  * | event                   | what happens                                                                      |
  * | ----------------------- | --------------------------------------------------------------------------------- |
- * | page load, poll: answer | → known. Polled every 20 s: unknown, unconfirmed, and known with a timed pause     |
+ * | page load, poll: answer | → known. Polled every 20 s: unknown, unconfirmed, and known with a timed pause,    |
+ * |                         | and elsewhere (the other tab may switch back)                                     |
  * | page load, poll: failed | the state stays (unknown stays unknown, unconfirmed stays unconfirmed)            |
  * | tap in known            | → saving. Nothing is read for a branch while it is saving                         |
  * | save answered           | → known with that answer; reads still on their way are dropped                    |
  * | save failed             | → unconfirmed (unknown if the card had no state), and it is read again at once     |
  * | re-read answered        | → known                                                                           |
  * | re-read failed          | stays unconfirmed; the next poll that succeeds ends it                            |
+ * | server: the session is  | → elsewhere, for a read as for a save (another tab switched it). Nothing was      |
+ * | on another branch       | changed, and nothing is read again for it. The layout asks which branch to show   |
+ * | elsewhere: stay here    | the state from before, and it is read again at once                               |
+ * | elsewhere: go there     | a branch switch                                                                   |
+ * | branch picked           | → unknown until the server has confirmed it. Not confirmed: as it was, read again |
  * | branch switch           | saving if that branch is, else unknown until it was read. Back again before the   |
  * |                         | other branch has answered: known or unconfirmed at once, as it was left           |
- * | answer for another      | dropped, the state stays (another tab switched the session's branch)              |
- * | branch                  |                                                                                   |
+ * | answer for the branch   | dropped, the state stays                                                          |
+ * | shown before            |                                                                                   |
  * | leaving and returning   | like a page load: saving if it still is, else unknown until it was read           |
  * | logout, 401             | → unknown. An answer to a save from before only causes a read, nothing else       |
  *
  * An error message stays while the state it was shown with stays: the first read after the failed save keeps it (it
  * is the reason for that state), a later one that brings another state, or ends "unconfirmed", removes it.
  */
-export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed";
+export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed" | "elsewhere";
 
 /** What was read last; no longer confirmed once a save after it has failed. */
 type Reading = { settings: ShopSettings; confirmed: boolean };
@@ -47,6 +54,7 @@ const TIMEOUT = 30_000;
 
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
+  const { elsewhere } = useBranch();
   // per branch, and longer than the page: a save reports to whoever looks when it is done
   const kept = useState("ordering-saves", () => shallowReactive(new Map<string, Message>()));
   const states = kept.value;
@@ -61,15 +69,18 @@ export async function useOrderingSettings(branch: Ref<string>) {
   const settings = computed(() => reading.value?.settings);
   const state = computed<OrderingState>(() => {
     if (isSaving(branch.value)) return "saving";
+    if (branch.value && elsewhere.value) return "elsewhere";
     if (!reading.value) return "unknown";
     return reading.value.confirmed ? "known" : "unconfirmed";
   });
 
   async function load(_app: unknown, { signal }: { signal: AbortSignal }): Promise<Reading | undefined> {
+    // logged out, or the picked branch is not confirmed yet
+    if (!branch.value) return undefined;
     // the state from before the save or the one after it, nobody knows: wait for its answer
     if (isSaving(branch.value)) return reading.value;
     try {
-      const answer = await api<ShopSettings>("/api/settings", { timeout: TIMEOUT });
+      const answer = await api<ShopSettings>("/api/settings", { branch: branch.value, timeout: TIMEOUT });
       const settings = answer.channelId === branch.value ? answer : undefined;
       // Nuxt drops the result of a read that was overtaken, so it must not touch the message either
       if (!signal.aborted) reviewError(settings);
@@ -103,20 +114,30 @@ export async function useOrderingSettings(branch: Ref<string>) {
   async function save(change: SettingsChange, message: string) {
     if (state.value !== "known") return;
     const id = branch.value;
+    let refused = false;
     const saved = await saves.run(
       id,
       async () => {
         try {
-          const answer = await api<ShopSettings>("/api/settings", { method: "PATCH", body: change, timeout: TIMEOUT });
+          const answer = await api<ShopSettings>("/api/settings", {
+            method: "PATCH",
+            body: change,
+            branch: id,
+            timeout: TIMEOUT,
+          });
           if (sameSession()) put({ settings: answer, confirmed: true });
         } catch (error) {
-          // maybe the write went through, or somebody else changed it
-          if (sameSession() && data.value?.settings.channelId === id) put({ ...data.value, confirmed: false });
+          // maybe the write went through, or somebody else changed it; refused for its branch it did neither
+          refused = isOtherBranch(error);
+          if (!refused && sameSession() && data.value?.settings.channelId === id)
+            put({ ...data.value, confirmed: false });
           throw error;
         }
       },
       message,
     );
+    // the card and the layout say what is going on
+    if (refused && elsewhere.value && branch.value === id) return saves.set(id, null);
     // through Nuxt, because this page may be closed or opened anew
     if ((!saved || !sameSession()) && branch.value === id) await refreshNuxtData("settings");
   }
@@ -126,7 +147,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
   async function poll() {
     const id = branch.value;
     const wasKnown = state.value === "known";
-    if (loading.value || state.value === "saving" || (wasKnown && !settings.value?.pausedUntil)) return;
+    if (!id || loading.value || state.value === "saving" || (wasKnown && !settings.value?.pausedUntil)) return;
     await refresh();
     if (wasKnown && branch.value === id && state.value === "known" && settings.value?.orderingOpen) {
       saves.set(id, { kind: "saved", message: "Shop ist wieder offen." });

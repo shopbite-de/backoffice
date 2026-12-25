@@ -8,7 +8,6 @@ export default defineEventHandler(async (event) => {
   if (!channels.some((c) => c.id === id)) {
     throw createError({ statusCode: 404, statusMessage: "Verkaufskanal gehört nicht zu diesem Restaurant" });
   }
-  const session = await useShopwareSession(event);
-  await session.update({ channelId: id });
+  setActiveBranch(event, id);
   return { ok: true };
 });

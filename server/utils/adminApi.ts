@@ -20,19 +20,38 @@ async function requestToken(body: Record<string, string>): Promise<TokenResponse
   });
 }
 
-async function storeTokens(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
+/** What the session keeps of a new token. */
+async function sessionOf(token: TokenResponse) {
+  // renew 30 s before Shopware's 10 minutes run out
+  const expiresAt = Date.now() + (token.expires_in - 30) * 1000;
   // role and branches are read again on every refresh (every 10 minutes),
   // so a changed role in Shopware takes effect without a new login
   const profile = await fetchProfile(baseUrl(), token.access_token);
+  return { accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt, ...profile };
+}
+
+async function storeTokens(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
+  const data = await sessionOf(token);
   const session = await useShopwareSession(event);
-  await session.update({
-    accessToken: token.access_token,
-    refreshToken: token.refresh_token,
-    // renew 30 s before Shopware's 10 minutes run out
-    expiresAt: Date.now() + (token.expires_in - 30) * 1000,
-    ...profile,
-    ...extra,
-  });
+  await session.update({ ...data, ...extra });
+}
+
+/** Longer than a request may take (30 s): until then the browser may still send the cookie from before a renewal. */
+const RENEWAL_KEPT_MS = 60_000;
+const renewals = new Map<string, ReturnType<typeof sessionOf>>();
+
+/**
+ * Shopware takes a refresh token only once. Requests that go out together, or while a slow save has not delivered
+ * the new cookie yet, all carry the same one: they share its renewal, else all but the first would log the person out.
+ */
+function renew(refreshToken: string) {
+  const running = renewals.get(refreshToken);
+  if (running) return running;
+  const renewal = requestToken({ grant_type: "refresh_token", refresh_token: refreshToken }).then(sessionOf);
+  renewals.set(refreshToken, renewal);
+  const forget = () => renewals.delete(refreshToken);
+  renewal.then(() => setTimeout(forget, RENEWAL_KEPT_MS).unref(), forget);
+  return renewal;
 }
 
 /**
@@ -68,12 +87,9 @@ async function accessToken(event: H3Event, forceRefresh = false) {
     return accessToken;
   }
   try {
-    const token = await requestToken({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    });
-    await storeTokens(event, token);
-    return token.access_token;
+    const renewed = await renew(refreshToken);
+    await session.update(renewed);
+    return renewed.accessToken;
   } catch {
     await session.clear();
     throw createError({ statusCode: 401, statusMessage: "Sitzung abgelaufen" });

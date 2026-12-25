@@ -1,4 +1,5 @@
 import type { H3Event } from "h3";
+import { BRANCH_HEADER } from "#shared/utils/branch";
 
 export interface SalesChannel {
   id: string;
@@ -109,13 +110,36 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
     }));
 }
 
-/** The channel picked in the header; menu, hours and settings are per channel. */
+/**
+ * The channel picked in the header; menu, hours and settings are per channel. A request that names its branch gets
+ * this one or 412, never another: a second tab may have switched it.
+ */
 export async function currentSalesChannel(event: H3Event): Promise<SalesChannel> {
-  const session = await useShopwareSession(event);
+  const active = await activeBranch(event);
   const channels = await restaurantChannels(event);
-  const channel = channels.find((c) => c.id === session.data.channelId) ?? channels[0];
+  const channel = channels.find((c) => c.id === active) ?? channels[0];
   if (!channel) {
     throw createError({ statusCode: 500, statusMessage: "Kein Verkaufskanal gefunden" });
   }
+  const named = getRequestHeader(event, BRANCH_HEADER);
+  if (named && named !== channel.id) {
+    throw createError({
+      statusCode: 412,
+      statusMessage: "Nicht gespeichert, inzwischen ist eine andere Filiale aktiv. Bitte oben entscheiden.",
+      data: { branch: { id: channel.id, name: channel.name } },
+    });
+  }
   return channel;
+}
+
+/** Every write of a branch has to name it, also where the handler itself needs no channel. */
+export async function assertNamedBranch(event: H3Event) {
+  if (!getRequestHeader(event, BRANCH_HEADER)) {
+    // a page from before an update of the backoffice
+    throw createError({
+      statusCode: 428,
+      statusMessage: "Nicht gespeichert, das Backoffice wurde aktualisiert. Bitte die Seite neu laden.",
+    });
+  }
+  await currentSalesChannel(event);
 }

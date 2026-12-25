@@ -1,6 +1,7 @@
 import type { H3Event } from "h3";
 
-const SAFE_METHODS = new Set(["GET", "HEAD"]);
+/** Reads change nothing. */
+export const isRead = (method: string) => ["GET", "HEAD"].includes(method.toUpperCase());
 
 /**
  * Protection against cross-site request forgery: the session cookie would go along with a
@@ -16,7 +17,7 @@ export function isSameOriginWrite(request: {
   /** NUXT_ORIGIN, e.g. https://backoffice.mein-restaurant.de */
   allowedOrigins: string[];
 }): boolean {
-  if (SAFE_METHODS.has(request.method.toUpperCase())) return true;
+  if (isRead(request.method)) return true;
   if (request.secFetchSite === "same-origin") return true;
   if (!request.origin || request.origin === "null") return false;
   if (request.allowedOrigins.length) return request.allowedOrigins.includes(request.origin);

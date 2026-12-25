@@ -5,8 +5,8 @@ import type { MenuDish, MenuSection } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "menu" });
 useHead({ title: "Speisekarte" });
-const api = useBackofficeApi();
-const { data: menu, refresh } = await useAsyncData("menu", () => api<MenuSection[]>("/api/menu"));
+const api = useBranchApi();
+const { data: menu, refresh } = await useBranchData<MenuSection[]>("menu", "/api/menu");
 // feedback per dish, below its row (the list is long, a message at the top would be out of sight)
 const saves = useSaveState();
 

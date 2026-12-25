@@ -9,7 +9,7 @@ const api = useBackofficeApi();
 const saves = useSaveState();
 
 const session = useAuthState();
-const branch = computed(() => (session.value?.loggedIn ? session.value.channelId : ""));
+const { shown: branch, elsewhere } = useBranch();
 const {
   settings,
   state: orderingState,
@@ -34,6 +34,12 @@ const uncertain = computed(() => {
     return {
       title: "Shop-Status wird geprüft",
       hint: "Vielleicht ist die Änderung trotzdem angekommen. Der Shop wird noch einmal gefragt. Bleibt das so, bitte die Seite neu laden.",
+    };
+  }
+  if (orderingState.value === "elsewhere") {
+    return {
+      title: "Andere Filiale aktiv",
+      hint: `Diese Anmeldung ist jetzt auf „${elsewhere.value!.name}“. Bitte oben wählen, welche Filiale Sie hier bedienen.`,
     };
   }
   if (settings.value) return null;

@@ -4,10 +4,10 @@ import type { MenuSectionDetail } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "menu" });
 useHead({ title: "Abschnitte" });
-const api = useBackofficeApi();
+const api = useBranchApi();
 // feedback at the section that changed, "neu" at the create forms
 const saves = useSaveState();
-const { data: sections } = await useAsyncData("sections", () => api<MenuSectionDetail[]>("/api/sections"));
+const { data: sections } = await useBranchData<MenuSectionDetail[]>("sections", "/api/sections");
 const parents = computed(() => (sections.value ?? []).map((s) => ({ id: s.id, name: s.name })));
 
 function patch(section: MenuSectionDetail, body: Record<string, unknown>, message: string) {
