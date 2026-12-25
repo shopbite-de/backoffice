@@ -121,7 +121,9 @@ it("stays blocked when that read fails too, keeps the focus and recovers by itse
     await last().fail();
     await settle();
     expect(title()).toBe("Shop-Status wird geprüft");
-    expect(page.get("section").text()).toContain("Sobald der Shop antwortet, geht es hier von selbst weiter.");
+    expect(page.get("section").text()).toContain(
+      "Der Shop wird noch einmal gefragt. Bleibt das so, bitte die Seite neu laden.",
+    );
     expect(focused()).toBe("Bis heute Abend pausieren");
     await expectBlocked();
     const before = last();
