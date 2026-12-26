@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUSY_SECONDS, LIMITS, LoginLimiter, WINDOW_MS } from "../server/utils/loginLimit";
+import { BUSY_SECONDS, LIMITS, LoginLimiter, usernameKey, WINDOW_MS } from "../server/utils/loginLimit";
 
 /* Brute-force guard of the password login, with a fake clock. */
 function setup() {
@@ -126,5 +126,23 @@ describe("a place in the LoginLimiter", () => {
       tick(WINDOW_MS);
       expect(limiter.reserve([{ key: "user:0", limit: LIMITS.user }])).toHaveProperty("end");
     }
+  });
+});
+
+describe("usernameKey", () => {
+  it("stays small and quick for any name", () => {
+    // U+FDFA stands for 18 characters, the others are the longest runs of marks and of ignored characters
+    const names = ["\ufdfa", "e\u0301\u0323", "\u200b", "ﬃ", "😀", " "].map((part) => part.repeat(1_000_000));
+    const start = performance.now();
+    for (const name of names) {
+      expect(usernameKey(name)).toBe("too long");
+      for (let i = 0; i < 200; i++) expect(usernameKey(name.slice(0, 255)).length).toBeLessThanOrEqual(255);
+    }
+    // a fraction of this; it only has to notice work that grows with the length
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  it("reads nothing out of a name of ignored characters", () => {
+    expect(usernameKey("\u200b\u0301")).toBe("");
   });
 });
