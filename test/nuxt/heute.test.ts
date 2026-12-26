@@ -366,6 +366,22 @@ describe("the orders", () => {
     expect(warning()).toContain("Bestellungen");
   });
 
+  it.each([
+    [403, false],
+    [503, true],
+  ])("take an open question about one of them along when they go (%i)", async (status, stays) => {
+    page
+      .findAll("button")
+      .find((b) => b.text().startsWith("Stornieren"))!
+      .element.click();
+    await settle();
+    const question = () => document.body.textContent!.includes("Bestellung 10001 stornieren?");
+    expect(question()).toBe(true);
+    fails(status);
+    await read();
+    await vi.waitFor(() => expect(question()).toBe(stays));
+  });
+
   it("get a warning when a poll hangs, which no other poll replaces", async () => {
     page.unmount();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });

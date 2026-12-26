@@ -142,6 +142,12 @@ function askToCancel(order: OrderSummary) {
   cancelling.value = order;
   askCancel.value = true;
 }
+// the list went away, after a 403: so does what was asked about it
+watch(orders, (list) => {
+  if (list) return;
+  askCancel.value = false;
+  cancelling.value = null;
+});
 async function confirmCancel() {
   if (cancelling.value) await setStatus(cancelling.value, "storniert");
 }

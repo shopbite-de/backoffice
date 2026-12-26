@@ -30,6 +30,8 @@ export const shopware = {
   renewalAnswer: null as (() => unknown) | null,
   profileAnswer: null as (() => unknown) | null,
   renewals: 0,
+  /** how many seconds an access token lives */
+  tokenLife: 600,
   /** how many writes and logins have come to `hold` and `holdLogin` */
   held: 0,
   writes: [] as string[],
@@ -58,7 +60,11 @@ export function redeem(refreshToken: string) {
 function issue(user: string, family: string = crypto.randomUUID()) {
   const id = crypto.randomUUID();
   shopware.refreshTokens.set(id, { user, family, used: false });
-  return { access_token: `${user}|${Date.now() + 600_000}`, refresh_token: id, expires_in: 600 };
+  return {
+    access_token: `${user}|${Date.now() + shopware.tokenLife * 1000}`,
+    refresh_token: id,
+    expires_in: shopware.tokenLife,
+  };
 }
 const refusal = (status?: number) =>
   Object.assign(new FetchError(`Shopware ${status}`), { statusCode: status, status, data: {} });
@@ -225,7 +231,13 @@ export function reset() {
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
   });
-  Object.assign(shopware, { downStatus: 500, profileFails: null, renewalAnswer: null, profileAnswer: null });
+  Object.assign(shopware, {
+    downStatus: 500,
+    profileFails: null,
+    renewalAnswer: null,
+    profileAnswer: null,
+    tokenLife: 600,
+  });
   shopware.refreshTokens.clear();
   cookies.clear();
 }

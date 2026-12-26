@@ -398,6 +398,7 @@ describe("a renewal that Shopware answers slowly", () => {
   it.each([
     ["at once", 0, 1],
     ["80 s later", 80 * SECOND, 1],
+    ["10 minutes later", 600 * SECOND, 2],
     ["the next day", 18 * HOUR, 2],
   ])("is an error after 20 s, and its token is there %s", async (_name, later, renewals) => {
     const { closed, open } = gate();
@@ -445,6 +446,20 @@ describe("a renewal that Shopware answers slowly", () => {
     expect(await who()).toBeNull();
     // the renewal and, with the token from it, the logout: what is left was given to nobody
     expect(shopware.renewals).toBe(2);
+  });
+
+  it("in 45 s, counts the life of its token from the start", async () => {
+    shopware.tokenLife = 100;
+    const { closed, open } = gate();
+    shopware.holdRenewal = closed;
+    expect((await after(20, read()))()).toBe(504);
+    await pass(25 * SECOND);
+    open();
+    shopware.holdRenewal = Promise.resolve();
+    // over at Shopware since 5 s
+    await pass(60 * SECOND);
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect(await who()).toBe("chef");
   });
 
   it("only for the profile, keeps the new token", async () => {
@@ -550,20 +565,174 @@ describe("a renewal whose profile cannot be read", () => {
   );
 });
 
-it("a late answer with an old token leads to the newest one, hours later as well", async () => {
-  useClock();
-  await pass(HOUR);
-  // renews, but is answered only after the next renewals
-  const save = send(...pause(NORD));
-  await save.done;
-  for (let i = 0; i < 3; i++) {
-    await pass(HOUR);
-    expect(await who()).toBe("chef");
+describe("an old token of a login", () => {
+  /** What somebody could have copied from the browser. */
+  type Jar = Map<string, string>;
+  async function using<T>(jar: Jar, work: () => Promise<T>) {
+    const mine = new Map(cookies);
+    const swap = (to: Jar) => (cookies.clear(), to.forEach((value, name) => cookies.set(name, value)));
+    swap(jar);
+    try {
+      return await work();
+    } finally {
+      swap(mine);
+    }
   }
-  expect((await tokensInBrowser()).map((token) => shopware.refreshTokens.get(token)!.used)).toEqual([false]);
-  await save.arrive();
-  await pass(HOUR);
-  expect(await who()).toBe("chef");
+  /** Reads and writes with it, as often as somebody may try. */
+  async function statuses(jar: Jar) {
+    const list: number[] = [];
+    for (const request of [["GET", "/api/orders/today"] as const, pause(NORD)])
+      list.push((await using(jar, () => send(...request).arrive())).status);
+    return list;
+  }
+  const MINUTE = 60 * SECOND;
+  const read = () => call("GET", "/api/orders/today");
+  let old: Jar;
+  beforeEach(async () => {
+    useClock();
+    old = new Map(cookies);
+    for (let i = 0; i < 3; i++) {
+      await pass(10 * MINUTE);
+      expect((await read()).status).toBe(200);
+    }
+  });
+
+  it("is worth nothing after the logout", async () => {
+    await logOut().arrive();
+    await settle();
+    expect(await statuses(old)).toEqual([401, 401]);
+    await pass(10 * MINUTE);
+    expect(await statuses(old)).toEqual([401, 401]);
+    expect(shopware.writes).toEqual([]);
+  });
+
+  it("is worth nothing after a logout that Shopware does not hear of, nor is the newest one", async () => {
+    const newest = new Map(cookies);
+    shopware.down = true;
+    await logOut().arrive();
+    await settle();
+    shopware.down = false;
+    // the access token in the cookie itself ends after its 10 minutes
+    await pass(10 * MINUTE);
+    expect(await statuses(newest)).toEqual([401, 401]);
+    expect(await statuses(old)).toEqual([401, 401]);
+    expect(shopware.writes).toEqual([]);
+    // Shopware has seen a used token again and has dropped all of them
+    expect(shopware.refreshTokens.size).toBe(0);
+  });
+
+  it.each([
+    ["taken back", false],
+    ["not taken back", true],
+  ])("is worth nothing after a logout in the middle of a renewal, whose token is %s", async (_name, down) => {
+    await pass(10 * MINUTE);
+    const { closed, open } = gate();
+    shopware.holdRenewal = closed;
+    const before = new Map(cookies);
+    const save = send(...pause(NORD));
+    await settle();
+    await logOut().arrive();
+    shopware.holdRenewal = Promise.resolve();
+    shopware.down = down;
+    open();
+    await save.done;
+    await settle();
+    shopware.down = false;
+    shopware.writes = [];
+    expect(await statuses(before)).toEqual([401, 401]);
+    expect(await statuses(old)).toEqual([401, 401]);
+    expect(shopware.writes).toEqual([]);
+    await save.arrive();
+    expect(await who()).toBeNull();
+  });
+
+  it.each(["token", "profile"])("is worth nothing after a refusal of the %s", async (what) => {
+    await pass(10 * MINUTE);
+    if (what === "token") Object.assign(shopware, { down: true, downStatus: 400 });
+    else shopware.profileFails = 401;
+    expect((await read()).status).toBe(401);
+    Object.assign(shopware, { down: false, profileFails: null });
+    expect(await statuses(old)).toEqual([401, 401]);
+    expect(shopware.writes).toEqual([]);
+  });
+
+  it("is worth nothing late in a live login, and Shopware sees that it comes again", async () => {
+    for (let i = 0; i < 20; i++) {
+      await pass(10 * MINUTE);
+      await read();
+    }
+    expect(await who()).toBe("chef");
+    expect(await statuses(old)).toEqual([401, 401]);
+    expect(shopware.writes).toEqual([]);
+    expect(shopware.refreshTokens.size).toBe(0);
+  });
+
+  it("still leads to the newest one 9 minutes after the browser has shown that, not after 11", async () => {
+    await pass(10 * MINUTE);
+    const before = new Map(cookies);
+    await read();
+    // it has got the next one, and this request shows it
+    await read();
+    await pass(9 * MINUTE);
+    expect((await using(before, read)).status).toBe(200);
+    // neither that nor the browser itself makes it longer
+    await read();
+    await pass(2 * MINUTE);
+    expect((await using(before, read)).status).toBe(401);
+  });
+
+  it("in a late answer does no harm, whatever the order", async () => {
+    const orders = (list: number[]): number[][] =>
+      list.length < 2 ? [list] : list.flatMap((x) => orders(list.filter((y) => y !== x)).map((rest) => [x, ...rest]));
+    for (const order of orders([0, 1, 2, 3])) {
+      reset();
+      useClock();
+      shopware.tokenLife = 60;
+      await logIns.password();
+      const late: ReturnType<typeof send>[] = [];
+      for (let i = 0; i < 4; i++) {
+        await pass(MINUTE);
+        shopware.profileFails = i === 2 ? 503 : null;
+        late.push(send(...pause(NORD)));
+        await late[i]!.done;
+        shopware.profileFails = null;
+        if (i % 2) await read();
+      }
+      for (const i of order) await late[i]!.arrive();
+      for (let i = 0; i < 3; i++) {
+        await pass(MINUTE);
+        expect((await read()).status, order.join()).toBe(200);
+      }
+    }
+  });
+
+  it("does not make the memory grow, however long the login goes on", async () => {
+    const timers = vi.getTimerCount();
+    for (let i = 0; i < 20; i++) {
+      await pass(10 * MINUTE);
+      await read();
+      await read();
+    }
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(timers);
+    // answers that never arrive, for most of a day
+    for (let i = 0; i < 140; i++) {
+      await pass(10 * MINUTE);
+      expect((await send("GET", "/api/orders/today").done).status).toBe(200);
+    }
+    expect(vi.getTimerCount() - timers).toBeLessThanOrEqual(145);
+    await logOut().arrive();
+    await settle();
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(timers);
+  });
+
+  it("is one of 200 at most, also when Shopware's tokens never last", async () => {
+    shopware.tokenLife = 1;
+    for (let i = 0; i < 250; i++) {
+      vi.setSystemTime(Date.now() + SECOND);
+      await send("GET", "/api/orders/today").done;
+    }
+    expect(vi.getTimerCount()).toBeLessThanOrEqual(201);
+  });
 });
 
 describe("a refusal ends the login", () => {
@@ -663,6 +832,8 @@ describe("random orders", () => {
   it.each(seeds)("seed %i", async (seed) => {
     reset();
     useClock();
+    // a new token every minute, so late answers come from several of them
+    shopware.tokenLife = 90;
     const next = random(seed);
     const any = <T>(list: T[]) => list[Math.floor(next() * list.length)]!;
     /** `spent`: Shopware may refuse its token, after a logout or because a restarted server renews it twice */
@@ -670,30 +841,38 @@ describe("random orders", () => {
     const none: Login = { person: "", sent: -1, over: true };
     let shown = none;
     const logins: Login[] = [];
-    const open: (() => Promise<void>)[] = [];
+    const open: { sentAt: number; arrive: () => Promise<void> }[] = [];
     const log: string[] = [];
+    /** The next request of the browser, whose answer it gets. */
     async function check() {
-      const now = await send("GET", "/api/auth/session").done;
+      const { status, json } = await call("GET", "/api/auth/session");
       // two renewals after a restart: this request itself may be refused, which only logs out
-      if (now.status === 401 && !shown.over && shown.spent) return;
-      const { username } = await now.json();
-      expect(username, log.join(" ")).toBe(shown.over ? undefined : shown.person);
+      if (status === 401 && !shown.over && shown.spent) return void (shown.over = true);
+      expect(json.username, log.join(" ")).toBe(shown.over ? undefined : shown.person);
+    }
+    /** Time goes by; an answer comes within 5 minutes or not at all. */
+    async function wait(ms: number) {
+      while (open.length && open[0]!.sentAt + 300 * SECOND < Date.now() + ms) {
+        await open.shift()!.arrive();
+        await check();
+      }
+      await vi.advanceTimersByTimeAsync(ms);
     }
 
     for (let step = 0; step < 40; step++) {
-      await vi.advanceTimersByTimeAsync(1 + Math.floor(next() * 5000));
-      if (next() < 0.15) await vi.advanceTimersByTimeAsync(10 * 60 * SECOND);
+      await wait(1 + Math.floor(next() * 5000));
+      if (next() < 0.15) await wait(60 * SECOND);
       // half of the seeds without, there nobody may ever lose a login
       if (seed % 2 && next() < 0.1) {
         await restartServer();
         logins.forEach((login) => (login.spent = true));
       }
       if (open.length && next() < 0.5) {
-        await open.splice(Math.floor(next() * open.length), 1)[0]!();
+        await open.splice(Math.floor(next() * open.length), 1)[0]!.arrive();
         await check();
         // and still so once the token of now has expired
         if (next() < 0.3) {
-          await vi.advanceTimersByTimeAsync(10 * 60 * SECOND);
+          await wait(60 * SECOND);
           log.push("expired;");
           await check();
         }
@@ -741,7 +920,7 @@ describe("random orders", () => {
         hold: Promise.resolve(),
       });
       log.push(`${step}: ${kind} ${login.person} sent;`);
-      open.push(async () => {
+      const arrive = async () => {
         release();
         const { status, headers } = await request.done;
         const ended = headers.getSetCookie().some((cookie) => /-ended=1/.test(cookie));
@@ -750,9 +929,10 @@ describe("random orders", () => {
         log.push(`${step}: ${kind} arrived${ended ? ", ended" : ""};`);
         if (kind === "login" && login.sent > shown.sent) shown = login;
         if (kind === "logout" || ended) login.over = true;
-      });
+      };
+      open.push({ sentAt: Date.now(), arrive });
     }
-    for (const arrive of open) {
+    for (const { arrive } of open) {
       await arrive();
       await check();
     }

@@ -49,7 +49,7 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
  *
  * (1) Shopware gave a new token and failed right after it: the session keeps the token and that the rights are missing.
  * (2) An error of that request, the login goes on. (3) Shopware does not take the token or the person any more.
- * What a renewal does in each case: the table at `renewals` in adminApi.ts. All answers of a login lead to its newest
+ * What a renewal does in each case: the table at `Login` in adminApi.ts. All answers of a login lead to its newest
  * token, whichever session arrives last: an older token is followed there to the one that came from it.
  *
  * Only an answer that itself leaves a cookie of number n deletes lower ones, so the highest number in the browser never
