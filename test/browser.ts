@@ -1,0 +1,208 @@
+import * as h3 from "h3";
+import { FetchError } from "ofetch";
+import { vi } from "vitest";
+
+/*
+ * A browser with several tabs (one cookie jar) whose answers arrive in any order, through the real middleware, handlers
+ * and session cookies, in front of a fake Shopware that records what is written.
+ */
+export const NORD = "a".repeat(32);
+export const SUED = "b".repeat(32);
+export const ID = "c".repeat(32);
+const SESSION_PASSWORD = "q8Vn2Lr0XwZ5tJ7bK1pM9sD3fH6yC4gA";
+const BRANCH_HEADER = "x-backoffice-branch";
+
+export const shopware = {
+  /** branches of the logged-in person, null = all */
+  bound: null as string[] | null,
+  /** Management, else a role that may only see orders */
+  admin: true,
+  /** each refresh token works once; one that comes again ends its whole family, as Shopware 6.7.17 does it */
+  refreshTokens: new Map<string, { user: string; family: string; used: boolean }>(),
+  /** false = a Shopware that only refuses the used token */
+  families: true,
+  down: false,
+  renewals: 0,
+  writes: [] as string[],
+  /** Shopware answers a write only after this */
+  hold: Promise.resolve(),
+  /** Shopware answers a renewal only after this */
+  holdRenewal: Promise.resolve(),
+  /** Shopware refuses the access token of the next write, after `hold` */
+  refuseNextWrite: false,
+};
+/** What Shopware's token endpoint does with a refresh token: its successor, or null when it is refused. */
+export function redeem(refreshToken: string) {
+  const token = shopware.refreshTokens.get(refreshToken);
+  if (!token) return null;
+  if (token.used) {
+    if (shopware.families)
+      for (const [id, { family }] of shopware.refreshTokens)
+        if (family === token.family) shopware.refreshTokens.delete(id);
+    return null;
+  }
+  token.used = true;
+  return issue(token.user, token.family);
+}
+function issue(user: string, family: string = crypto.randomUUID()) {
+  const id = crypto.randomUUID();
+  shopware.refreshTokens.set(id, { user, family, used: false });
+  return { access_token: user, refresh_token: id, expires_in: 600 };
+}
+const refusal = (status: number) =>
+  Object.assign(new FetchError(`Shopware ${status}`), { statusCode: status, status, data: {} });
+function answer(path: string, method: string, body: Record<string, unknown>, user: string): unknown {
+  if (path === "/oauth/token") {
+    if (shopware.down) throw refusal(500);
+    // a passkey belongs to a person as well
+    const { username, credential } = body as { username?: string; credential?: string };
+    if (body.grant_type !== "refresh_token") return issue(username ?? JSON.parse(credential!).id);
+    const renewed = redeem(String(body.refresh_token));
+    if (!renewed) throw refusal(400);
+    shopware.renewals++;
+    return renewed;
+  }
+  if (path === "/_info/me") {
+    const customFields = { shopbite_sales_channel_ids: shopware.bound };
+    const aclRoles = [{ privileges: ["order:read"] }];
+    return { data: { username: user, firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
+  }
+  if (path === "/search/sales-channel") {
+    const filter = (body.filter as { field: string; value: string[] }[]).find((f) => f.field === "id");
+    const data = [
+      { id: NORD, name: "Nord" },
+      { id: SUED, name: "Süd" },
+    ].map(({ id, name }) => ({ id, translated: { name }, navigationCategoryId: `menu-${id}` }));
+    return { data: data.filter((c) => !filter || filter.value.includes(c.id)) };
+  }
+  if (path === "/_action/shopbite/settings") return { channels: {} };
+  if (path.startsWith("/search/")) return { data: [] };
+  if (method !== "GET") shopware.writes.push(`${method} ${path}`);
+  return { orderingOpen: true, shippingMethods: [] };
+}
+type Options = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
+vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers = {} }: Options = {}) => {
+  const path = new URL(url).pathname.replace("/api", "");
+  if (method === "PATCH" && shopware.refuseNextWrite) {
+    shopware.refuseNextWrite = false;
+    await shopware.hold;
+    throw refusal(401);
+  }
+  const result = answer(path, method, body, headers.Authorization?.replace("Bearer ", "") ?? "");
+  if (method === "PATCH") await shopware.hold;
+  if (body.grant_type === "refresh_token") await shopware.holdRenewal;
+  return result;
+});
+vi.stubGlobal("useRuntimeConfig", () => ({
+  shopwareUrl: "http://shopware",
+  salesChannels: "",
+  restaurantName: "Mein Restaurant",
+  storefrontUrls: "",
+  session: { password: SESSION_PASSWORD, secure: true },
+}));
+
+// what Nitro imports by itself: h3, server/utils and shared/utils
+type Module = Record<string, unknown>;
+const provide = (module: Module) => Object.entries(module).forEach(([name, value]) => vi.stubGlobal(name, value));
+provide(h3);
+provide(await import("../shared/utils/labels"));
+for (const load of Object.values(import.meta.glob<Module>("../server/utils/*.ts"))) provide(await load());
+
+// server/api/hours/index.put.ts → PUT /api/hours
+type Method = "get" | "post" | "put" | "patch" | "delete";
+export const routes = await Promise.all(
+  Object.entries(import.meta.glob<{ default: h3.EventHandler }>("../server/api/**/*.ts")).map(async ([file, load]) => {
+    const [, path, method] = file.match(/server(.+)\.(\w+)\.ts$/)!;
+    return {
+      path: path!.replace(/\/index$/, "").replace(/\[(\w+)\]/g, ":$1"),
+      method: method as Method,
+      handler: (await load()).default,
+    };
+  }),
+);
+const router = h3.createRouter();
+routes.forEach((r) => router[r.method](r.path, r.handler));
+const { default: middleware } = await import("../server/middleware/auth");
+const handle = h3.toWebHandler(
+  h3
+    .createApp({ debug: false, onError: () => {} })
+    .use(middleware)
+    .use(router),
+);
+
+export const cookies = new Map<string, string>();
+/** Sends with the cookies of now; `arrive()` is when the browser gets the answer and stores its cookies. */
+export function send(
+  method: string,
+  path: string,
+  { body, branch, site = "same-origin" }: { body?: unknown; branch?: string; site?: string } = {},
+) {
+  const headers: Record<string, string> = {
+    cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; "),
+    "sec-fetch-site": site,
+    "content-type": "application/json",
+  };
+  if (branch) headers[BRANCH_HEADER] = branch;
+  const pending = handle(
+    new Request(`http://backoffice${path}`, {
+      method,
+      headers,
+      body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
+    }),
+  );
+  return {
+    done: pending,
+    async arrive() {
+      const response = await pending;
+      for (const cookie of response.headers.getSetCookie()) {
+        const [, name, value] = cookie.match(/^([^=]+)=([^;]*)/)!;
+        if (value) cookies.set(name!, value);
+        else cookies.delete(name!);
+      }
+      return { status: response.status, json: await response.json(), confirmed: response.headers.get(BRANCH_HEADER) };
+    },
+  };
+}
+export const call = (...request: Parameters<typeof send>) => send(...request).arrive();
+export const pick = (id: string) => call("PUT", "/api/channels/active", { body: { id } });
+export const active = async () => (await call("GET", "/api/auth/session")).json.channelId;
+export const pause = (branch?: string) =>
+  ["PATCH", "/api/settings", { body: { orderingOpen: false }, branch }] as const;
+export const paused = (id: string) => `PATCH /_action/shopbite/settings/${id}`;
+/** Shopware's 10 minutes are over: the next requests renew the token. */
+export const expireToken = () => vi.setSystemTime(Date.now() + 10 * 60_000);
+/** Management or staff by name; `geheim` is everybody's password. */
+export const logIns = {
+  password: (username = "chef") => call("POST", "/api/auth/login", { body: { username, password: "geheim" } }),
+  passkey: (id = "chef") =>
+    call("POST", "/api/auth/passkey/login", { body: { credential: { id, rawId: id, type: "public-key" } } }),
+};
+export const logIn = () => logIns.password();
+export const logOut = () => send("POST", "/api/auth/logout");
+
+/** A new browser and an unchanged Shopware. */
+export function reset() {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  Object.assign(shopware, { bound: null, admin: true, renewals: 0, writes: [], families: true, down: false });
+  Object.assign(shopware, { hold: Promise.resolve(), holdRenewal: Promise.resolve(), refuseNextWrite: false });
+  cookies.clear();
+}
+const isSession = (name: string) => /^sb-backoffice(-\d+)?$/.test(name);
+/** The session is gone, by its age or because Shopware refused its renewal; its other cookies stay. */
+export const loseSession = () => [...cookies.keys()].filter(isSession).forEach((name) => cookies.delete(name));
+
+const event = () => h3.createEvent({ headers: {} } as never, { setHeader() {}, getHeader() {} } as never);
+/** The refresh tokens in the browser's cookies, whether the server still accepts them or not. */
+export async function tokensInBrowser() {
+  const sessions = [...cookies].filter(([name]) => isSession(name)).map(([, sealed]) => sealed);
+  const opened = sessions.map((sealed) => h3.unsealSession(event(), { password: SESSION_PASSWORD }, sealed));
+  return (await Promise.all(opened)).flatMap(({ data }) => (data?.refreshToken ? [String(data.refreshToken)] : []));
+}
+/** The browser of somebody who logged in before logins had cookies of their own. */
+export async function logInBeforeUpdate(data: Record<string, unknown>) {
+  const session = { name: "sb-backoffice", password: SESSION_PASSWORD };
+  const sealing = event();
+  await h3.updateSession(sealing, session, data);
+  cookies.clear();
+  cookies.set("sb-backoffice", await h3.sealSession(sealing, session));
+}

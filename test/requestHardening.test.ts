@@ -162,7 +162,10 @@ describe("toH3Error", () => {
 describe("useShopwareSession", () => {
   it("reads the session from the cookie only", async () => {
     config = { session: { password: STRONG } };
-    await useShopwareSession(event);
+    const cookies: Record<string, string> = { "sb-backoffice-1": "sealed" };
+    vi.stubGlobal("parseCookies", () => cookies);
+    vi.stubGlobal("getCookie", (_event: unknown, name: string) => cookies[name]);
+    await useShopwareSession({ context: {} } as never);
     expect(sessionOptions?.sessionHeader).toBe(false);
   });
 

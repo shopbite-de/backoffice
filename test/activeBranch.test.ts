@@ -1,144 +1,28 @@
-import * as h3 from "h3";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  active,
+  call,
+  expireToken,
+  ID,
+  logIn,
+  logInBeforeUpdate,
+  logIns,
+  loseSession,
+  NORD,
+  pause,
+  paused,
+  pick,
+  reset,
+  routes,
+  send,
+  shopware,
+  SUED,
+} from "./browser";
 
-/*
- * The active branch, through the real middleware, handlers and session cookies: a browser with several tabs (one
- * cookie jar) whose answers arrive in any order, in front of a fake Shopware that records what is written.
- */
-const NORD = "a".repeat(32);
-const SUED = "b".repeat(32);
-const ID = "c".repeat(32);
-const BRANCH_HEADER = "x-backoffice-branch";
-
-const shopware = {
-  /** branches of the logged-in person, null = all */
-  bound: null as string[] | null,
-  /** Management, else a role that may only see orders */
-  admin: true,
-  /** valid refresh tokens; each works once, like in Shopware */
-  refreshTokens: new Set<string>(),
-  renewals: 0,
-  writes: [] as string[],
-  /** Shopware answers a write only after this */
-  hold: Promise.resolve(),
-};
-function answer(path: string, method: string, body: Record<string, unknown>): unknown {
-  if (path === "/oauth/token") {
-    if (body.grant_type === "refresh_token") {
-      if (!shopware.refreshTokens.delete(String(body.refresh_token))) throw new Error("Token has been revoked");
-      shopware.renewals++;
-    }
-    const token = crypto.randomUUID();
-    shopware.refreshTokens.add(token);
-    return { access_token: "t", refresh_token: token, expires_in: 600 };
-  }
-  if (path === "/_info/me") {
-    const customFields = { shopbite_sales_channel_ids: shopware.bound };
-    const aclRoles = [{ privileges: ["order:read"] }];
-    return { data: { username: "chef", firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
-  }
-  if (path === "/search/sales-channel") {
-    const filter = (body.filter as { field: string; value: string[] }[]).find((f) => f.field === "id");
-    const data = [
-      { id: NORD, name: "Nord" },
-      { id: SUED, name: "Süd" },
-    ].map(({ id, name }) => ({ id, translated: { name }, navigationCategoryId: `menu-${id}` }));
-    return { data: data.filter((c) => !filter || filter.value.includes(c.id)) };
-  }
-  if (path === "/_action/shopbite/settings") return { channels: {} };
-  if (path.startsWith("/search/")) return { data: [] };
-  if (method !== "GET") shopware.writes.push(`${method} ${path}`);
-  return { orderingOpen: true, shippingMethods: [] };
-}
-vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {} }: { method?: string; body?: object } = {}) => {
-  const path = new URL(url).pathname.replace("/api", "");
-  const result = answer(path, method, body as Record<string, unknown>);
-  if (method === "PATCH") await shopware.hold;
-  return result;
-});
-vi.stubGlobal("useRuntimeConfig", () => ({
-  shopwareUrl: "http://shopware",
-  salesChannels: "",
-  restaurantName: "Mein Restaurant",
-  storefrontUrls: "",
-  session: { password: "q8Vn2Lr0XwZ5tJ7bK1pM9sD3fH6yC4gA", secure: true },
-}));
-
-// what Nitro imports by itself: h3, server/utils and shared/utils
-type Module = Record<string, unknown>;
-const provide = (module: Module) => Object.entries(module).forEach(([name, value]) => vi.stubGlobal(name, value));
-provide(h3);
-provide(await import("../shared/utils/labels"));
-for (const load of Object.values(import.meta.glob<Module>("../server/utils/*.ts"))) provide(await load());
-
-// server/api/hours/index.put.ts → PUT /api/hours
-type Method = "get" | "post" | "put" | "patch" | "delete";
-const routes = await Promise.all(
-  Object.entries(import.meta.glob<{ default: h3.EventHandler }>("../server/api/**/*.ts")).map(async ([file, load]) => {
-    const [, path, method] = file.match(/server(.+)\.(\w+)\.ts$/)!;
-    return {
-      path: path!.replace(/\/index$/, "").replace(/\[(\w+)\]/g, ":$1"),
-      method: method as Method,
-      handler: (await load()).default,
-    };
-  }),
-);
-const router = h3.createRouter();
-routes.forEach((r) => router[r.method](r.path, r.handler));
-const { default: middleware } = await import("../server/middleware/auth");
-const handle = h3.toWebHandler(
-  h3
-    .createApp({ debug: false, onError: () => {} })
-    .use(middleware)
-    .use(router),
-);
-
-let cookies = new Map<string, string>();
-/** Sends with the cookies of now; `arrive()` is when the browser gets the answer and stores its cookies. */
-function send(
-  method: string,
-  path: string,
-  { body, branch, site = "same-origin" }: { body?: unknown; branch?: string; site?: string } = {},
-) {
-  const headers: Record<string, string> = {
-    cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; "),
-    "sec-fetch-site": site,
-    "content-type": "application/json",
-  };
-  if (branch) headers[BRANCH_HEADER] = branch;
-  const pending = handle(
-    new Request(`http://backoffice${path}`, {
-      method,
-      headers,
-      body: method === "GET" ? undefined : JSON.stringify(body ?? {}),
-    }),
-  );
-  return {
-    done: pending,
-    async arrive() {
-      const response = await pending;
-      for (const cookie of response.headers.getSetCookie()) {
-        const [, name, value] = cookie.match(/^([^=]+)=([^;]*)/)!;
-        if (value) cookies.set(name!, value);
-        else cookies.delete(name!);
-      }
-      return { status: response.status, json: await response.json(), confirmed: response.headers.get(BRANCH_HEADER) };
-    },
-  };
-}
-const call = (...request: Parameters<typeof send>) => send(...request).arrive();
-const pick = (id: string) => call("PUT", "/api/channels/active", { body: { id } });
-const active = async () => (await call("GET", "/api/auth/session")).json.channelId;
-const pause = (branch?: string) => ["PATCH", "/api/settings", { body: { orderingOpen: false }, branch }] as const;
-const paused = (id: string) => `PATCH /_action/shopbite/settings/${id}`;
-/** Shopware's 10 minutes are over: the next requests renew the token. */
-const expireToken = () => vi.setSystemTime(Date.now() + 10 * 60_000);
-const logIn = () => call("POST", "/api/auth/login", { body: { username: "chef", password: "geheim" } });
+/* The active branch, through the real middleware, handlers and cookies (browser.ts). */
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  Object.assign(shopware, { bound: null, admin: true, renewals: 0, hold: Promise.resolve() });
-  cookies = new Map();
+  reset();
   await logIn();
   await pick(NORD);
   shopware.writes = [];
@@ -208,13 +92,10 @@ it.each([
 });
 
 describe("a new login after the session has expired", () => {
-  const passkey = { credential: { id: "k", rawId: "k", type: "public-key" } };
-  const logIns = { password: logIn, passkey: () => call("POST", "/api/auth/passkey/login", { body: passkey }) };
-
   it.each(["password", "passkey"] as const)("starts on the first branch (%s)", async (way) => {
     await pick(SUED);
     // the browser drops the session cookie, or a refused renewal does
-    cookies.delete("sb-backoffice");
+    loseSession();
     expect((await logIns[way]()).status).toBe(200);
     expect(await active()).toBe(NORD);
   });
@@ -340,11 +221,12 @@ describe("a branch the person may not see", () => {
 
 it("keeps the branch of a login from before the update", async () => {
   // such a session carries the branch itself and there is no branch cookie
-  const event = h3.createEvent({ headers: {} } as never, { setHeader() {}, getHeader() {} } as never);
-  const session = { name: "sb-backoffice", password: "q8Vn2Lr0XwZ5tJ7bK1pM9sD3fH6yC4gA" };
-  const data = { refreshToken: "from before", accessToken: "t", expiresAt: Date.now() + 60_000, channelId: SUED };
-  await h3.updateSession(event, session, data);
-  cookies = new Map([["sb-backoffice", await h3.sealSession(event, session)]]);
+  await logInBeforeUpdate({
+    refreshToken: "from before",
+    accessToken: "chef",
+    expiresAt: Date.now() + 60_000,
+    channelId: SUED,
+  });
   expect(await active()).toBe(SUED);
   await pick(NORD);
   expect(await active()).toBe(NORD);

@@ -38,6 +38,7 @@ export function useBranchSwitch() {
   const api = useBackofficeApi();
   const session = useAuthState();
   const { picked, elsewhere, error, switches } = useBranch();
+  const thisLogin = useThisLogin();
 
   return async function switchTo(id: string) {
     const running = !!picked.value;
@@ -45,24 +46,28 @@ export function useBranchSwitch() {
     // one after the other, so that the last choice wins and not the last answer
     if (running) return;
     error.value = null;
+    const sameLogin = thisLogin();
     try {
       let asked: string;
       do {
         asked = picked.value;
         await api("/api/channels/active", { method: "PUT", body: { id: asked }, timeout: TIMEOUT });
         const next = await api<AuthState>("/api/auth/session", { timeout: TIMEOUT });
-        // logged out meanwhile
-        if (!session.value?.loggedIn) return;
+        // logged out meanwhile, somebody else may be logged in
+        if (!sameLogin()) return;
         if (!next.loggedIn) return await endSession();
         session.value = next;
       } while (picked.value !== asked);
       elsewhere.value = null;
     } catch (e) {
-      if (session.value?.loggedIn) error.value = `Die Filiale wurde nicht gewechselt: ${errorMessage(e)}`;
+      if (sameLogin()) error.value = `Die Filiale wurde nicht gewechselt: ${errorMessage(e)}`;
     } finally {
-      picked.value = null;
-      switches.value++;
+      if (sameLogin()) {
+        picked.value = null;
+        switches.value++;
+      }
     }
+    if (!sameLogin()) return;
     // "Heute" stays open during a switch, the other pages are mounted anew (app.vue)
     await refreshNuxtData("settings");
   };
