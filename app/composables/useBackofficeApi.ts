@@ -10,6 +10,7 @@ import { BRANCH_HEADER } from "#shared/utils/branch";
 export function useBackofficeApi() {
   const stale = useStorefrontStale();
   const { shown, elsewhere, switches } = useBranch();
+  const thisLogin = useThisLogin();
   // untyped on purpose: Nitro's typed routes overflow the type checker here
   const request = $fetch as unknown as (url: string, options?: object) => Promise<unknown>;
   return async <T>(
@@ -24,7 +25,8 @@ export function useBackofficeApi() {
     const limit = new AbortController();
     const timer = timeout ? setTimeout(() => limit.abort(), timeout) : undefined;
     const sent = switches.value;
-    const stillShown = () => !!branch && branch === shown.value && sent === switches.value;
+    const sameLogin = thisLogin();
+    const stillShown = () => !!branch && branch === shown.value && sent === switches.value && sameLogin();
     let confirmed = false;
     try {
       const answer = (await request(url, {
@@ -40,7 +42,7 @@ export function useBackofficeApi() {
       if (confirmed && stillShown()) elsewhere.value = null;
       return answer;
     } catch (error) {
-      if (error instanceof FetchError && error.statusCode === 401) {
+      if (error instanceof FetchError && error.statusCode === 401 && sameLogin()) {
         await endSession();
       }
       const other = otherBranch(error);
@@ -52,12 +54,26 @@ export function useBackofficeApi() {
   };
 }
 
+/** counts ended sessions, to tell answers from before a logout */
+const useEndedSessions = () => useState("ended-sessions", () => 0);
+
+/** Call the result when sending: it tells when the answer is there whether that login is still the one of this tab. */
+export function useThisLogin() {
+  const ended = useEndedSessions();
+  return () => {
+    const sent = ended.value;
+    return () => sent === ended.value;
+  };
+}
+
 /** To the login; what the last person saved is none of the next one's business. */
 export async function endSession() {
   useAuthState().value = { loggedIn: false };
+  useEndedSessions().value++;
   // a save still on its way reports to the old state, which nobody shows any more
   clearNuxtState("ordering-saves");
-  const { elsewhere, error } = useBranch();
+  const { picked, elsewhere, error } = useBranch();
+  picked.value = null;
   elsewhere.value = null;
   error.value = null;
   await navigateTo("/login");

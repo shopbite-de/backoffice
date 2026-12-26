@@ -33,10 +33,9 @@ async function sessionOf(token: TokenResponse) {
 /** A login: nothing of the session before it stays, whoever that was. */
 async function startSession(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
   const data = await sessionOf(token);
+  newLogin(event);
   const session = await useShopwareSession(event);
-  // named one by one, because h3 reads the old cookie again after a clear()
-  await session.update({ ...data, ...extra, channelId: undefined, verifiedToken: undefined, verifiedUntil: undefined });
-  setActiveBranch(event, null);
+  await session.update({ ...data, ...extra });
 }
 
 /** Longer than a request may take (30 s): until then the browser may still send the cookie from before a renewal. */
@@ -55,6 +54,29 @@ function renew(refreshToken: string) {
   const forget = () => renewals.delete(refreshToken);
   renewal.then(() => setTimeout(forget, RENEWAL_KEPT_MS).unref(), forget);
   return renewal;
+}
+
+/**
+ * Makes the refresh tokens of a login unusable after its logout, the one of a renewal still on its way included.
+ * Shopware has no call for one login (`/_action/user/logout` ends those on all devices of the user), but it takes a
+ * refresh token only once: an unused one is used up here and its successor thrown away, and a used one that comes again
+ * makes Shopware (6.7.17) drop all tokens that came from it. An access token cannot be taken back, it ends after
+ * Shopware's 10 minutes; no cookie with it is accepted any more (`endLogin`).
+ */
+export async function revokeTokens(refreshToken: string) {
+  let newest = refreshToken;
+  try {
+    for (let running; (running = renewals.get(newest));) newest = (await running).refreshToken;
+  } catch {
+    // the renewal failed, but may have used the token
+  }
+  try {
+    await requestToken({ grant_type: "refresh_token", refresh_token: newest });
+  } catch (error) {
+    // 400, 401: used or expired before
+    if (error instanceof FetchError && [400, 401].includes(error.statusCode ?? 0)) return;
+    console.warn("[logout] Shopware did not take the refresh token back, it stays valid until it expires");
+  }
 }
 
 /**
