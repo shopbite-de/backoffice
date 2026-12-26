@@ -1,6 +1,15 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearNuxtData, clearNuxtState, nextTick, useAuthState, useBranch, useRouter } from "#imports";
+import {
+  clearNuxtData,
+  clearNuxtState,
+  nextTick,
+  useAuthState,
+  useBackofficeApi,
+  useBranch,
+  useRouter,
+  useStorefrontStale,
+} from "#imports";
 import type { AuthState } from "../../app/composables/useBackofficeApi";
 import App from "../../app/app.vue";
 import { firstRead, flush, loggedIn, server } from "./server";
@@ -78,4 +87,30 @@ it("a switch that ends after the logout changes nothing for the next person", as
   await answer();
   expect(useAuthState().value).toMatchObject({ username: "theke", channelId: "nord" });
   expect(useBranch().shown.value).toBe("nord");
+});
+
+it("the late answer of a logout tapped twice does not log the next person out", async () => {
+  const second = hold("/api/auth/logout");
+  void click("Abmelden");
+  await flush();
+  server.hold.delete("/api/auth/logout");
+  await changePerson();
+  await second();
+  expect(useAuthState().value).toMatchObject({ loggedIn: true, username: "theke" });
+  expect(useRouter().currentRoute.value.path).toBe("/");
+});
+
+it.each(["before", "after"])("a warning about a save answered %s the logout does not show", async (when) => {
+  const path = "/api/holidays";
+  server.data[path] = () =>
+    new Response("[]", { headers: { "content-type": "application/json", "x-storefront-stale": "1" } });
+  const answer = hold(path);
+  const save = useBackofficeApi()(path, { method: "POST", body: {} });
+  await flush();
+  if (when === "before") await answer();
+  expect(useStorefrontStale().value).toBe(when === "before");
+  await changePerson();
+  await answer();
+  await save;
+  expect(useStorefrontStale().value).toBe(false);
 });

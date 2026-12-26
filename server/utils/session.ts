@@ -25,19 +25,34 @@ export interface BackofficeSession {
 
 const MAX_AGE = 60 * 60 * 24 * 7;
 
+/** How far a login's number may be ahead of this server's clock; the clocks of instances differ a little. */
+const MAX_AHEAD = 60 * 60 * 24 * 1000;
+
 /**
  * An answer writes its cookies whenever it arrives, also after a logout or on top of the next login: the browser asks
- * nobody. So every login has a number, higher than all before it in this browser, and cookies of its own named after
- * it. A late answer can only write or delete those of the login it was sent with. Which login counts is decided by the
- * server when it reads: the one with the highest number, unless ENDED says that it is over. Only a logout and a login
- * write ENDED. All of it is in the browser, so it holds for several instances and after a restart.
+ * nobody. So every login has a number, higher than all the browser has sent, and cookies of its own named after it.
+ * The server decides when it reads: the highest number among all cookies counts, whatever the cookie is, and that login
+ * is over when it has its mark or no session.
+ *
+ * | Answer, whenever it arrives   | -<n> (session) | -<n>-branch | -<n>-ended (mark) | cookies of lower numbers |
+ * | ----------------------------- | -------------- | ----------- | ----------------- | ------------------------ |
+ * | login n                       | writes         |             |                   | deletes                  |
+ * | renewal in login n            | writes         |             |                   |                          |
+ * | switch of the branch          |                | writes      |                   |                          |
+ * | refused or failed renewal,    | deletes        | deletes     | writes            | deletes                  |
+ * | logout                        |                |             |                   |                          |
+ * | request without a login       |                |             |                   |                          |
+ *
+ * Only an answer that itself leaves a cookie of number n deletes lower ones, so the highest number in the browser never
+ * goes down, and only a login raises it. A mark is deleted only together with a higher number. So a login that is over
+ * or was replaced stays so in any order of answers, and the next login clears up what late answers have left. All of it
+ * is in the browser, so it holds for several instances and after a restart.
  */
 const COOKIE = "sb-backoffice";
-/** Every login up to this number is over. */
-const ENDED = `${COOKIE}-ended`;
 /** Number 0 is a login from before logins had numbers. */
 const sessionCookie = (login: number) => (login ? `${COOKIE}-${login}` : COOKIE);
 const branchCookie = (login: number) => `${sessionCookie(login)}-branch`;
+const endedCookie = (login: number) => `${sessionCookie(login)}-ended`;
 
 const cookieOptions = (event: H3Event) => ({
   httpOnly: true,
@@ -46,52 +61,51 @@ const cookieOptions = (event: H3Event) => ({
   path: "/",
 });
 
-/** The logins the browser has cookies of, the newest first. */
+/** The logins the browser has any cookie of, the newest first. No login of ours has a number far in the future. */
 function sentLogins(event: H3Event) {
-  return Object.entries(parseCookies(event))
-    .flatMap(([name, value]) => {
-      const match = value && name.match(/^sb-backoffice(?:-(\d{1,15}))?(?:-branch)?$/);
-      return match ? [Number(match[1] ?? 0)] : [];
-    })
-    .sort((a, b) => b - a);
-}
-
-function endedLogin(event: H3Event) {
-  const ended = getCookie(event, ENDED) ?? "";
-  return /^\d{1,15}$/.test(ended) ? Number(ended) : -1;
+  const logins = Object.entries(parseCookies(event)).flatMap(([name, value]) => {
+    const match = value && name.match(/^sb-backoffice(?:-([1-9]\d{0,14}))?(?:-branch|-ended)?$/);
+    return match ? [Number(match[1] ?? 0)] : [];
+  });
+  return logins.filter((login) => login <= Date.now() + MAX_AHEAD).sort((a, b) => b - a);
 }
 
 /** The login this request belongs to, null = not logged in. */
 function currentLogin(event: H3Event): number | null {
   if (event.context.login === undefined) {
     const newest = sentLogins(event)[0];
-    event.context.login = newest !== undefined && newest > endedLogin(event) ? newest : null;
+    const loggedIn =
+      newest !== undefined && !!getCookie(event, sessionCookie(newest)) && !getCookie(event, endedCookie(newest));
+    event.context.login = loggedIn ? newest : null;
   }
   return event.context.login;
 }
 
-function endLoginsUpTo(event: H3Event, last: number) {
-  setCookie(event, ENDED, String(last), { ...cookieOptions(event), maxAge: MAX_AGE });
-  for (const login of sentLogins(event)) dropCookies(event, login);
-}
-
-function dropCookies(event: H3Event, login: number) {
-  deleteCookie(event, sessionCookie(login), cookieOptions(event));
-  deleteCookie(event, branchCookie(login), cookieOptions(event));
+/** Deletes everything the browser has sent. Only for an answer that leaves a cookie of the newest login or a new one. */
+function dropLogins(event: H3Event) {
+  for (const login of sentLogins(event))
+    for (const cookie of [sessionCookie, branchCookie, endedCookie])
+      deleteCookie(event, cookie(login), cookieOptions(event));
 }
 
 /** A login: the ones before it are over, whoever that was, and nothing of them stays. */
 export function newLogin(event: H3Event) {
-  const login = Math.max(Date.now(), endedLogin(event) + 1, (sentLogins(event)[0] ?? 0) + 1);
-  endLoginsUpTo(event, login - 1);
-  event.context.login = login;
+  dropLogins(event);
+  event.context.login = Math.max(Date.now(), (sentLogins(event)[0] ?? 0) + 1);
 }
 
-/** A logout: whatever is still answered for this login does not count any more. */
+/**
+ * A logout, or a login that cannot go on: whatever is still answered for it does not count any more. Also without a
+ * session, as long as the browser has a cookie of the login: its session may be on the way.
+ */
 export function endLogin(event: H3Event) {
-  const login = currentLogin(event);
-  if (login !== null) endLoginsUpTo(event, login);
+  const login: number | undefined = event.context.login ?? sentLogins(event)[0];
   event.context.login = null;
+  if (login === undefined) return;
+  dropLogins(event);
+  // of a login that is refused at once, the browser has not sent anything
+  deleteCookie(event, sessionCookie(login), cookieOptions(event));
+  setCookie(event, endedCookie(login), "1", { ...cookieOptions(event), maxAge: MAX_AGE });
 }
 
 export interface ShopwareSession {
@@ -131,9 +145,7 @@ async function sessionOfLogin(event: H3Event, login: number, password: string): 
     update: (change) => session.update(change),
     async clear() {
       await session.clear();
-      // h3 leaves an empty cookie, and every login has another name
-      dropCookies(event, login);
-      event.context.login = null;
+      endLogin(event);
     },
   };
 }

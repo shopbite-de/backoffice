@@ -1,16 +1,19 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   call,
   cookies,
   expireToken,
+  logIn,
   logInBeforeUpdate,
   logIns,
   logOut,
+  loseSession,
   NORD,
   pause,
   pick,
   redeem,
   reset,
+  restartServer,
   send,
   shopware,
   SUED,
@@ -187,4 +190,152 @@ it("a new login removes what late answers have left in the browser", async () =>
   await logIns.password("theke");
   expect(await tokensInBrowser()).toHaveLength(1);
   expect(cookies.size).toBeLessThanOrEqual(2);
+});
+
+/** A request whose renewal fails because Shopware is away for a moment. */
+async function failedRenewal() {
+  expireToken();
+  shopware.down = true;
+  const read = send("GET", "/api/orders/today");
+  expect((await read.done).status).toBe(401);
+  await settle();
+  shopware.down = false;
+  return read;
+}
+const laterLogin = (person: string) => {
+  vi.setSystemTime(Date.now() + 1000);
+  return send("POST", "/api/auth/login", { body: { username: person, password: "geheim" } });
+};
+
+/*
+ * The table of server/utils/session.ts: every pair of late answers of login 1 in both orders, then a login 2 on top,
+ * its logout, and the answers that are still missing. "aushilfe" is a login sent just before, answered late.
+ */
+describe("whatever arrives in whatever order", () => {
+  const ENDS = ["failed renewal", "logout", "second logout"];
+  const ANSWERS = [...ENDS, "renewed save", "switch", "login of aushilfe"];
+  const pairs = ANSWERS.flatMap((first) => ANSWERS.filter((a) => a !== first).map((second) => ({ first, second })));
+
+  it.each(pairs)("$first, then $second", async ({ first, second }) => {
+    const answers = new Map<string, ReturnType<typeof send>>();
+    const sent = async (name: string, answer: ReturnType<typeof send>) => {
+      answers.set(name, answer);
+      await answer.done;
+      await settle();
+    };
+    // all sent with the cookies of login 1, none has arrived
+    await sent("failed renewal", await failedRenewal());
+    await restartServer();
+    await sent("renewed save", send(...pause(NORD)));
+    await sent("switch", send("PUT", "/api/channels/active", { body: { id: SUED } }));
+    await sent("logout", logOut());
+    await sent("second logout", logOut());
+    await sent("login of aushilfe", laterLogin("aushilfe"));
+
+    const arrived: string[] = [];
+    const arrive = async (name: string) => {
+      await answers.get(name)!.arrive();
+      answers.delete(name);
+      arrived.push(name);
+    };
+    for (const name of [first, second]) {
+      await arrive(name);
+      if (arrived.includes("login of aushilfe")) expect(await who()).toBe("aushilfe");
+      else if (arrived.some((a) => ENDS.includes(a))) expect(await who()).toBeNull();
+    }
+
+    await laterLogin("theke").arrive();
+    const [next, ...rest] = answers.keys();
+    await arrive(next!);
+    const { json } = await call("GET", "/api/auth/session");
+    expect(json).toMatchObject({ loggedIn: true, username: "theke", channelId: NORD });
+
+    expireToken();
+    const save = send(...pause(NORD));
+    await save.done;
+    await logOut().arrive();
+    for (const name of rest) {
+      await arrive(name);
+      expect(await who()).toBeNull();
+    }
+    await save.arrive();
+    expect(await who()).toBeNull();
+
+    // nothing piles up
+    await laterLogin("chef").arrive();
+    expect(await who()).toBe("chef");
+    expect(cookies.size).toBeLessThanOrEqual(2);
+  });
+});
+
+it("a login ended by a failed renewal does not come back after a logout in another tab", async () => {
+  const read = await failedRenewal();
+  await restartServer();
+  const save = send(...pause(NORD));
+  expect((await save.done).status).toBe(200);
+  await read.arrive();
+  await logOut().arrive();
+  await save.arrive();
+  expect(await who()).toBeNull();
+  for (let i = 0; i < 5; i++) expireToken();
+  expect(await who()).toBeNull();
+});
+
+it("requests with the same token fail together, so a failed renewal leaves no usable token", async () => {
+  const read = await failedRenewal();
+  const save = send(...pause(NORD));
+  expect((await save.done).status).toBe(401);
+  expect(shopware.renewals).toBe(0);
+  await save.arrive();
+  await read.arrive();
+  expect(await tokensInBrowser()).toEqual([]);
+  expect((await logIns.password()).status).toBe(200);
+  expect(await who()).toBe("chef");
+});
+
+it("a late second logout does not bring back the login after it", async () => {
+  const [first, second] = [logOut(), logOut()];
+  await second.done;
+  await first.arrive();
+  await laterLogin("theke").arrive();
+  expireToken();
+  const save = send(...pause(NORD));
+  await save.done;
+  await logOut().arrive();
+  await second.arrive();
+  await save.arrive();
+  expect(await who()).toBeNull();
+});
+
+it("the late answer to a login does not log in after a newer login has logged out", async () => {
+  await logOut().arrive();
+  const late = laterLogin("chef");
+  await late.done;
+  await laterLogin("theke").arrive();
+  await logOut().arrive();
+  await late.arrive();
+  expect(await who()).toBeNull();
+});
+
+describe("a cookie with an implausible number", () => {
+  it.each(["ended", "999999999999999", "999999999999999-branch", "999999999999999-ended"])(
+    "(%s) locks nobody out",
+    async (name) => {
+      cookies.set(`sb-backoffice-${name}`, "999999999999999");
+      await logIn();
+      expect(await who()).toBe("chef");
+      await logOut().arrive();
+      expect(await who()).toBeNull();
+      await logIn();
+      expect(await who()).toBe("chef");
+    },
+  );
+});
+
+it("a request without a login writes no cookie when only the branch of one is left", async () => {
+  loseSession();
+  expect(cookies.size).toBeGreaterThan(0);
+  const response = await send("GET", "/api/orders/today").done;
+  expect(response.status).toBe(401);
+  expect(response.headers.getSetCookie()).toEqual([]);
 });
