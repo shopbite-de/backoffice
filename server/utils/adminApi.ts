@@ -66,8 +66,8 @@ async function startSession(event: H3Event, grant: Record<string, string>, extra
  * | successor seen  | its answer, 10 minutes  | the newest token and the | R1 for 10 more minutes, then it is Shopware's |
  * |                 | long, then as refused   | profile                  | to see that a used token comes again          |
  * | refused         | 401, the login is over  | mark (session.ts)        | as login ended                                |
- * | login ended     | 401                     | mark (session.ts)        | no token but the newest, for a day, only to   |
- * |                 |                         |                          | refuse it; the older ones Shopware refuses    |
+ * | login ended     | 401, whichever token it | mark (session.ts)        | no token; `endedLogins` (session.ts) refuses  |
+ * |                 | has, also an unexpired  |                          | every cookie of the login                     |
  *
  * - Refused is only what Shopware says about the token (400, 401) or the person (401 of the profile). Everything else is
  *   a failure that passes, whatever it looks like: a 404 or 403 of a proxy, a page instead of JSON, half an answer.
@@ -77,7 +77,8 @@ async function startSession(event: H3Event, grant: Record<string, string>, extra
  *   in whatever order they arrive.
  * - An old cookie is worth the login only while nobody has shown to have the next one. Successor seen: a request came
  *   with R2 or a later token, so the browser has it. Login ended: by a logout, whether Shopware takes the token back or
- *   not, or by a refusal; a renewal that is still running then keeps nothing.
+ *   not, or by a refusal; a renewal that is still running then keeps nothing, and the requests that wait for it get 401
+ *   (`update` of the session) before they ask Shopware for anything but the profile.
  * - Lost: when Shopware did use R1, its next answer is a refusal and the person has to log in again. Nobody but Shopware
  *   knows R2 then. The same goes for a renewal nobody got before this server was restarted.
  */
@@ -154,20 +155,18 @@ function seen(refreshToken: string) {
   }
 }
 
-/** From now on no cookie of this login gets a token here, whatever Shopware says or whether it can be reached. */
-function endRenewals(refreshToken: string): Login {
-  const login = loginOf(refreshToken);
+/** Forgets the tokens of a login that is over, and a renewal that is still running keeps none. */
+function endRenewals(login: Login) {
   login.ended = true;
   login.tokens = undefined;
   for (const token of [...login.known.keys()]) forget(login, token);
-  keep(login, login.newest, UNDELIVERED_MS);
-  return login;
+  // one that is being renewed for the first time
+  logins.delete(login.newest);
 }
 
 /** The newest tokens of the login this one belongs to. */
 function renew(refreshToken: string): Promise<Tokens> {
   const login = loginOf(refreshToken);
-  if (login.ended) return Promise.reject(new Refused());
   if (login.running) return login.running;
   const { newest, tokens } = login;
   // somebody else has renewed it
@@ -185,15 +184,14 @@ async function askForTokens(login: Login): Promise<Tokens> {
       tokensOf(await requestToken(grant, signal).catch(refusedBy(400, 401)), askedAt),
     );
     login.newest = tokens.refreshToken;
-    if (login.ended) endRenewals(used);
-    else {
+    if (!login.ended) {
       login.tokens = tokens;
       keep(login, used, UNDELIVERED_MS);
       keep(login, tokens.refreshToken, UNDELIVERED_MS);
     }
     return tokens;
   } catch (error) {
-    if (error instanceof Refused) endRenewals(used);
+    if (error instanceof Refused) endRenewals(login);
     else if (!login.known.has(used)) logins.delete(used);
     throw error;
   } finally {
@@ -206,10 +204,11 @@ async function askForTokens(login: Login): Promise<Tokens> {
  * This server forgets them at once. Shopware has no call for one login (`/_action/user/logout` ends those on all devices
  * of the user), but it takes a refresh token only once: an unused one is used up here and its successor thrown away, and
  * a used one that comes again makes Shopware (6.7.17) drop all tokens that came from it. An access token cannot be taken
- * back, it ends after Shopware's 10 minutes; no cookie with it is accepted any more (`endLogin`).
+ * back, it ends after Shopware's 10 minutes; no cookie with it is accepted any more (`endedLogins` in session.ts).
  */
 export async function revokeTokens(refreshToken: string) {
-  const login = endRenewals(refreshToken);
+  const login = loginOf(refreshToken);
+  endRenewals(login);
   // when that renewal fails, the token is still good, or was used without an answer
   await login.running?.catch(() => {});
   try {
@@ -258,7 +257,7 @@ async function accessToken(event: H3Event, forceRefresh = false) {
     });
   } catch (error) {
     if (error instanceof Refused) {
-      endRenewals(refreshToken);
+      endRenewals(loginOf(refreshToken));
       await session.clear();
       throw createError({ statusCode: 401, statusMessage: "Sitzung abgelaufen" });
     }
