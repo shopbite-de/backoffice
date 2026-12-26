@@ -740,6 +740,35 @@ describe("an old token of a login", () => {
   });
 });
 
+it("a renewal that is answered after the logout keeps its token nowhere in memory", async () => {
+  useClock();
+  const [old] = await tokensInBrowser();
+  expireToken();
+  const timers = vi.getTimerCount();
+  const renewal = gate();
+  shopware.holdRenewal = renewal.closed;
+  const save = send(...pause(NORD));
+  await idle();
+  await logOut().arrive();
+  shopware.holdRenewal = Promise.resolve();
+  renewal.open();
+  await save.arrive();
+  await idle();
+  // each token that is kept has a timer to forget it
+  expect(vi.getTimerCount()).toBe(timers);
+  // `endedLogins` hides it from every cookie of this login; one with the same token and another id would find it
+  await logInBeforeUpdate({
+    refreshToken: old,
+    accessToken: "chef",
+    expiresAt: Date.now() - 1,
+    capabilities: ["orders"],
+  });
+  shopware.requests = [];
+  expect((await read()).status).toBe(401);
+  // Shopware was asked, and has refused the token
+  expect(shopware.requests).toEqual(["POST /oauth/token"]);
+});
+
 describe("a copy of any cookie of a login that has ended", () => {
   const DAY = 24 * HOUR;
   let copies: Record<string, Jar>;
