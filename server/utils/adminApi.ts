@@ -22,8 +22,8 @@ async function requestToken(body: Record<string, string>, signal?: AbortSignal):
   });
 }
 
-/** What the session keeps of a new token. */
-function tokensOf(token: TokenResponse) {
+/** What the session keeps of a new token. Its time runs from when Shopware was asked, never from a late answer. */
+function tokensOf(token: TokenResponse, askedAt: number) {
   // a page of a proxy, for example, with status 200
   if (typeof token?.access_token !== "string" || typeof token.refresh_token !== "string" || !(token.expires_in > 0))
     throw new FetchError("Shopware answered without a token");
@@ -31,7 +31,7 @@ function tokensOf(token: TokenResponse) {
     accessToken: token.access_token,
     refreshToken: token.refresh_token,
     // renew 30 s before Shopware's 10 minutes run out
-    expiresAt: Date.now() + (token.expires_in - 30) * 1000,
+    expiresAt: askedAt + (token.expires_in - 30) * 1000,
   };
 }
 type Tokens = ReturnType<typeof tokensOf>;
@@ -40,7 +40,7 @@ type Tokens = ReturnType<typeof tokensOf>;
 async function startSession(event: H3Event, grant: Record<string, string>, extra: Partial<BackofficeSession> = {}) {
   // before Shopware is asked: a login it answers slowly must not count as newer than one sent meanwhile
   const sentAt = Date.now();
-  const tokens = tokensOf(await requestToken(grant));
+  const tokens = tokensOf(await requestToken(grant), sentAt);
   const data = { ...tokens, ...(await fetchProfile(baseUrl(), tokens.accessToken)) };
   newLogin(event, sentAt);
   const session = await useShopwareSession(event);
@@ -53,18 +53,21 @@ async function startSession(event: H3Event, grant: Record<string, string>, extra
  * while a slow save has not delivered the new cookie yet, all carry R1, so they share its renewal. In which state it is
  * decides what a request with R1 gets:
  *
- * | State           | The request gets        | Session cookie           | Kept in `renewals` for R1                     |
+ * | State           | A request with R1 gets  | Session cookie           | Kept in `logins`                              |
  * | --------------- | ----------------------- | ------------------------ | --------------------------------------------- |
  * | asked           | waits, up to 20 s       |                          | the request to Shopware, up to 60 s           |
  * | slow (> 20 s)   | 504                     | not written              | the same, the next request joins it           |
  * | lost (> 60 s)   | 504 or 502              | not written              | nothing, the next request asks with R1 again  |
  * | failed          | an error, never 401     | not written              | nothing, the next request asks with R1 again  |
- * | not delivered   | its answer              | R2 and the profile       | R2 for a day; expired by then, R2 is renewed  |
- * | delivered       | (comes with R2)         | R2 and the profile       | R2 for a day, for answers and requests with   |
- * |                 |                         |                          | R1 that are late                              |
- * | profile missing | an error, never 401     | R2 and `profileMissing`  | R2 for a day; the next request reads only the |
+ * | not delivered   | its answer              | R2 and the profile       | R1 → R2 for a day; expired by then, R2 is     |
+ * |                 |                         |                          | renewed                                       |
+ * | profile missing | an error, never 401     | R2 and `profileMissing`  | the same; the next request reads only the     |
  * |                 |                         |                          | profile again                                 |
- * | refused         | 401, the login is over  | mark (session.ts)        | the refusal for a day, it is not asked again  |
+ * | successor seen  | its answer, 10 minutes  | the newest token and the | R1 for 10 more minutes, then it is Shopware's |
+ * |                 | long, then as refused   | profile                  | to see that a used token comes again          |
+ * | refused         | 401, the login is over  | mark (session.ts)        | as login ended                                |
+ * | login ended     | 401                     | mark (session.ts)        | no token but the newest, for a day, only to   |
+ * |                 |                         |                          | refuse it; the older ones Shopware refuses    |
  *
  * - Refused is only what Shopware says about the token (400, 401) or the person (401 of the profile). Everything else is
  *   a failure that passes, whatever it looks like: a 404 or 403 of a proxy, a page instead of JSON, half an answer.
@@ -72,12 +75,34 @@ async function startSession(event: H3Event, grant: Record<string, string>, extra
  * - The profile is never kept, it is read by the request that writes it. While it is missing nothing else is asked of
  *   Shopware, so nobody works with rights from before. R2 is not used up for that: all answers lead to the same token,
  *   in whatever order they arrive.
+ * - An old cookie is worth the login only while nobody has shown to have the next one. Successor seen: a request came
+ *   with R2 or a later token, so the browser has it. Login ended: by a logout, whether Shopware takes the token back or
+ *   not, or by a refusal; a renewal that is still running then keeps nothing.
  * - Lost: when Shopware did use R1, its next answer is a refusal and the person has to log in again. Nobody but Shopware
  *   knows R2 then. The same goes for a renewal nobody got before this server was restarted.
  */
-const renewals = new Map<string, Promise<Tokens>>();
-/** One small entry per login and 10 minutes of use. A tablet that slept over night still finds its token. */
-const RENEWAL_KEPT_MS = 24 * 60 * 60_000;
+interface Login {
+  /** the refresh token that has not been used, as far as this server knows */
+  newest: string;
+  /** what came with it, after a renewal */
+  tokens?: Tokens;
+  running?: Promise<Tokens>;
+  ended?: boolean;
+  /** all its refresh tokens in `logins`, oldest first, and until when */
+  known: Map<string, { until: number; timer: ReturnType<typeof setTimeout> }>;
+}
+/** By refresh token. A login has two or three; one whose answers never arrive gets one more in 10 minutes. */
+const logins = new Map<string, Login>();
+/** The upper bound of a login, about 200 kB. */
+const KNOWN_MAX = 200;
+/** Nobody has got the next token: a tablet that slept over night still finds it. */
+const UNDELIVERED_MS = 24 * 60 * 60_000;
+/**
+ * The browser has the next token. What can still come with the old one: a request that was on its way, and one after an
+ * answer that was and wrote the old session. Node and the browsers give up on an answer after 5 minutes; as long again
+ * for the person's next tap ("Heute" asks every 20 s).
+ */
+const SEEN_MS = 10 * 60_000;
 const RENEWAL_LIMIT_MS = 60_000;
 /** For the renewal and the profile; less than the 30 s the app waits, so it gets an answer that says what is wrong. */
 const RENEWAL_WAIT_MS = 20_000;
@@ -103,43 +128,92 @@ async function inTime<T>(ms: number, work: (signal: AbortSignal) => Promise<T>):
   return Promise.race([work(stop.signal), late]).finally(() => clearTimeout(timer));
 }
 
-function renewOnce(refreshToken: string): Promise<Tokens> {
-  let renewal = renewals.get(refreshToken);
-  if (!renewal) {
-    const grant = { grant_type: "refresh_token", refresh_token: refreshToken };
-    renewal = inTime(RENEWAL_LIMIT_MS, (signal) => requestToken(grant, signal).then(tokensOf, refusedBy(400, 401)));
-    renewals.set(refreshToken, renewal);
-    const forget = () => renewals.delete(refreshToken);
-    const later = () => void setTimeout(forget, RENEWAL_KEPT_MS).unref();
-    renewal.then(later, (error) => (error instanceof Refused ? later() : forget()));
-  }
-  return renewal;
+const loginOf = (refreshToken: string): Login => logins.get(refreshToken) ?? { newest: refreshToken, known: new Map() };
+
+function forget(login: Login, token: string) {
+  clearTimeout(login.known.get(token)?.timer);
+  login.known.delete(token);
+  if (logins.get(token) === login) logins.delete(token);
 }
 
-/** The newest token that has come from this one, usable for up to 10 minutes. */
-async function renew(refreshToken: string): Promise<Tokens> {
-  const kept = renewals.has(refreshToken);
-  let tokens = await renewOnce(refreshToken);
-  while (renewals.has(tokens.refreshToken)) tokens = await renewOnce(tokens.refreshToken);
-  return kept && tokens.expiresAt <= Date.now() ? renewOnce(tokens.refreshToken) : tokens;
+function keep(login: Login, token: string, ms: number) {
+  clearTimeout(login.known.get(token)?.timer);
+  const timer = setTimeout(() => forget(login, token), ms);
+  timer.unref();
+  login.known.set(token, { until: Date.now() + ms, timer });
+  logins.set(token, login);
+  if (login.known.size > KNOWN_MAX) forget(login, login.known.keys().next().value!);
+}
+
+/** A request carries this token, so the browser has it and needs the older ones only for what is on its way. */
+function seen(refreshToken: string) {
+  const login = logins.get(refreshToken);
+  for (const [token, { until }] of login?.known ?? []) {
+    if (token === refreshToken) return;
+    if (until > Date.now() + SEEN_MS) keep(login!, token, SEEN_MS);
+  }
+}
+
+/** From now on no cookie of this login gets a token here, whatever Shopware says or whether it can be reached. */
+function endRenewals(refreshToken: string): Login {
+  const login = loginOf(refreshToken);
+  login.ended = true;
+  login.tokens = undefined;
+  for (const token of [...login.known.keys()]) forget(login, token);
+  keep(login, login.newest, UNDELIVERED_MS);
+  return login;
+}
+
+/** The newest tokens of the login this one belongs to. */
+function renew(refreshToken: string): Promise<Tokens> {
+  const login = loginOf(refreshToken);
+  if (login.ended) return Promise.reject(new Refused());
+  if (login.running) return login.running;
+  const { newest, tokens } = login;
+  // somebody else has renewed it
+  if (tokens && newest !== refreshToken && tokens.expiresAt > Date.now()) return Promise.resolve(tokens);
+  logins.set(refreshToken, login);
+  return (login.running = askForTokens(login));
+}
+
+async function askForTokens(login: Login): Promise<Tokens> {
+  const used = login.newest;
+  const askedAt = Date.now();
+  const grant = { grant_type: "refresh_token", refresh_token: used };
+  try {
+    const tokens = await inTime(RENEWAL_LIMIT_MS, async (signal) =>
+      tokensOf(await requestToken(grant, signal).catch(refusedBy(400, 401)), askedAt),
+    );
+    login.newest = tokens.refreshToken;
+    if (login.ended) endRenewals(used);
+    else {
+      login.tokens = tokens;
+      keep(login, used, UNDELIVERED_MS);
+      keep(login, tokens.refreshToken, UNDELIVERED_MS);
+    }
+    return tokens;
+  } catch (error) {
+    if (error instanceof Refused) endRenewals(used);
+    else if (!login.known.has(used)) logins.delete(used);
+    throw error;
+  } finally {
+    login.running = undefined;
+  }
 }
 
 /**
  * Makes the refresh tokens of a login unusable after its logout, the one of a renewal still on its way included.
- * Shopware has no call for one login (`/_action/user/logout` ends those on all devices of the user), but it takes a
- * refresh token only once: an unused one is used up here and its successor thrown away, and a used one that comes again
- * makes Shopware (6.7.17) drop all tokens that came from it. An access token cannot be taken back, it ends after
- * Shopware's 10 minutes; no cookie with it is accepted any more (`endLogin`).
+ * This server forgets them at once. Shopware has no call for one login (`/_action/user/logout` ends those on all devices
+ * of the user), but it takes a refresh token only once: an unused one is used up here and its successor thrown away, and
+ * a used one that comes again makes Shopware (6.7.17) drop all tokens that came from it. An access token cannot be taken
+ * back, it ends after Shopware's 10 minutes; no cookie with it is accepted any more (`endLogin`).
  */
 export async function revokeTokens(refreshToken: string) {
-  let newest = refreshToken;
+  const login = endRenewals(refreshToken);
+  // when that renewal fails, the token is still good, or was used without an answer
+  await login.running?.catch(() => {});
   try {
-    for (let running; (running = renewals.get(newest));) newest = (await running).refreshToken;
-  } catch {
-    // that renewal failed: the token is still good, or was used without an answer
-  }
-  try {
-    await requestToken({ grant_type: "refresh_token", refresh_token: newest });
+    await requestToken({ grant_type: "refresh_token", refresh_token: login.newest });
   } catch (error) {
     // used or expired before
     if (error instanceof FetchError && [400, 401].includes(error.statusCode!)) return;
@@ -160,13 +234,16 @@ export async function loginWithPassword(event: H3Event, username: string, passwo
   await startSession(event, { grant_type: "password", username, password }, { username });
 }
 
-/** An access token with which the person's rights were read; the states of its renewal are at `renewals`. */
+/** An access token with which the person's rights were read; the states of its renewal are at `Login`. */
 async function accessToken(event: H3Event, forceRefresh = false) {
   const session = await useShopwareSession(event);
   const { accessToken, refreshToken, expiresAt, profileMissing } = session.data;
   if (!refreshToken) {
     throw createError({ statusCode: 401, statusMessage: "Nicht angemeldet" });
   }
+  // the token of its cookie, not one that this request has renewed itself and the browser may never get
+  if (!event.context.tokenSeen) seen(refreshToken);
+  event.context.tokenSeen = true;
   let tokens: Tokens | undefined;
   if (!forceRefresh && accessToken && expiresAt && expiresAt > Date.now()) {
     if (!profileMissing) return accessToken;
@@ -181,6 +258,7 @@ async function accessToken(event: H3Event, forceRefresh = false) {
     });
   } catch (error) {
     if (error instanceof Refused) {
+      endRenewals(refreshToken);
       await session.clear();
       throw createError({ statusCode: 401, statusMessage: "Sitzung abgelaufen" });
     }
