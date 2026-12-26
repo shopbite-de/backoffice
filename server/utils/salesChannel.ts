@@ -145,8 +145,11 @@ export async function assertBranch(event: H3Event) {
     setResponseHeader(event, BRANCH_HEADER, (await currentSalesChannel(event)).id);
     return;
   }
-  // a page from before an update of the backoffice; with a single branch there is no other one to hit
-  if (!isRead(event.method) && (await restaurantChannels(event)).length > 1) {
+  if (isRead(event.method)) return;
+  // a page from before an update of the backoffice: it can only show the person's single branch, unless that changed
+  const channels = await restaurantChannels(event);
+  const active = await activeBranch(event);
+  if (channels.length !== 1 || (active && active !== channels[0]!.id)) {
     throw createError({
       statusCode: 428,
       statusMessage: "Nicht gespeichert, das Backoffice wurde aktualisiert. Bitte die Seite neu laden.",

@@ -195,6 +195,18 @@ it("a person with a single branch still saves from a page from before an update"
   expect(shopware.writes).toEqual([paused(NORD)]);
 });
 
+it.each([
+  ["the active branch is gone and another one remains", [NORD]],
+  ["no branch is left", ["f".repeat(32)]],
+])("refuses a write without a branch when %s", async (_name, bound) => {
+  await pick(SUED);
+  shopware.bound = bound;
+  expireToken();
+  const { status } = await call("PATCH", `/api/products/${ID}`, { body: { onMenu: false } });
+  expect(status).toBe(428);
+  expect(shopware.writes).toEqual([]);
+});
+
 describe("a new login after the session has expired", () => {
   const passkey = { credential: { id: "k", rawId: "k", type: "public-key" } };
   const logIns = { password: logIn, passkey: () => call("POST", "/api/auth/passkey/login", { body: passkey }) };
