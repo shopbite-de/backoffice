@@ -45,6 +45,8 @@ export const shopware = {
   holdRenewal: Promise.resolve(),
   /** Shopware refuses the access token of the next write, after `hold` */
   refuseNextWrite: false,
+  /** what comes instead of its answer to a request without a refresh token, by path; may never come */
+  answers: {} as Record<string, (body: Record<string, unknown>) => unknown>,
   /** Shopware refuses the access token of every request to these paths */
   refusedPaths: [] as string[],
 };
@@ -102,6 +104,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
   if (path === "/_action/shopbite/settings") return { channels: {} };
   if (path.startsWith("/search/")) return { data: [] };
   if (method !== "GET") shopware.writes.push(`${method} ${path}`);
+  if (/\/passkey\/(login|register)-options$/.test(path)) return { challenge: "abc" };
   return { orderingOpen: true, shippingMethods: [] };
 }
 type Options = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
@@ -117,6 +120,7 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
     await shopware.holdRenewal;
     throw refusal(shopware.downStatus);
   }
+  if (shopware.answers[path] && body.grant_type !== "refresh_token") return shopware.answers[path](body);
   if (path === "/oauth/token" && body.grant_type !== "refresh_token") {
     shopware.held++;
     await shopware.holdLogin;
@@ -245,6 +249,7 @@ export function reset() {
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
     refusedPaths: [],
+    answers: {},
   });
   Object.assign(shopware, {
     downStatus: 500,

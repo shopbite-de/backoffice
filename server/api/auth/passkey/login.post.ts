@@ -11,8 +11,8 @@ export default defineEventHandler(async (event) => {
   const { credential } = await readValidBody(event, Body);
   try {
     await loginWithPasskey(event, credential);
-  } catch {
-    throw createError({
+  } catch (error) {
+    throw loginProblem(event, error, {
       statusCode: 401,
       statusMessage: "Dieser Fingerabdruck ist hier nicht bekannt. Bitte mit Passwort anmelden.",
     });

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createError, isError } from "h3";
 import { FetchError } from "ofetch";
 import type { BackofficeSession } from "../server/utils/session";
 
@@ -20,9 +21,8 @@ const fetchError = (statusCode: number, body: unknown) =>
   Object.assign(new FetchError("Shopware"), { statusCode, status: statusCode, data: body });
 
 vi.stubGlobal("useRuntimeConfig", () => ({ shopwareUrl: "https://shop.test/", trustedProxies: 0 }));
-vi.stubGlobal("createError", (input: { statusCode: number; statusMessage: string; data?: unknown }) =>
-  Object.assign(new Error(input.statusMessage), input),
-);
+vi.stubGlobal("createError", createError);
+vi.stubGlobal("isError", isError);
 vi.stubGlobal("getRequestIP", () => "10.0.0.1");
 vi.stubGlobal("getRequestHeader", () => undefined);
 vi.stubGlobal("setResponseHeader", () => {});
@@ -43,13 +43,9 @@ vi.spyOn(Date, "now").mockImplementation(() => now);
 vi.spyOn(console, "warn").mockImplementation(() => {});
 
 const limit = await import("../server/utils/loginLimit");
-for (const name of ["loginKeys", "assertLoginAllowed", "loginFailed", "loginSucceeded"] as const) {
-  vi.stubGlobal(name, limit[name]);
-}
 const api = await import("../server/utils/adminApi");
-vi.stubGlobal("adminApiWithToken", api.adminApiWithToken);
-vi.stubGlobal("requestVerifiedToken", api.requestVerifiedToken);
-vi.stubGlobal("passwordRequired", api.passwordRequired);
+for (const module of [limit, api, await import("../server/utils/login")])
+  for (const [name, value] of Object.entries(module)) vi.stubGlobal(name, value);
 const { startPasskeyRegistration, finishPasskeyRegistration } = await import("../server/utils/passkeyRegistration");
 
 const event = {} as never;
@@ -123,7 +119,7 @@ describe("startPasskeyRegistration", () => {
     answer = () => {
       throw fetchError(503, undefined);
     };
-    await expect(startPasskeyRegistration(event, "richtig")).rejects.toMatchObject({ statusCode: 502 });
+    await expect(startPasskeyRegistration(event, "richtig")).rejects.toMatchObject({ statusCode: 503 });
   });
 });
 

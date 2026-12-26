@@ -7,15 +7,14 @@ const Body = z.object({
 
 export default defineEventHandler(async (event) => {
   const { username, password } = await readValidBody(event, Body);
-  const keys = loginKeys(event, username);
-  assertLoginAllowed(event, keys);
   try {
     await loginWithPassword(event, username, password);
-  } catch {
-    loginFailed(keys);
-    throw createError({ statusCode: 401, statusMessage: "Benutzername oder Passwort stimmt nicht" });
+  } catch (error) {
+    throw loginProblem(event, error, {
+      statusCode: 401,
+      statusMessage: "Benutzername oder Passwort stimmt nicht",
+    });
   }
-  loginSucceeded(keys);
   await assertCanWork(event);
   return { ok: true };
 });

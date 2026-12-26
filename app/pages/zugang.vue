@@ -50,6 +50,8 @@ async function setUp() {
     const optionsJSON = await api<Parameters<typeof startRegistration>[0]["optionsJSON"]>("/api/passkeys/options", {
       method: "POST",
       body: { password: password.value },
+      // the server gives up on Shopware after 20 s
+      timeout: 30_000,
     });
     password.value = "";
     askPassword.value = false;

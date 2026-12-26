@@ -1,5 +1,4 @@
 import type { H3Event } from "h3";
-import { FetchError } from "ofetch";
 
 /** How long a confirmed password counts for adding a device (Shopware's token lives 10 minutes). */
 export const VERIFIED_FOR_MS = 5 * 60 * 1000;
@@ -14,34 +13,27 @@ export async function startPasskeyRegistration(event: H3Event, password: string)
   const username = session.data.username;
   if (!username) throw createError({ statusCode: 401, statusMessage: "Nicht angemeldet" });
 
-  const keys = loginKeys(event, username);
-  assertLoginAllowed(event, keys);
+  const sentAt = Date.now();
   let token: Awaited<ReturnType<typeof requestVerifiedToken>>;
   try {
-    token = await requestVerifiedToken(username, password);
+    token = await requestVerifiedToken(event, username, password);
   } catch (error) {
-    // invalid_grant; not 401, the browser would take that for a lost session
-    if (error instanceof FetchError && (error.statusCode === 400 || error.statusCode === 401)) {
-      loginFailed(keys);
-      throw createError({ statusCode: 400, statusMessage: "Falsches Passwort" });
-    }
-    throw createError({ statusCode: 502, statusMessage: "Shopware ist gerade nicht erreichbar" });
+    // not 401, the browser would take that for a lost session
+    throw loginProblem(event, error, { statusCode: 400, statusMessage: "Falsches Passwort" });
   }
-  loginSucceeded(keys);
 
   await session.update({
-    verifiedToken: token.access_token,
-    verifiedUntil: Date.now() + Math.min(VERIFIED_FOR_MS, (token.expires_in - 30) * 1000),
+    verifiedToken: token.accessToken,
+    verifiedUntil: Math.min(Date.now() + VERIFIED_FOR_MS, token.expiresAt),
   });
   try {
-    return await adminApiWithToken<Record<string, unknown>>(
-      token.access_token,
-      "/_action/shopbite/passkey/register-options",
-      { method: "POST" },
+    // together with the password not longer than a login
+    return await inTime(Math.max(0, sentAt + LOGIN_WAIT_MS - Date.now()), (signal) =>
+      requestPasskeyOptions("register-options", signal, token.accessToken),
     );
   } catch (error) {
     await session.update({ verifiedToken: undefined, verifiedUntil: undefined });
-    throw error;
+    throw loginProblem(event, error);
   }
 }
 

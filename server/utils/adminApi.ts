@@ -36,12 +36,37 @@ function tokensOf(token: TokenResponse, askedAt: number) {
 }
 type Tokens = ReturnType<typeof tokensOf>;
 
-/** A login: nothing of the session before it stays, whoever that was. */
-async function startSession(event: H3Event, grant: Record<string, string>, extra: Partial<BackofficeSession> = {}) {
+/** Runs the attempt, or refuses it; the password login passes its limiter. */
+type Limit = <T>(signal: AbortSignal, attempt: () => Promise<T>) => Promise<T>;
+const unlimited: Limit = (_signal, attempt) => attempt();
+
+/**
+ * A login: nothing of the session before it stays, whoever that was. What each failure means: the table in login.ts.
+ * Nothing is written before Shopware has given the token and the profile.
+ */
+async function startSession(
+  event: H3Event,
+  grant: Record<string, string>,
+  extra: Partial<BackofficeSession> = {},
+  limit = unlimited,
+) {
   // before Shopware is asked: a login it answers slowly must not count as newer than one sent meanwhile
   const sentAt = Date.now();
-  const tokens = tokensOf(await requestToken(grant), sentAt);
-  const data = { ...tokens, ...(await fetchProfile(baseUrl(), tokens.accessToken)) };
+  let tokens: Tokens | undefined;
+  let data;
+  try {
+    data = await inTime(LOGIN_WAIT_MS, (signal) =>
+      limit(signal, async () => {
+        tokens = await requestLogin(grant, signal);
+        return { ...tokens, ...(await fetchProfile(baseUrl(), tokens.accessToken, signal).catch(refusedBy(401))) };
+      }),
+    );
+  } catch (error) {
+    if (!tokens) throw error;
+    // nobody has got it; not awaited, Shopware is failing right now
+    void revokeTokens(tokens.refreshToken);
+    throw error instanceof Refused ? error : profileUnread(error);
+  }
   newLogin(event, sentAt);
   const session = await useShopwareSession(event);
   await session.update({ ...data, ...extra });
@@ -107,17 +132,39 @@ const SEEN_MS = 10 * 60_000;
 const RENEWAL_LIMIT_MS = 60_000;
 /** For the renewal and the profile; less than the 30 s the app waits, so it gets an answer that says what is wrong. */
 const RENEWAL_WAIT_MS = 20_000;
+/** The same for a login or a password confirmation, its wait for the limiter included. */
+export const LOGIN_WAIT_MS = RENEWAL_WAIT_MS;
 
-/** Shopware does not take the token or the person any more. */
-class Refused extends Error {}
+/** Shopware does not take the token, the person or the password. */
+export class Refused extends Error {}
 const refusedBy =
   (...statuses: number[]) =>
   (error: unknown): never => {
     throw error instanceof FetchError && statuses.includes(error.statusCode!) ? new Refused() : error;
   };
 
+/**
+ * What Shopware's token endpoint says about this app and not about the person, by `code`: unsupported grant, invalid
+ * client, invalid scope, unauthorized client (league/oauth2-server), and an unknown client (Shopware 6.7.17, a 403).
+ * All of it is checked before the password, so such an answer tells nothing about it. Any other 400 or 401 is a refusal
+ * of the person.
+ */
+const APP_REFUSED = ["2", "4", "5", "14", "FRAMEWORK__API_INVALID_ACCESS_KEY"];
+
+/** The token for a password or a passkey, or `Refused`. */
+async function requestLogin(grant: Record<string, string>, signal: AbortSignal): Promise<Tokens> {
+  const askedAt = Date.now();
+  const token = await requestToken(grant, signal).catch((error) => {
+    const code = shopwareError(error)?.code;
+    if ([400, 401, 403].includes(error?.statusCode) && code && APP_REFUSED.includes(code))
+      throw appRefused(error, grant.grant_type === "shopbite_passkey" && code === "2");
+    return refusedBy(400, 401)(error);
+  });
+  return tokensOf(token, askedAt);
+}
+
 /** Its result, or after that time an error, and what still runs is stopped. */
-async function inTime<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+export async function inTime<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const stop = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
@@ -216,7 +263,7 @@ export async function revokeTokens(refreshToken: string) {
   } catch (error) {
     // used or expired before
     if (error instanceof FetchError && [400, 401].includes(error.statusCode!)) return;
-    console.warn("[logout] Shopware did not take the refresh token back, it stays valid until it expires");
+    console.warn("[token] Shopware did not take the refresh token back, it stays valid until it expires");
   }
 }
 
@@ -228,9 +275,11 @@ export async function loginWithPasskey(event: H3Event, credential: unknown) {
   await startSession(event, { grant_type: "shopbite_passkey", credential: JSON.stringify(credential) });
 }
 
-/** Logs in with the person's Shopware user; the password is never stored. */
+/** Logs in with the person's Shopware user, behind the login limiter; the password is never stored. */
 export async function loginWithPassword(event: H3Event, username: string, password: string) {
-  await startSession(event, { grant_type: "password", username, password }, { username });
+  await startSession(event, { grant_type: "password", username, password }, { username }, (signal, attempt) =>
+    withinLoginLimit(event, username, signal, attempt),
+  );
 }
 
 /** An access token with which the person's rights were read; the states of its renewal are at `Login`. */
@@ -300,7 +349,7 @@ function callShopware<T>(token: string, path: string, options: Parameters<typeof
     ...options,
     headers: {
       Accept: "application/json",
-      Authorization: `Bearer ${token}`,
+      ...(token && { Authorization: `Bearer ${token}` }),
       ...(options.headers as Record<string, string> | undefined),
     },
   } as Parameters<typeof $fetch>[1]) as Promise<T>;
@@ -310,9 +359,36 @@ function callShopware<T>(token: string, path: string, options: Parameters<typeof
  * A password login with the scope "user-verified", which Shopware (and the ShopBite plugin for
  * passkey registration) asks for before changes to the own user. Only its access token is used,
  * for one action; it never replaces the session's tokens, and a refresh would drop the scope.
+ * Behind the login limiter, like the login itself.
  */
-export function requestVerifiedToken(username: string, password: string) {
-  return requestToken({ grant_type: "password", scope: "write user-verified", username, password });
+export function requestVerifiedToken(event: H3Event, username: string, password: string) {
+  const grant = { grant_type: "password", scope: "write user-verified", username, password };
+  return inTime(LOGIN_WAIT_MS, (signal) =>
+    withinLoginLimit(event, username, signal, () => requestLogin(grant, signal)),
+  );
+}
+
+/**
+ * The WebAuthn options (a one-time challenge) for a passkey login, or with a verified token for a new passkey. Its
+ * errors are for `loginProblem`, or say already what is wrong.
+ */
+export async function requestPasskeyOptions(
+  step: "login-options" | "register-options",
+  signal: AbortSignal,
+  token = "",
+) {
+  const path = `/_action/shopbite/passkey/${step}`;
+  const options = await callShopware<Record<string, unknown>>(token, path, { method: "POST", signal }).catch(
+    (error) => {
+      if (token && needsPassword(error)) throw passwordRequired();
+      // no such route in Shopware (a 404 of a proxy is none of its errors), or not configured in the plugin
+      if (shopwareError(error) && [400, 401, 404].includes(error.statusCode)) throw passkeysMissing();
+      throw error;
+    },
+  );
+  // the page of a proxy, for example
+  if (typeof options?.challenge !== "string") throw new FetchError("Shopware answered without a challenge");
+  return options;
 }
 
 /** The person has to confirm the password (again) before this action. */
@@ -335,21 +411,35 @@ export async function adminApiWithToken<T>(
   try {
     return await callShopware<T>(token, path, options);
   } catch (error) {
-    if (error instanceof FetchError) {
-      const code = (error.data as { errors?: { code?: string }[] } | undefined)?.errors?.[0]?.code;
-      if (error.statusCode === 401 || (error.statusCode === 403 && code === "FRAMEWORK__INVALID_SCOPE_ACCESS_TOKEN")) {
-        throw passwordRequired();
-      }
-    }
-    throw toH3Error(error);
+    throw needsPassword(error) ? passwordRequired() : toH3Error(error);
   }
 }
+
+/** Shopware does not take the token, or not as a verified one. */
+const needsPassword = (error: unknown) =>
+  error instanceof FetchError &&
+  (error.statusCode === 401 ||
+    (error.statusCode === 403 && shopwareError(error)?.code === "FRAMEWORK__INVALID_SCOPE_ACCESS_TOKEN"));
+
+interface ShopwareError {
+  code?: string;
+  detail?: string;
+  meta?: { parameters?: { seconds?: unknown } };
+}
+/** The first error of Shopware's answer, undefined when the answer is not from Shopware. */
+export const shopwareError = (error: unknown) =>
+  error instanceof FetchError ? (error.data as { errors?: ShopwareError[] } | undefined)?.errors?.[0] : undefined;
+
+export const logShopwareError = (error: unknown) =>
+  console.warn(
+    `[shopware ${(error as FetchError)?.statusCode ?? "unreachable"}]`,
+    shopwareError(error)?.detail ?? (error instanceof Error ? error.message : String(error)),
+  );
 
 /** Shopware's error text stays in the server log; the browser gets a plain German message. */
 export function toH3Error(error: unknown) {
   if (error instanceof FetchError) {
-    const detail = (error.data as { errors?: { detail?: string }[] } | undefined)?.errors?.[0]?.detail;
-    console.warn(`[shopware ${error.statusCode ?? "unreachable"}]`, detail ?? error.message);
+    logShopwareError(error);
     return createError({
       statusCode: error.statusCode ?? 502,
       statusMessage:

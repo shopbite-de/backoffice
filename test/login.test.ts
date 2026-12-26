@@ -1,0 +1,328 @@
+import { FetchError } from "ofetch";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { call, cookies, logIn, logIns, logOut, reset, restartServer, send, shopware, tokensInBrowser } from "./browser";
+
+/*
+ * A login while Shopware does not answer as it should, through the real middleware, handlers and cookies (browser.ts).
+ * The rule is the table at `loginProblem` in server/utils/login.ts.
+ */
+const TOKEN = "/oauth/token";
+const PROFILE = "/_info/me";
+const OUTAGE = "Shopware ist gerade nicht erreichbar. Bitte gleich noch einmal versuchen.";
+const HALF_WAY =
+  "Shopware hat die Anmeldung angenommen, antwortet jetzt aber nicht mehr. Sie sind noch nicht angemeldet, bitte gleich noch einmal versuchen.";
+const SECOND = 1000;
+
+const realTimeout = setTimeout;
+const settle = (ms = 10) => new Promise((resolve) => realTimeout(resolve, ms));
+async function pass(ms: number) {
+  await vi.advanceTimersByTimeAsync(ms);
+  await settle();
+}
+const never = () => new Promise(() => {});
+const fails = (statusCode?: number, data?: unknown) => () =>
+  Promise.reject(Object.assign(new FetchError(`Shopware ${statusCode}`), { statusCode, status: statusCode, data }));
+/** As Shopware 6.7.17 answers for an exception of league/oauth2-server. */
+const refuses = (code: string, status = 400) => fails(status, { errors: [{ code, status: String(status) }] });
+const WRONG = refuses("6");
+/** The person's password is "geheim". */
+const checksPassword = ({ password, username }: Record<string, unknown>) =>
+  password === "geheim"
+    ? { access_token: `${username}|${Date.now() + 600_000}`, refresh_token: crypto.randomUUID(), expires_in: 600 }
+    : WRONG();
+
+const credential = { id: "chef", rawId: "chef", type: "public-key" };
+const requests = {
+  password: (password = "geheim", username = "chef") =>
+    send("POST", "/api/auth/login", { body: { username, password } }),
+  "passkey options": () => send("POST", "/api/auth/passkey/options"),
+  passkey: () => send("POST", "/api/auth/passkey/login", { body: { credential } }),
+  /** of the password, before a passkey is added */
+  confirmation: (password = "geheim") => send("POST", "/api/passkeys/options", { body: { password } }),
+};
+type Way = keyof typeof requests;
+/** Every request of a login or a confirmation that Shopware can fail, and where. */
+const steps: [Way, string][] = [
+  ["password", TOKEN],
+  ["passkey options", "/_action/shopbite/passkey/login-options"],
+  ["passkey", TOKEN],
+  ["confirmation", TOKEN],
+  ["confirmation", "/_action/shopbite/passkey/register-options"],
+];
+
+/** Status and message, or null while the answer is still waited for. */
+async function answerOf(request: ReturnType<typeof send>) {
+  const response = await Promise.race([request.done, settle(100)]);
+  if (!(response instanceof Response)) return null;
+  return { status: response.status, message: (await request.arrive()).json.statusMessage };
+}
+const who = async () => {
+  const { json } = await call("GET", "/api/auth/session");
+  return json.loggedIn ? json.username : null;
+};
+const asked = (path: string) => shopware.requests.filter((request) => request.endsWith(path)).length;
+
+beforeEach(async () => {
+  reset();
+  // time also ends what waits
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  // with an empty limiter
+  await restartServer();
+});
+/** A confirmation is asked of somebody who is logged in, the others of nobody. */
+async function start(way: Way) {
+  if (way === "confirmation") await logIn();
+  shopware.requests = [];
+  return way === "confirmation" ? "chef" : null;
+}
+
+describe.each(steps)("%s, when %s", (way, path) => {
+  it.each<[string, () => unknown, number]>([
+    ["has no connection", fails(), 502],
+    ["answers 500", fails(500), 500],
+    ["answers 503 with a page", fails(503, "<h1>Wartung</h1>"), 503],
+    ["answers 408", fails(408), 502],
+    ["answers 404 with a page", fails(404, "<h1>404</h1>"), 502],
+    ["answers 403 with a page", fails(403, "<h1>403</h1>"), 502],
+    ["answers a page with status 200", () => "<h1>Wartung</h1>", 502],
+    ["answers half", () => Promise.reject(new TypeError("terminated")), 502],
+    ["answers without content", () => ({}), 502],
+    ["answers nothing", () => undefined, 502],
+  ])("%s, says so and changes nothing", async (_name, answer, status) => {
+    const person = await start(way);
+    shopware.answers[path] = answer;
+    // more often than any limit
+    for (let i = 0; i < 25; i++) expect(await answerOf(requests[way]())).toEqual({ status, message: OUTAGE });
+    expect(await who()).toBe(person);
+    shopware.answers = {};
+    expect((await logIn()).status).toBe(200);
+  });
+
+  it("does not answer, gives up after 20 s", async () => {
+    const person = await start(way);
+    shopware.answers[path] = never;
+    const request = requests[way]();
+    await settle();
+    await pass(19 * SECOND);
+    expect(await answerOf(request)).toBeNull();
+    await pass(2 * SECOND);
+    expect(await answerOf(request)).toEqual({ status: 504, message: OUTAGE });
+    expect(await who()).toBe(person);
+  });
+
+  it("has its own limit, says when to try again", async () => {
+    const person = await start(way);
+    shopware.answers[path] = fails(429, { errors: [{ meta: { parameters: { seconds: 70 } } }] });
+    const request = requests[way]();
+    const message = "Shopware nimmt gerade keine Anmeldung an. Bitte in 2 Minuten erneut versuchen.";
+    expect(await answerOf(request)).toEqual({ status: 429, message });
+    expect((await request.done).headers.get("Retry-After")).toBe("70");
+    shopware.answers[path] = fails(429, "Too many requests");
+    expect((await answerOf(requests[way]()))?.message).toContain("in einer Minute");
+    expect(await who()).toBe(person);
+  });
+});
+
+describe("Shopware refuses", () => {
+  const refused = {
+    password: { status: 401, message: "Benutzername oder Passwort stimmt nicht" },
+    passkey: { status: 401, message: "Dieser Fingerabdruck ist hier nicht bekannt. Bitte mit Passwort anmelden." },
+    confirmation: { status: 400, message: "Falsches Passwort" },
+  };
+  const ways = Object.keys(refused) as (keyof typeof refused)[];
+
+  // a deactivated person gets the same answer as a wrong password
+  it.each(ways)("the person (%s)", async (way) => {
+    const person = await start(way);
+    for (const answer of [WRONG, fails(401), refuses("10")]) {
+      shopware.answers[TOKEN] = answer;
+      expect(await answerOf(requests[way]())).toEqual(refused[way]);
+    }
+    expect(await who()).toBe(person);
+  });
+
+  it.each(["password", "passkey"] as const)("the person right after the token (%s)", async (way) => {
+    shopware.answers[PROFILE] = fails(401);
+    expect(await answerOf(requests[way]())).toEqual(refused[way]);
+    expect(cookies.size).toBe(0);
+  });
+
+  it.each(ways)("this app, not the person (%s)", async (way) => {
+    const person = await start(way);
+    const message = "Das Backoffice ist bei Shopware nicht richtig eingerichtet. Bitte bei ShopBite melden.";
+    const codes = [
+      ["4", 401],
+      ["5", 400],
+      ["14", 400],
+      ["FRAMEWORK__API_INVALID_ACCESS_KEY", 403],
+    ] as const;
+    for (const [code, status] of codes) {
+      shopware.answers[TOKEN] = refuses(code, status);
+      for (let i = 0; i < 6; i++) expect(await answerOf(requests[way]())).toEqual({ status: 502, message });
+    }
+    expect(await who()).toBe(person);
+  });
+
+  it("a passkey because the plugin does not have them, or they are not configured", async () => {
+    const missing = { status: 404, message: "Anmeldung mit Fingerabdruck ist hier nicht eingerichtet" };
+    shopware.answers[TOKEN] = refuses("2");
+    expect(await answerOf(requests.passkey())).toEqual(missing);
+    for (const status of [400, 404]) {
+      shopware.answers["/_action/shopbite/passkey/login-options"] = refuses("0", status);
+      expect(await answerOf(requests["passkey options"]())).toEqual(missing);
+    }
+  });
+
+  it.each(["password", "passkey"] as const)("nothing, but the person has no role here (%s)", async (way) => {
+    const person = { username: "gast", firstName: "", lastName: "", admin: false, customFields: null, aclRoles: [] };
+    shopware.answers[PROFILE] = () => ({ data: person });
+    const message = "Dieser Zugang hat keine Rolle für das Backoffice. Bitte beim Management melden.";
+    expect(await answerOf(requests[way]())).toEqual({ status: 403, message });
+    expect(await who()).toBeNull();
+  });
+});
+
+describe.each(["password", "passkey"] as const)("the profile cannot be read after the login (%s)", (way) => {
+  it.each<[string, () => unknown]>([
+    ["no connection", fails()],
+    ["500", fails(500)],
+    ["429", fails(429)],
+    ["404", fails(404)],
+    ["403", fails(403)],
+    ["a page with status 200", () => "<h1>Wartung</h1>"],
+    ["half an answer", () => ({ data: {} })],
+    ["never", never],
+  ])("%s: not logged in, says so, and takes the token back", async (_name, answer) => {
+    shopware.answers[PROFILE] = answer;
+    const request = requests[way]();
+    await settle();
+    await pass(20 * SECOND);
+    expect(await answerOf(request)).toEqual({ status: 502, message: HALF_WAY });
+    expect(cookies.size).toBe(0);
+    await settle();
+    // the token of the login is used up, its successor thrown away
+    expect([...shopware.refreshTokens.values()].map(({ used }) => used)).toEqual([true, false]);
+    shopware.answers = {};
+    expect(await answerOf(requests[way]())).toMatchObject({ status: 200 });
+    expect(await who()).toBe("chef");
+  });
+
+  it("does not touch the login of before", async () => {
+    await logIns.password("theke");
+    const before = await tokensInBrowser();
+    shopware.answers[PROFILE] = fails(503);
+    expect(await answerOf(requests[way]())).toMatchObject({ status: 502 });
+    shopware.answers = {};
+    expect(await tokensInBrowser()).toEqual(before);
+    expect(await who()).toBe("theke");
+  });
+});
+
+describe("the login limit", () => {
+  const statuses = async (list: ReturnType<typeof send>[]) =>
+    (await Promise.all(list.map((request) => request.done))).map(({ status }) => status);
+  const many = (count: number, one: (i: number) => ReturnType<typeof send>) =>
+    Array.from({ length: count }, (_, i) => one(i));
+  const count = (list: number[], status: number) => list.filter((s) => s === status).length;
+
+  it.each<[string, () => unknown]>([
+    ["500", fails(500)],
+    ["no connection", fails()],
+  ])("does not count parallel attempts that say nothing: %s", async (_name, answer) => {
+    shopware.answers[TOKEN] = answer;
+    expect(count(await statuses(many(30, () => requests.password())), 429)).toBe(0);
+    shopware.answers = {};
+    expect((await logIn()).status).toBe(200);
+  });
+
+  it("does not count parallel attempts that hang, and none waits longer than 20 s", async () => {
+    shopware.answers[TOKEN] = never;
+    const attempts = many(30, () => requests.password());
+    await settle();
+    await pass(20 * SECOND);
+    for (const attempt of attempts) expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
+    shopware.answers = {};
+    expect((await logIn()).status).toBe(200);
+  });
+
+  it("lets five wrong passwords through, one after the other", async () => {
+    shopware.answers[TOKEN] = checksPassword;
+    for (let i = 0; i < 5; i++) expect((await answerOf(requests.password(`falsch${i}`)))?.status).toBe(401);
+    expect(await answerOf(requests.password())).toEqual({
+      status: 429,
+      message: "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
+    });
+    expect(asked(TOKEN)).toBe(5);
+  });
+
+  it("lets five wrong passwords through, sent at once", async () => {
+    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    const list = await statuses(many(30, (i) => requests.password(`falsch${i}`)));
+    expect([count(list, 401), count(list, 429)]).toEqual([5, 25]);
+    expect(asked(TOKEN)).toBe(5);
+  });
+
+  it("lets twenty of one address through, sent at once with other names", async () => {
+    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    const list = await statuses(many(40, (i) => requests.password("falsch", `name${i}`)));
+    expect([count(list, 401), count(list, 429)]).toEqual([20, 20]);
+  });
+
+  it("lets everybody in who logs in at once with the right password", async () => {
+    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    expect(count(await statuses(many(30, () => requests.password())), 200)).toBe(30);
+  });
+
+  it("counts the wrong ones among failures, for the login and the confirmation together", async () => {
+    await logIn();
+    const wrong = [
+      requests.password,
+      requests.confirmation,
+      requests.password,
+      requests.confirmation,
+      requests.password,
+    ];
+    for (const attempt of wrong) {
+      for (const answer of [fails(500), refuses("4", 401), fails(429)]) {
+        shopware.answers[TOKEN] = answer;
+        await attempt("falsch").done;
+      }
+      shopware.answers[TOKEN] = checksPassword;
+      expect((await attempt("falsch").done).status).toBeLessThan(402);
+    }
+    expect((await requests.password().done).status).toBe(429);
+    expect((await requests.confirmation().done).status).toBe(429);
+  });
+
+  it("gives no answer about a password that Shopware checks too late", async () => {
+    for (const password of ["falsch", "geheim"]) {
+      let check = () => {};
+      shopware.answers[TOKEN] = async (body) => {
+        await new Promise<void>((resolve) => (check = resolve));
+        return checksPassword(body);
+      };
+      const attempt = requests.password(password);
+      await settle();
+      await pass(20 * SECOND);
+      check();
+      expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
+    }
+    expect(cookies.size).toBe(0);
+  });
+});
+
+it("a login that gives up late neither replaces a newer one nor comes back after its logout", async () => {
+  shopware.answers[TOKEN] = never;
+  const old = requests.password();
+  await settle();
+  shopware.answers = {};
+  await pass(SECOND);
+  await logIns.password("theke");
+  await pass(19 * SECOND);
+  expect((await old.done).status).toBe(504);
+  expect(await who()).toBe("theke");
+  await logOut().arrive();
+  await old.arrive();
+  expect(await who()).toBeNull();
+});
