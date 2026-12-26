@@ -26,6 +26,8 @@ export const shopware = {
   writes: [] as string[],
   /** Shopware answers a write only after this */
   hold: Promise.resolve(),
+  /** Shopware answers a login only after this */
+  holdLogin: Promise.resolve(),
   /** Shopware answers a renewal only after this */
   holdRenewal: Promise.resolve(),
   /** Shopware refuses the access token of the next write, after `hold` */
@@ -88,9 +90,13 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
     await shopware.hold;
     throw refusal(401);
   }
+  if (shopware.down && body.grant_type === "refresh_token") {
+    await shopware.holdRenewal;
+    throw refusal(500);
+  }
   const result = answer(path, method, body, headers.Authorization?.replace("Bearer ", "") ?? "");
   if (method === "PATCH") await shopware.hold;
-  if (body.grant_type === "refresh_token") await shopware.holdRenewal;
+  if (path === "/oauth/token") await (body.grant_type === "refresh_token" ? shopware.holdRenewal : shopware.holdLogin);
   return result;
 });
 vi.stubGlobal("useRuntimeConfig", () => ({
@@ -192,6 +198,7 @@ export function reset() {
   Object.assign(shopware, { bound: null, admin: true, renewals: 0, writes: [], families: true, down: false });
   Object.assign(shopware, {
     hold: Promise.resolve(),
+    holdLogin: Promise.resolve(),
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
   });

@@ -31,12 +31,17 @@ async function sessionOf(token: TokenResponse) {
 }
 
 /** A login: nothing of the session before it stays, whoever that was. */
-async function startSession(event: H3Event, token: TokenResponse, extra: Partial<BackofficeSession> = {}) {
-  const data = await sessionOf(token);
-  newLogin(event);
+async function startSession(event: H3Event, grant: Record<string, string>, extra: Partial<BackofficeSession> = {}) {
+  // before Shopware is asked: a login it answers slowly must not count as newer than one sent meanwhile
+  const sentAt = Date.now();
+  const data = await sessionOf(await requestToken(grant));
+  newLogin(event, sentAt);
   const session = await useShopwareSession(event);
   await session.update({ ...data, ...extra });
 }
+
+/** Shopware does not take this token (any more), other than when it is unreachable or fails. */
+const isRefusal = (error: unknown) => error instanceof FetchError && [400, 401].includes(error.statusCode ?? 0);
 
 /** Longer than a request may take (30 s): until then the browser may still send the cookie from before a renewal. */
 const RENEWAL_KEPT_MS = 60_000;
@@ -45,7 +50,8 @@ const renewals = new Map<string, ReturnType<typeof sessionOf>>();
 /**
  * Shopware takes a refresh token only once. Requests that go out together, or while a slow save has not delivered
  * the new cookie yet, all carry the same one: they share its renewal, else all but the first would log the person out.
- * They share a failed one as well: it ends the login, so none of them may get a new token after it.
+ * A refusal is kept as well, it stays one. Any other failure is shared only by the requests that wait for it: when its
+ * answer never reaches the browser, the next request may try again.
  */
 function renew(refreshToken: string) {
   const running = renewals.get(refreshToken);
@@ -54,7 +60,7 @@ function renew(refreshToken: string) {
   renewals.set(refreshToken, renewal);
   const forget = () => renewals.delete(refreshToken);
   const later = () => void setTimeout(forget, RENEWAL_KEPT_MS).unref();
-  renewal.then(later, later);
+  renewal.then(later, (error) => (isRefusal(error) ? later() : forget()));
   return renewal;
 }
 
@@ -75,8 +81,8 @@ export async function revokeTokens(refreshToken: string) {
   try {
     await requestToken({ grant_type: "refresh_token", refresh_token: newest });
   } catch (error) {
-    // 400, 401: used or expired before
-    if (error instanceof FetchError && [400, 401].includes(error.statusCode ?? 0)) return;
+    // used or expired before
+    if (isRefusal(error)) return;
     console.warn("[logout] Shopware did not take the refresh token back, it stays valid until it expires");
   }
 }
@@ -86,20 +92,12 @@ export async function revokeTokens(refreshToken: string) {
  * grant (grant_type=shopbite_passkey), which answers like a password login.
  */
 export async function loginWithPasskey(event: H3Event, credential: unknown) {
-  await startSession(
-    event,
-    await requestToken({ grant_type: "shopbite_passkey", credential: JSON.stringify(credential) }),
-  );
+  await startSession(event, { grant_type: "shopbite_passkey", credential: JSON.stringify(credential) });
 }
 
 /** Logs in with the person's Shopware user; the password is never stored. */
 export async function loginWithPassword(event: H3Event, username: string, password: string) {
-  const token = await requestToken({
-    grant_type: "password",
-    username,
-    password,
-  });
-  await startSession(event, token, { username });
+  await startSession(event, { grant_type: "password", username, password }, { username });
 }
 
 async function accessToken(event: H3Event, forceRefresh = false) {

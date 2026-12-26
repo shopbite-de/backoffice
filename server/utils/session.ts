@@ -30,7 +30,8 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
 
 /**
  * An answer writes its cookies whenever it arrives, also after a logout or on top of the next login: the browser asks
- * nobody. So every login has a number, higher than all the browser has sent, and cookies of its own named after it.
+ * nobody. So every login has a number, the time it was sent and higher than all the browser has sent with it, and
+ * cookies of its own named after it.
  * The server decides when it reads: the highest number among all cookies counts, whatever the cookie is, and that login
  * is over when it has its mark or no session.
  *
@@ -61,19 +62,24 @@ const cookieOptions = (event: H3Event) => ({
   path: "/",
 });
 
-/** The logins the browser has any cookie of, the newest first. No login of ours has a number far in the future. */
+/** The logins the browser has any cookie of. */
 function sentLogins(event: H3Event) {
-  const logins = Object.entries(parseCookies(event)).flatMap(([name, value]) => {
+  return Object.entries(parseCookies(event)).flatMap(([name, value]) => {
     const match = value && name.match(/^sb-backoffice(?:-([1-9]\d{0,14}))?(?:-branch|-ended)?$/);
     return match ? [Number(match[1] ?? 0)] : [];
   });
-  return logins.filter((login) => login <= Date.now() + MAX_AHEAD).sort((a, b) => b - a);
+}
+
+/** The highest number the browser has a cookie of. One far in the future is none of ours, or from a wrong clock. */
+function newestLogin(event: H3Event): number | undefined {
+  const logins = sentLogins(event).filter((login) => login <= Date.now() + MAX_AHEAD);
+  return logins.length ? Math.max(...logins) : undefined;
 }
 
 /** The login this request belongs to, null = not logged in. */
 function currentLogin(event: H3Event): number | null {
   if (event.context.login === undefined) {
-    const newest = sentLogins(event)[0];
+    const newest = newestLogin(event);
     const loggedIn =
       newest !== undefined && !!getCookie(event, sessionCookie(newest)) && !getCookie(event, endedCookie(newest));
     event.context.login = loggedIn ? newest : null;
@@ -81,7 +87,7 @@ function currentLogin(event: H3Event): number | null {
   return event.context.login;
 }
 
-/** Deletes everything the browser has sent. Only for an answer that leaves a cookie of the newest login or a new one. */
+/** Deletes everything the browser has sent, implausible numbers too. Only for an answer that leaves a cookie of the newest login or a new one. */
 function dropLogins(event: H3Event) {
   for (const login of sentLogins(event))
     for (const cookie of [sessionCookie, branchCookie, endedCookie])
@@ -89,9 +95,9 @@ function dropLogins(event: H3Event) {
 }
 
 /** A login: the ones before it are over, whoever that was, and nothing of them stays. */
-export function newLogin(event: H3Event) {
+export function newLogin(event: H3Event, sentAt: number) {
   dropLogins(event);
-  event.context.login = Math.max(Date.now(), (sentLogins(event)[0] ?? 0) + 1);
+  event.context.login = Math.max(sentAt, (newestLogin(event) ?? 0) + 1);
 }
 
 /**
@@ -99,10 +105,10 @@ export function newLogin(event: H3Event) {
  * session, as long as the browser has a cookie of the login: its session may be on the way.
  */
 export function endLogin(event: H3Event) {
-  const login: number | undefined = event.context.login ?? sentLogins(event)[0];
+  const login: number | undefined = event.context.login ?? newestLogin(event);
   event.context.login = null;
-  if (login === undefined) return;
   dropLogins(event);
+  if (login === undefined) return;
   // of a login that is refused at once, the browser has not sent anything
   deleteCookie(event, sessionCookie(login), cookieOptions(event));
   setCookie(event, endedCookie(login), "1", { ...cookieOptions(event), maxAge: MAX_AGE });

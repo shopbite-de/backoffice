@@ -47,7 +47,8 @@ async function changePerson() {
   await app.get("#username").setValue("theke");
   await app.get("#password").setValue("geheim");
   await app.get("form").trigger("submit");
-  await vi.waitFor(() => app.get("#filiale-sidebar"));
+  await vi.waitFor(() => expect(useRouter().currentRoute.value.path).toBe("/"));
+  await settle();
   expect(useAuthState().value).toMatchObject({ username: "theke" });
 }
 
