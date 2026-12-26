@@ -45,6 +45,8 @@ export const shopware = {
   holdRenewal: Promise.resolve(),
   /** Shopware refuses the access token of the next write, after `hold` */
   refuseNextWrite: false,
+  /** Shopware refuses the access token of every request to these paths */
+  refusedPaths: [] as string[],
 };
 /** What Shopware's token endpoint does with a refresh token: its successor, or null when it is refused. */
 export function redeem(refreshToken: string) {
@@ -122,6 +124,7 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
   const [user = "", until] = headers.Authorization?.replace("Bearer ", "").split("|") ?? [];
   // an access token cannot be taken back, but it ends
   if (until && Number(until) <= Date.now()) throw refusal(401);
+  if (shopware.refusedPaths.includes(path)) throw refusal(401);
   const result = answer(path, method, body, user);
   if (method === "PATCH") {
     shopware.held++;
@@ -241,6 +244,7 @@ export function reset() {
     holdLogin: Promise.resolve(),
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
+    refusedPaths: [],
   });
   Object.assign(shopware, {
     downStatus: 500,

@@ -104,7 +104,10 @@ function dropLogins(event: H3Event) {
       deleteCookie(event, cookie(login), cookieOptions(event));
 }
 
-/** A login: the ones before it are over, whoever that was, and nothing of them stays. */
+/**
+ * A login: in this browser the ones before it are over, whoever that was, and nothing of them stays. A copy of their
+ * cookies still works: only a logout or a refusal puts a login into `endedLogins`.
+ */
 export function newLogin(event: H3Event, sentAt: number) {
   dropLogins(event);
   event.context.login = Math.max(sentAt, (newestLogin(event) ?? 0) + 1);
@@ -136,9 +139,9 @@ const endedLogins = new Map<string, number>();
 /** The upper bound; at under 200 bytes each, 2 MB. Each took a login that worked: nobody fills it without a password. */
 const ENDED_MAX = 10_000;
 
-const hasEnded = (id?: string) => !!id && (endedLogins.get(id) ?? 0) > Date.now();
+export const hasEnded = (id?: string) => !!id && (endedLogins.get(id) ?? 0) > Date.now();
 
-function rememberEnded(id: string) {
+export function rememberEnded(id: string) {
   if (hasEnded(id)) return;
   endedLogins.set(id, Date.now() + MAX_AGE * 1000);
   // the oldest come first
@@ -182,7 +185,9 @@ async function sessionOfLogin(event: H3Event, login: number, password: string): 
     sessionHeader: false,
     cookie: cookieOptions(event),
   });
-  if (hasEnded(session.id)) {
+  // `clear()` takes it from the session, but other calls of the same request may still be running
+  const { id } = session;
+  if (hasEnded(id)) {
     endLogin(event);
     return NO_SESSION;
   }
@@ -191,7 +196,7 @@ async function sessionOfLogin(event: H3Event, login: number, password: string): 
       return session.data;
     },
     async update(change) {
-      if (hasEnded(session.id)) {
+      if (hasEnded(id)) {
         endLogin(event);
         throw notLoggedIn();
       }
@@ -199,7 +204,7 @@ async function sessionOfLogin(event: H3Event, login: number, password: string): 
     },
     async clear() {
       // a cookie that is none of ours has an id as well, a new one each time
-      if (session.id && session.data.refreshToken) rememberEnded(session.id);
+      if (id && session.data.refreshToken) rememberEnded(id);
       await session.clear();
       endLogin(event);
     },

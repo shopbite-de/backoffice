@@ -116,10 +116,14 @@ const saves = {
 const names = Object.keys(saves) as (keyof typeof saves)[];
 
 /**
- * After a logout: all tokens the login ever had, but the last one, which the logout itself got and has thrown away. The
- * newest first: an old one coming again would end it as well.
+ * After a logout: the tokens the login ever had, so many, without the last one, which the logout itself got and has
+ * thrown away. The newest first: an old one coming again would end it as well.
  */
-const tokensGiven = () => [...shopware.refreshTokens.keys()].slice(0, -1).reverse();
+function tokensGiven(count: number) {
+  const tokens = [...shopware.refreshTokens.keys()].slice(0, -1).reverse();
+  expect(tokens).toHaveLength(count);
+  return tokens;
+}
 
 describe("a save that is answered after the logout and", () => {
   it.each(names)("%s does not log in again", async (name) => {
@@ -133,7 +137,8 @@ describe("a save that is answered after the logout and", () => {
     const save = await saves[name]();
     await save.arrive();
     await settle();
-    for (const token of tokensGiven()) expect(redeem(token)).toBeNull();
+    const count = name === "renews the token only after the logout" ? 1 : 2;
+    for (const token of tokensGiven(count)) expect(redeem(token)).toBeNull();
   });
 });
 
@@ -142,8 +147,7 @@ it("a Shopware that only refuses used tokens takes the renewed one back as well"
   const save = await saves["was renewing the token during the logout"]();
   await save.arrive();
   await settle();
-  expect(tokensGiven()).toHaveLength(2);
-  for (const token of tokensGiven()) expect(redeem(token)).toBeNull();
+  for (const token of tokensGiven(2)) expect(redeem(token)).toBeNull();
 });
 
 it("no late answer of several tabs logs in again", async () => {
@@ -323,7 +327,7 @@ it("a logout after a failed renewal ends the login and what a save has renewed m
   await save.arrive();
   expect(await who()).toBeNull();
   await settle();
-  for (const token of tokensGiven()) expect(redeem(token)).toBeNull();
+  for (const token of tokensGiven(2)) expect(redeem(token)).toBeNull();
   for (let i = 0; i < 5; i++) expireToken();
   expect(await who()).toBeNull();
 });
@@ -804,7 +808,7 @@ describe("a copy of any cookie of a login that has ended", () => {
     shopware.requests = [];
     const past: string[] = [];
     let now = 0;
-    for (const at of [0, 10 * MINUTE, HOUR, 25 * HOUR, 6 * DAY, 8 * DAY]) {
+    for (const at of [0, 10 * MINUTE, HOUR, 25 * HOUR, 7 * DAY - HOUR, 8 * DAY]) {
       await pass(at - now);
       now = at;
       past.push(...(await refusedEverywhere()).map((good) => `after ${at / MINUTE} min, ${good}`));
@@ -812,6 +816,51 @@ describe("a copy of any cookie of a login that has ended", () => {
     expect(past).toEqual([]);
     expect(shopware.requests).toEqual([]);
     expect(shopware.writes).toEqual([]);
+  });
+
+  it("ends the other calls of the same request too when the person is refused in one", async () => {
+    const reads = ["/search/product-stream", "/search/product"];
+    shopware.refusedPaths = reads;
+    // both renew the token and read the profile: the first is refused, the second gets it later
+    const { closed, open } = gate();
+    const me = { username: "chef", firstName: "", lastName: "", admin: true, customFields: {}, aclRoles: [] };
+    let profiles = 0;
+    shopware.profileAnswer = () =>
+      profiles++
+        ? closed.then(() => ({ data: me }))
+        : Promise.reject(Object.assign(new FetchError("401"), { statusCode: 401 }));
+    expect((await call("GET", "/api/extra-groups", { branch: NORD })).status).toBe(401);
+    expect(profiles).toBe(2);
+    shopware.requests = [];
+    open();
+    await settle();
+    expect(shopware.requests).toEqual([]);
+  });
+
+  describe("among many", () => {
+    /** Of the server as it runs now. */
+    async function fill(count: number) {
+      const { hasEnded, rememberEnded } = await import("../server/utils/session");
+      for (let i = 0; i < count; i++) rememberEnded(`login ${i}`);
+      return { hasEnded, rememberEnded };
+    }
+
+    it("is forgotten first after 10,000 later ones", async () => {
+      await restartServer();
+      const { hasEnded, rememberEnded } = await fill(10_000);
+      expect(hasEnded("login 0")).toBe(true);
+      rememberEnded("one more");
+      expect(["login 0", "login 1", "one more"].map(hasEnded)).toEqual([false, true, true]);
+    });
+
+    it("is not pushed out by a logout with a cookie that is none of ours", async () => {
+      await restartServer();
+      await logOut().arrive();
+      // now it is full
+      await fill(9_999);
+      await using(new Map([["sb-backoffice-5", "made up"]]), () => logOut().arrive());
+      expect(await statuses(copies["the newest"]!)).toEqual([401, 401]);
+    });
   });
 
   it("is refused under another number as well", async () => {
