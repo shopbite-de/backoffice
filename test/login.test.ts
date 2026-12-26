@@ -284,6 +284,55 @@ describe("the login limit", () => {
     expect(asked(TOKEN)).toBe(5);
   });
 
+  // Each of these logged the same person in on Shopware 6.7.17 (MariaDB 11.8, `utf8mb4_unicode_ci`).
+  it.each<[string, string, string]>([
+    ["upper case", "chef", "CHEF"],
+    ["accents", "chef", "çhéf"],
+    ["an accent left out", "müller", "MULLER"],
+    ["combining marks", "chef", `che${"\u0301".repeat(50)}f`],
+    ["full width letters", "chef", "ＣＨＥＦ"],
+    ["letters in circles", "chef", "ⓒⓗⓔⓕ"],
+    ["a raised letter", "chef", "cʰef"],
+    ["a Roman numeral", "chef", "ⅽhef"],
+    ["ß for ss", "strauss", "strauß"],
+    ["ss for ß", "strauß", "STRAUSS"],
+    ["long s", "strauss", "strauſſ"],
+    ["a ligature", "suffix", "suﬃx"],
+    ["zero width characters", "chef", "\u200ec\u200bh\u200de\u2060f\ufeff"],
+    ["a variation selector", "chef", "c\ufe0fhef"],
+    ["control characters", "chef", "\u0001ch\0e\u007f\u0080f\0"],
+    ["spaces at the ends", "chef", "  chef \t\n"],
+    ["wide spaces at the end", "chef", "chef\u00a0\u2003\u3000"],
+    ["spaces before a zero width one", "chef", "chef  \u200b"],
+    ["nothing but length", "chef", `chef${"\u200b".repeat(251)}`],
+    ["Cyrillic upper case", "мария", "МАРИЯ"],
+    ["Katakana for Hiragana", "さくら", "サクラ"],
+    ["another emoji", "x😀y", "x😁y"],
+  ])("counts another spelling of the same name: %s", async (_kind, name, spelling) => {
+    shopware.answers[TOKEN] = checksPassword;
+    const wrong = [name, spelling, name, spelling, spelling];
+    for (const username of wrong) expect((await requests.password("falsch", username).done).status).toBe(401);
+    expect((await requests.password("falsch", name).done).status).toBe(429);
+    expect((await requests.password("falsch", spelling).done).status).toBe(429);
+    expect(asked(TOKEN)).toBe(5);
+  });
+
+  // Shopware did not log these in as each other
+  it.each<[string, string, string]>([
+    ["ue for ü", "müller", "mueller"],
+    ["a space inside", "chef", "ch ef"],
+    ["Cyrillic letters that look the same", "chef", "сhеf"],
+    ["Cyrillic", "мария", "марія"],
+    ["a Hindi vowel sign", "पिता", "पुता"],
+    ["Chinese", "山田", "山本"],
+    ["an emoji left out", "x😀y", "xy"],
+  ])("gives another person their own attempts: %s", async (_kind, name, other) => {
+    shopware.answers[TOKEN] = checksPassword;
+    for (let i = 0; i < 5; i++) await requests.password("falsch", name).done;
+    expect((await requests.password("falsch", name).done).status).toBe(429);
+    expect((await requests.password("geheim", other).done).status).toBe(200);
+  });
+
   it("forgets the wrong ones after a right one", async () => {
     shopware.answers[TOKEN] = checksPassword;
     const passwords = ["a", "b", "c", "d", "geheim", "e", "f", "g", "h"];

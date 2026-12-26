@@ -1,4 +1,5 @@
 import type { H3Event } from "h3";
+import { USERNAME_COLLATION } from "./usernameCollation";
 
 /**
  * Brute-force guard for the password login (#5). Failed attempts are counted per user name and
@@ -112,12 +113,48 @@ export function clientIpFrom(forwardedFor: string | undefined, socketIp: string 
   return hops[Math.max(0, hops.length - trustedProxies)];
 }
 
+/** The longest name the login takes, as long as the column in Shopware. */
+const MAX_NAME = 255;
+
+/** What Shopware's database reads for a character: "é", "Ｅ" and "ⓔ" are "E", "ß" is "SS", a zero width space nothing. */
+const READS = new Map(
+  USERNAME_COLLATION.trim()
+    .split("\n")
+    .flatMap((line) => {
+      const [reads, characters] = line.split(":") as [string, string];
+      const text = reads && String.fromCodePoint(...reads.split(" ").map((code) => parseInt(code, 16)));
+      return characters.split(" ").flatMap((range) => {
+        const [from, to = from] = range.split("-").map((code) => parseInt(code, 16)) as [number, number?];
+        return Array.from({ length: to - from + 1 }, (_, i) => [String.fromCharCode(from + i), text] as const);
+      });
+    }),
+);
+
+/**
+ * The same text for every spelling of a user name that logs the same person in (#60). Shopware looks the name up in a
+ * column with the collation `utf8mb4_unicode_ci`, so this reads it with the table of that collation, not with Unicode's
+ * rules: those miss some of its pairs (Hiragana and Katakana) and drop vowel signs that tell Hindi names apart.
+ *
+ * It is coarser than the database in these places, where at worst two people share the five attempts:
+ * - White space at both ends does not count, whatever is around it. The login, Shopware and the database each cut off
+ *   some of it, so this takes all three together.
+ * - Ligatures can stand for up to 18 characters. Only the first 255 of the result count, so that a key stays small.
+ * - Names that are longer than the login takes are all one name, and nobody reads them.
+ */
+export function usernameKey(username: string) {
+  if (username.length > MAX_NAME) return "too long";
+  let key = "";
+  // for the database every character above U+FFFF (emoji, rare ideographs) is the same one
+  for (const character of username) key += character.length > 1 ? "\u{10000}" : (READS.get(character) ?? character);
+  return key.trim().slice(0, MAX_NAME);
+}
+
 /** The keys of one login attempt. */
 export function loginKeys(event: H3Event, username: string) {
   const trustedProxies = Number(useRuntimeConfig(event).trustedProxies ?? 1);
   const ip = clientIpFrom(getRequestHeader(event, "x-forwarded-for"), getRequestIP(event), trustedProxies) ?? "unknown";
   return [
-    { key: `user:${username.trim().toLowerCase()}`, limit: LIMITS.user },
+    { key: `user:${usernameKey(username)}`, limit: LIMITS.user },
     { key: `ip:${ip}`, limit: LIMITS.ip },
   ];
 }
