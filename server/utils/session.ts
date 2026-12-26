@@ -16,6 +16,8 @@ export interface BackofficeSession {
   accessToken?: string;
   refreshToken?: string;
   expiresAt?: number;
+  /** The rights have not been read with this token: nothing may be done with it but that (`accessToken`) */
+  profileMissing?: boolean;
   /** The branch of a login from before it had its own cookie; never written, see `activeBranch` */
   channelId?: string;
   /** Access token of a password confirmation (scope user-verified), for one passkey registration */
@@ -45,9 +47,10 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
  * | refused renewal (3), logout     | deletes        | deletes     | writes            | deletes                  |
  * | request without a login         |                |             |                   |                          |
  *
- * (1) Shopware gave a new token and failed right after it: the session keeps the token as an expired one, so nobody
- *     works with it before a renewal has read the rights. (2) Shopware is unreachable, too slow or answers 5xx: an
- *     error of that request, the login goes on. (3) Shopware does not take the token or the person any more.
+ * (1) Shopware gave a new token and failed right after it: the session keeps the token and that the rights are missing.
+ * (2) An error of that request, the login goes on. (3) Shopware does not take the token or the person any more.
+ * What a renewal does in each case: the table at `renewals` in adminApi.ts. All answers of a login lead to its newest
+ * token, whichever session arrives last: an older token is followed there to the one that came from it.
  *
  * Only an answer that itself leaves a cookie of number n deletes lower ones, so the highest number in the browser never
  * goes down, and only a login raises it. A mark is deleted only together with a higher number. So a login that is over

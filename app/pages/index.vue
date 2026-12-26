@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { BellRing, Bike, Clock, MapPin, Phone, Printer, ShoppingBag, Volume2 } from "@lucide/vue";
+import type { FetchError } from "ofetch";
 import type { VNode } from "vue";
+import { isPassing } from "#shared/utils/outage";
 import type { OrderStatus, OrderSummary, ShippingMethodLeadTime } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "orders" });
@@ -18,24 +20,30 @@ const {
   saveState,
 } = await useOrderingSettings(branch);
 const ordersFailed = ref(false);
-const ordersRequest = useAsyncData("orders", async (): Promise<OrderSummary[]> => {
+const ordersRequest = useAsyncData("orders", async (_app, { signal }): Promise<OrderSummary[]> => {
+  // Nuxt drops the result of a read that was overtaken, so it must not touch the message either
+  const failed = (is: boolean) => !signal.aborted && (ordersFailed.value = is);
   try {
-    const answer = await api<OrderSummary[]>("/api/orders/today");
-    ordersFailed.value = false;
+    const answer = await api<OrderSummary[]>("/api/orders/today", { timeout: 30_000 });
+    failed(false);
     return answer;
   } catch (error) {
-    // what is there stays, the next poll tries again
-    ordersFailed.value = true;
-    if (orders.value) return orders.value;
+    failed(true);
+    // what is there stays while Shopware is away, but not when this person may not see it any more
+    if (orders.value && isPassing((error as FetchError).statusCode)) return orders.value;
     throw error;
   }
 });
-const { data: orders, refresh: refreshOrders } = ordersRequest;
+const { data: orders, pending: loadingOrders, refresh: refreshOrders } = ordersRequest;
 await ordersRequest;
 
 // new orders arrive without a reload; the kitchen tablet stays on this page
+function pollOrders() {
+  // a read that hangs must come to its end, else nobody hears that it failed
+  if (!loadingOrders.value) void refreshOrders();
+}
 let timer: ReturnType<typeof setInterval> | undefined;
-onMounted(() => (timer = setInterval(refreshOrders, 20_000)));
+onMounted(() => (timer = setInterval(pollOrders, 20_000)));
 onBeforeUnmount(() => clearInterval(timer));
 
 const orderingOpen = computed(() => settings.value?.orderingOpen ?? true);
@@ -101,7 +109,7 @@ async function printNow(order: OrderSummary) {
   if (await saves.run(order.id, () => api(`/api/orders/${order.id}/print`, { method: "POST" }))) {
     saves.set(order.id, null);
     await refreshOrders();
-    for (const delay of [6_000, 13_000, 25_000]) setTimeout(refreshOrders, delay);
+    for (const delay of [6_000, 13_000, 25_000]) setTimeout(pollOrders, delay);
   }
   printing.value.delete(order.id);
 }
@@ -309,7 +317,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
     <ErrorAlert
       :message="
         ordersFailed
-          ? 'Die Bestellungen konnten gerade nicht geladen werden, neue fehlen hier vielleicht. Es wird alle 20 Sekunden noch einmal versucht.'
+          ? `Die Bestellungen konnten gerade nicht geladen werden${orders ? ', neue fehlen hier vielleicht' : ''}. Es wird alle 20 Sekunden noch einmal versucht.`
           : null
       "
     />
@@ -327,7 +335,8 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
             class="size-5 text-primary"
             aria-hidden="true"
           />
-          {{ group.title }} <span class="font-normal text-muted-foreground">({{ group.orders.length }})</span>
+          {{ group.title }}
+          <span v-if="orders" class="font-normal text-muted-foreground">({{ group.orders.length }})</span>
           <span v-if="group.hint" class="text-sm font-normal text-muted-foreground">· {{ group.hint }}</span>
         </h2>
         <Card v-if="orders && !group.orders.length">

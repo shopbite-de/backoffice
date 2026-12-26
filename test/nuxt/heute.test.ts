@@ -1,5 +1,5 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
 import Layout from "../../app/layouts/default.vue";
 import Heute from "../../app/pages/index.vue";
@@ -310,43 +310,118 @@ async function logOut() {
   layout.unmount();
 }
 
-it("a poll that fails keeps the orders, says so, and is over with the next one", async () => {
-  const orders = [
-    {
-      id: "1",
-      number: "10001",
-      status: "neu",
-      customer: "Erika Muster",
-      createdAt: new Date().toISOString(),
-      total: 12,
-      lines: [],
-    },
-  ];
-  server.data["/api/orders/today"] = () => orders;
-  await refreshNuxtData("orders");
-  await settle();
-  expect(page.text()).toContain("Erika Muster");
-  server.data["/api/orders/today"] = () =>
-    new Response(JSON.stringify({ statusMessage: "Shopware ist gerade nicht erreichbar" }), {
-      status: 503,
-      headers: { "content-type": "application/json" },
-    });
-  await refreshNuxtData("orders");
-  await settle();
-  expect(page.text()).toContain("Erika Muster");
-  expect(page.get("[role=alert]").text()).toContain("Bestellungen");
-  expect(useAuthState().value?.loggedIn).toBe(true);
-  server.data["/api/orders/today"] = () => orders;
-  await refreshNuxtData("orders");
-  await settle();
-  expect(page.find("[role=alert]").exists()).toBe(false);
-});
+/** The list of today's orders: what its polls show when they fail, hang or overtake each other. */
+describe("the orders", () => {
+  const PATH = "/api/orders/today";
+  const order = (customer: string) => ({
+    id: customer,
+    number: "10001",
+    status: "neu",
+    customer,
+    createdAt: new Date().toISOString(),
+    total: 12,
+    lines: [],
+  });
+  const answers = (...customers: string[]) => (server.data[PATH] = () => customers.map(order));
+  const fails = (status: number) =>
+    (server.data[PATH] = () => new Response("{}", { status, headers: { "content-type": "application/json" } }));
+  const warning = () => (page.find("[role=alert]").exists() ? page.get("[role=alert]").text() : null);
+  const asked = () => server.calls.filter((call) => call === `GET ${PATH}`).length;
+  async function read() {
+    void refreshNuxtData("orders");
+    await settle();
+  }
+  /** The next read waits, with the answer of now. */
+  async function slowRead() {
+    let open = () => {};
+    server.hold.set(PATH, new Promise<void>((resolve) => (open = resolve)));
+    await read();
+    server.hold.clear();
+    return async () => (open(), await settle());
+  }
 
-it("does not claim that there are no orders when they could not be read", async () => {
-  page.unmount();
-  server.data["/api/orders/today"] = () => new Response("{}", { status: 503 });
-  await visit(open);
-  await settle();
-  expect(page.get("[role=alert]").text()).toContain("Bestellungen");
-  expect(page.text()).not.toContain("Keine neuen Bestellungen");
+  beforeEach(async () => {
+    answers("Erika Muster");
+    await read();
+    expect(page.text()).toContain("Erika Muster");
+    expect(warning()).toBeNull();
+  });
+
+  it("stay when a poll fails, with a warning until the next one", async () => {
+    fails(503);
+    await read();
+    expect(page.text()).toContain("Erika Muster");
+    expect(warning()).toContain("neue fehlen hier vielleicht");
+    expect(useAuthState().value?.loggedIn).toBe(true);
+    answers("Max Beispiel");
+    await read();
+    expect(warning()).toBeNull();
+    expect(page.text()).toContain("Max Beispiel");
+  });
+
+  it("do not stay when this person may not see them any more", async () => {
+    fails(403);
+    await read();
+    expect(page.text()).not.toContain("Erika Muster");
+    expect(warning()).toContain("Bestellungen");
+  });
+
+  it("get a warning when a poll hangs, which no other poll replaces", async () => {
+    page.unmount();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      await visit(open);
+      server.hold.set(PATH, new Promise(() => {}));
+      const before = asked();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await settle();
+      expect(asked()).toBe(before + 1);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await settle();
+      expect(asked()).toBe(before + 1);
+      expect(warning()).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      expect(warning()).toContain("neue fehlen hier vielleicht");
+      expect(page.text()).toContain("Erika Muster");
+      server.hold.clear();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await settle();
+      expect(asked()).toBe(before + 2);
+      expect(warning()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("get no warning from a read that was overtaken and fails late", async () => {
+    fails(403);
+    const arrive = await slowRead();
+    answers("Max Beispiel");
+    await read();
+    await arrive();
+    expect(page.text()).toContain("Max Beispiel");
+    expect(warning()).toBeNull();
+  });
+
+  it("keep their warning when a read that was overtaken succeeds late", async () => {
+    answers("Max Beispiel");
+    const arrive = await slowRead();
+    fails(503);
+    await read();
+    await arrive();
+    expect(page.text()).not.toContain("Max Beispiel");
+    expect(warning()).toContain("neue fehlen hier vielleicht");
+  });
+
+  it("are not said to be none when they could not be read", async () => {
+    page.unmount();
+    fails(503);
+    await visit(open);
+    await settle();
+    expect(warning()).toContain("Bestellungen");
+    expect(warning()).not.toContain("neue fehlen");
+    expect(page.text()).not.toContain("Keine neuen Bestellungen");
+    expect(page.text()).not.toMatch(/Neu\s*\(0\)/);
+  });
 });
