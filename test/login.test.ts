@@ -1,4 +1,5 @@
 import { FetchError } from "ofetch";
+import type { LoginLimiter } from "../server/utils/loginLimit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { call, cookies, logIn, logIns, logOut, reset, restartServer, send, shopware, tokensInBrowser } from "./browser";
 
@@ -230,20 +231,47 @@ describe("the login limit", () => {
     ["500", fails(500)],
     ["no connection", fails()],
   ])("does not count parallel attempts that say nothing: %s", async (_name, answer) => {
-    shopware.answers[TOKEN] = answer;
-    expect(count(await statuses(many(30, () => requests.password())), 429)).toBe(0);
+    shopware.answers[TOKEN] = async () => (await settle(), answer());
+    // five at Shopware at once, again and again
+    for (let i = 0; i < 6; i++) expect(count(await statuses(many(30, () => requests.password())), 429)).toBe(25);
+    expect(asked(TOKEN)).toBe(30);
     shopware.answers = {};
     expect((await logIn()).status).toBe(200);
   });
 
-  it("does not count parallel attempts that hang, and none waits longer than 20 s", async () => {
+  it("does not count parallel attempts that hang", async () => {
     shopware.answers[TOKEN] = never;
-    const attempts = many(30, () => requests.password());
-    await settle();
-    await pass(20 * SECOND);
-    for (const attempt of attempts) expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
+    for (let i = 0; i < 4; i++) {
+      const attempts = many(5, () => requests.password());
+      await settle();
+      await pass(20 * SECOND);
+      for (const attempt of attempts) expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
+    }
     shopware.answers = {};
     expect((await logIn()).status).toBe(200);
+  });
+
+  it("has no place left over after slow, failed, refused and timed out attempts in any mix", async () => {
+    await logIn();
+    let state = 7;
+    const next = (n: number) => (state = (state * 48271) % 2147483647) % n;
+    // refused last: from the fifth on nothing gets to Shopware any more
+    for (const kinds of [5, 5, 5, 6]) {
+      const answers = [never, fails(500), fails(), () => "<h1>Wartung</h1>", checksPassword, WRONG];
+      const list = [];
+      for (let i = 0; i < 40; i++) {
+        const [answer, slow] = [answers[next(kinds)]!, next(2)];
+        shopware.answers[TOKEN] = async (body) => (await settle(slow * next(20)), answer(body));
+        shopware.answers[PROFILE] = next(3) ? fails(503) : never;
+        list.push(next(3) ? requests.password("geheim", `name${next(4)}`) : requests.confirmation());
+        await settle(next(5));
+      }
+      expect(running()).toBeGreaterThan(0);
+      await settle(50);
+      await pass(20 * SECOND);
+      await statuses(list);
+      expect(running()).toBe(0);
+    }
   });
 
   it("lets five wrong passwords through, one after the other", async () => {
@@ -269,9 +297,45 @@ describe("the login limit", () => {
     expect([count(list, 401), count(list, 429)]).toEqual([20, 20]);
   });
 
-  it("lets everybody in who logs in at once with the right password", async () => {
+  it("lets five of one person in who log in at once, the others a moment later", async () => {
     shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
-    expect(count(await statuses(many(30, () => requests.password())), 200)).toBe(30);
+    for (let i = 0; i < 3; i++) {
+      const list = await statuses(many(30, () => requests.password()));
+      expect([count(list, 200), count(list, 429)]).toEqual([5, 25]);
+    }
+  });
+
+  it("answers one attempt too many at once, without a word about wrong passwords", async () => {
+    shopware.answers[TOKEN] = never;
+    const running = many(5, () => requests.password());
+    await settle();
+    const refused = requests.password();
+    expect(await answerOf(refused)).toEqual({
+      status: 429,
+      message: "Gerade laufen schon zu viele Anmeldungen. Bitte in 5 Sekunden erneut versuchen.",
+    });
+    expect((await refused.done).headers.get("Retry-After")).toBe("5");
+    await pass(20 * SECOND);
+    expect(await statuses(running)).toEqual([504, 504, 504, 504, 504]);
+  });
+
+  const running = () => (globalThis as unknown as { loginLimiter: LoginLimiter }).loginLimiter.size.running;
+
+  it("serves the others while thousands try one name", async () => {
+    shopware.answers[TOKEN] = (body) => (body.username === "chef" ? never() : checksPassword(body));
+    const flood = many(2000, () => requests.password("falsch"));
+    await settle(200);
+    // all but five have their answer already, and Shopware has seen no more than those
+    const answered = await Promise.all(flood.map(({ done }) => Promise.race([done, settle(50).then(() => null)])));
+    expect(answered.filter((response) => response?.status === 429)).toHaveLength(1995);
+    expect(asked(TOKEN)).toBe(5);
+    expect((await call("POST", "/api/auth/login", { body: { username: "theke", password: "geheim" } })).status).toBe(
+      200,
+    );
+    expect(asked(TOKEN)).toBe(6);
+    await pass(20 * SECOND);
+    expect(count(await statuses(flood), 504)).toBe(5);
+    expect(running()).toBe(0);
   });
 
   it("counts the wrong ones among failures, for the login and the confirmation together", async () => {
@@ -310,6 +374,19 @@ describe("the login limit", () => {
     }
     expect(cookies.size).toBe(0);
   });
+});
+
+it("writes the stack of a mistake of ours to the log, not of an outage", async () => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  for (const answer of [fails(), fails(500), () => "<h1>Wartung</h1>"])
+    for (const path of [TOKEN, PROFILE]) {
+      shopware.answers = { [path]: answer };
+      expect((await answerOf(requests.password()))?.status).toBeGreaterThanOrEqual(500);
+    }
+  expect(error).not.toHaveBeenCalled();
+  shopware.answers = { [TOKEN]: () => Promise.reject(new TypeError("undefined is not a function")) };
+  expect((await answerOf(requests.password()))?.status).toBe(502);
+  expect(error).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/undefined is not a function\n +at /));
 });
 
 it("a login that gives up late neither replaces a newer one nor comes back after its logout", async () => {

@@ -1130,13 +1130,9 @@ describe("random orders", () => {
       // until it is answered or held, else it would run into the gate of the next one
       let answered = false;
       void request.done.then(() => (answered = true));
-      // (a sixth login of one person waits for the others, before it comes to Shopware)
-      for (let i = 0; i < 100 && !answered && shopware.held === before; i++) await settle(0);
-      // the others Shopware answers when the browser gets the answer, or after 20 s nobody waits for it any more
-      if (kind === "login" && next() < 0.5) {
-        release();
-        await request.done;
-      }
+      while (!answered && shopware.held === before) await settle(0);
+      // Shopware answers a login when the browser gets the answer, or after 15 s: after 20 s nobody waits for it
+      if (kind === "login") setTimeout(release, 15 * SECOND);
       if (answered && ends(await request.done)) login.refused = true;
       Object.assign(shopware, {
         down: false,
