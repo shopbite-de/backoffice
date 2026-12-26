@@ -45,6 +45,7 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
  * | failed renewal (2)              |                |             |                   |                          |
  * | switch of the branch            |                | writes      |                   |                          |
  * | refused renewal (3), logout     | deletes        | deletes     | writes            | deletes                  |
+ * | request in a login that is over | deletes        | deletes     | writes            | deletes                  |
  * | request without a login         |                |             |                   |                          |
  *
  * (1) Shopware gave a new token and failed right after it: the session keeps the token and that the rights are missing.
@@ -55,7 +56,8 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
  * Only an answer that itself leaves a cookie of number n deletes lower ones, so the highest number in the browser never
  * goes down, and only a login raises it. A mark is deleted only together with a higher number. So a login that is over
  * or was replaced stays so in any order of answers, and the next login clears up what late answers have left. All of it
- * is in the browser, so it holds for several instances and after a restart.
+ * is in the browser, so it holds for several instances and after a restart. A copy of the cookies in another browser
+ * never gets the mark: `endedLogins` refuses that one.
  */
 const COOKIE = "sb-backoffice";
 /** Number 0 is a login from before logins had numbers. */
@@ -122,13 +124,39 @@ export function endLogin(event: H3Event) {
   setCookie(event, endedCookie(login), "1", { ...cookieOptions(event), maxAge: MAX_AGE });
 }
 
+/**
+ * The logins that are over, by a logout or a refusal, so a copy of any of their cookies is refused at once: whichever
+ * token is in it, and whether Shopware has heard of the logout or not. By the id of the session: it is sealed in the
+ * cookie, random for each login and the same in all its cookies (the number is only the cookie's name, which a copy can
+ * change). Until when: a session cookie counts for `MAX_AGE` from its login, however often it was written since, and
+ * Shopware's refresh tokens live as long (`P1W`), so `MAX_AGE` after the end there is nothing left to refuse. Only in
+ * memory: a restart forgets it.
+ */
+const endedLogins = new Map<string, number>();
+/** The upper bound; at under 200 bytes each, 2 MB. Each took a login that worked: nobody fills it without a password. */
+const ENDED_MAX = 10_000;
+
+const hasEnded = (id?: string) => !!id && (endedLogins.get(id) ?? 0) > Date.now();
+
+function rememberEnded(id: string) {
+  if (hasEnded(id)) return;
+  endedLogins.set(id, Date.now() + MAX_AGE * 1000);
+  // the oldest come first
+  for (const [old, until] of endedLogins) {
+    if (until > Date.now() && endedLogins.size <= ENDED_MAX) return;
+    endedLogins.delete(old);
+  }
+}
+
 export interface ShopwareSession {
   readonly data: BackofficeSession;
+  /** 401 when the login has ended since the request came in */
   update(change: Partial<BackofficeSession>): Promise<unknown>;
+  /** Ends the login, for every copy of its cookies too. */
   clear(): Promise<void>;
 }
 
-/** The session of the current login. Without one it is empty and writes no cookie. */
+/** The session of the current login. Without one, or when it is over, it is empty and cannot be written. */
 export function useShopwareSession(event: H3Event): Promise<ShopwareSession> {
   const { session } = useRuntimeConfig(event);
   const problem = sessionPasswordProblem(session.password);
@@ -137,9 +165,11 @@ export function useShopwareSession(event: H3Event): Promise<ShopwareSession> {
   return login === null ? Promise.resolve(NO_SESSION) : sessionOfLogin(event, login, session.password);
 }
 
+const notLoggedIn = () => createError({ statusCode: 401, statusMessage: "Nicht angemeldet" });
+
 const NO_SESSION: ShopwareSession = {
   data: {},
-  update: () => Promise.reject(createError({ statusCode: 401, statusMessage: "Nicht angemeldet" })),
+  update: () => Promise.reject(notLoggedIn()),
   clear: () => Promise.resolve(),
 };
 
@@ -152,12 +182,24 @@ async function sessionOfLogin(event: H3Event, login: number, password: string): 
     sessionHeader: false,
     cookie: cookieOptions(event),
   });
+  if (hasEnded(session.id)) {
+    endLogin(event);
+    return NO_SESSION;
+  }
   return {
     get data() {
       return session.data;
     },
-    update: (change) => session.update(change),
+    async update(change) {
+      if (hasEnded(session.id)) {
+        endLogin(event);
+        throw notLoggedIn();
+      }
+      await session.update(change);
+    },
     async clear() {
+      // a cookie that is none of ours has an id as well, a new one each time
+      if (session.id && session.data.refreshToken) rememberEnded(session.id);
       await session.clear();
       endLogin(event);
     },

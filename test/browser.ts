@@ -35,6 +35,8 @@ export const shopware = {
   /** how many writes and logins have come to `hold` and `holdLogin` */
   held: 0,
   writes: [] as string[],
+  /** everything it was asked */
+  requests: [] as string[],
   /** Shopware answers a write only after this */
   hold: Promise.resolve(),
   /** Shopware answers a login only after this */
@@ -103,6 +105,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
 type Options = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
 vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers = {} }: Options = {}) => {
   const path = new URL(url).pathname.replace("/api", "");
+  shopware.requests.push(`${method} ${path}`);
   if (method === "PATCH" && shopware.refuseNextWrite) {
     shopware.refuseNextWrite = false;
     await shopware.hold;
@@ -224,7 +227,15 @@ export const logOut = () => send("POST", "/api/auth/logout");
 export function reset() {
   vi.useRealTimers();
   vi.useFakeTimers({ toFake: ["Date"] });
-  Object.assign(shopware, { bound: null, admin: true, renewals: 0, writes: [], families: true, down: false });
+  Object.assign(shopware, {
+    bound: null,
+    admin: true,
+    renewals: 0,
+    writes: [],
+    requests: [],
+    families: true,
+    down: false,
+  });
   Object.assign(shopware, {
     hold: Promise.resolve(),
     holdLogin: Promise.resolve(),

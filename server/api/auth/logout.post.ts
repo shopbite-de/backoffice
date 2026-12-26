@@ -1,7 +1,10 @@
 export default defineEventHandler(async (event) => {
-  const { refreshToken } = (await useShopwareSession(event)).data;
-  endLogin(event);
+  const session = await useShopwareSession(event);
+  const { refreshToken } = session.data;
+  await session.clear();
+  // also without a session, which may be on its way to the browser
+  if (!refreshToken) endLogin(event);
   // not awaited: the logout must neither wait for a slow Shopware or a running renewal nor fail with it
-  if (refreshToken) void revokeTokens(refreshToken);
+  else void revokeTokens(refreshToken);
   return { ok: true };
 });
