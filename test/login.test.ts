@@ -387,6 +387,23 @@ describe("the login limit", () => {
     expect([count(list, 401), count(list, 429)]).toEqual([20, 20]);
   });
 
+  it.each<[string, (i: number) => string, number]>([
+    ["one IPv4 address", () => "192.0.2.7", 20],
+    ["it, written as IPv6", (i) => (i % 2 ? "192.0.2.7" : i % 4 ? "::ffff:192.0.2.7" : "::FFFF:C000:0207"), 20],
+    ["one IPv6 network", (i) => `2001:db8:1:2:${i + 1}::${i}`, 20],
+    ["made-up values", (i) => `made up ${i}`, 20],
+    ["other IPv4 addresses", (i) => `192.0.2.${i}`, 40],
+    ["other IPv6 networks", (i) => `2001:db8:1:${i}::1`, 40],
+  ])("lets so many wrong passwords for other names through from %s", async (_kind, from, allowed) => {
+    shopware.answers[TOKEN] = checksPassword;
+    const list = [];
+    for (let i = 0; i < 40; i++) {
+      const body = { username: `name${i}`, password: "falsch" };
+      list.push((await send("POST", "/api/auth/login", { body, from: `6.6.6.${i}, ${from(i)}` }).done).status);
+    }
+    expect([count(list, 401), count(list, 429)]).toEqual([allowed, 40 - allowed]);
+  });
+
   it("lets five of one person in who log in at once, the others a moment later", async () => {
     shopware.answers[TOKEN] = async (body) => (await idle(), checksPassword(body));
     for (let i = 0; i < 3; i++) {
