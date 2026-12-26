@@ -29,7 +29,7 @@ const who = async () => {
   return json.loggedIn ? json.username : null;
 };
 /** Lets the server finish what it does after an answer. */
-const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
 function gate() {
   let open = () => {};
   const closed = new Promise<void>((resolve) => (open = resolve));
@@ -281,16 +281,149 @@ it("a login ended by a failed renewal does not come back after a logout in anoth
   expect(await who()).toBeNull();
 });
 
-it("requests with the same token fail together, so a failed renewal leaves no usable token", async () => {
-  const read = await failedRenewal();
-  const save = send(...pause(NORD));
+it("requests that are open at the same time share a failed renewal", async () => {
+  expireToken();
+  shopware.down = true;
+  const { closed, open } = gate();
+  shopware.holdRenewal = closed;
+  const [read, save] = [send("GET", "/api/orders/today"), send(...pause(NORD))];
+  await settle();
+  // Shopware is back, but the renewal both wait for fails
+  shopware.down = false;
+  open();
+  expect((await read.done).status).toBe(401);
   expect((await save.done).status).toBe(401);
   expect(shopware.renewals).toBe(0);
-  await save.arrive();
-  await read.arrive();
-  expect(await tokensInBrowser()).toEqual([]);
-  expect((await logIns.password()).status).toBe(200);
+});
+
+it("a failed renewal whose answer never arrives does not log out once Shopware is back", async () => {
+  await failedRenewal();
+  expect((await call("GET", "/api/orders/today")).status).toBe(200);
   expect(await who()).toBe("chef");
+});
+
+it("a refused renewal is not asked for again", async () => {
+  expireToken();
+  shopware.refreshTokens.clear();
+  expect((await send("GET", "/api/orders/today").done).status).toBe(401);
+  await settle();
+  const asked = vi.spyOn(shopware.refreshTokens, "get");
+  expect((await send("GET", "/api/orders/today").done).status).toBe(401);
+  expect(asked).not.toHaveBeenCalled();
+});
+
+describe.each(["password", "passkey"] as const)("a login that Shopware answers slowly (%s)", (way) => {
+  /** Chef's login waits at Shopware while Theke logs in. */
+  async function slowLogin() {
+    await logOut().arrive();
+    const { closed, open } = gate();
+    shopware.holdLogin = closed;
+    const answer = logIns[way]("chef");
+    await settle();
+    shopware.holdLogin = Promise.resolve();
+    await laterLogin("theke").arrive();
+    vi.setSystemTime(Date.now() + 5000);
+    return () => (open(), answer);
+  }
+
+  it("does not replace a login that was sent later", async () => {
+    const answer = await slowLogin();
+    await answer();
+    expect(await who()).toBe("theke");
+  });
+
+  it("does not log in after the logout of that one", async () => {
+    const answer = await slowLogin();
+    await logOut().arrive();
+    await answer();
+    expect(await who()).toBeNull();
+  });
+});
+
+it("a login from a time when the clock was wrong does not come back later", async () => {
+  const HOUR = 60 * 60_000;
+  await logOut().arrive();
+  vi.setSystemTime(Date.now() + 48 * HOUR);
+  await logIn();
+  vi.setSystemTime(Date.now() - 48 * HOUR);
+  expect(await who()).toBeNull();
+  await laterLogin("theke").arrive();
+  expect(await who()).toBe("theke");
+  expect(cookies.size).toBe(1);
+  await logOut().arrive();
+  vi.setSystemTime(Date.now() + 25 * HOUR);
+  expect(await who()).toBeNull();
+});
+
+/*
+ * Random requests of several tabs whose answers arrive in random order. The rule from outside: of the logins that have
+ * arrived the one sent last counts, until the answer of its logout or of its refused renewal has arrived.
+ */
+describe("random orders", () => {
+  function random(seed: number) {
+    let state = seed;
+    // mulberry32
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let t = Math.imul(state ^ (state >>> 15), 1 | state);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+    };
+  }
+  const seeds = Array.from({ length: 25 }, (_, i) => i + 1);
+
+  it.each(seeds)("seed %i", async (seed) => {
+    reset();
+    const next = random(seed);
+    const any = <T>(list: T[]) => list[Math.floor(next() * list.length)]!;
+    type Login = { person: string; sent: number; over: boolean };
+    const none: Login = { person: "", sent: -1, over: true };
+    let shown = none;
+    const open: (() => Promise<void>)[] = [];
+    const log: string[] = [];
+
+    for (let step = 0; step < 40; step++) {
+      vi.setSystemTime(Date.now() + 1 + Math.floor(next() * 5000));
+      if (next() < 0.15) expireToken();
+      if (next() < 0.1) await restartServer();
+      if (open.length && next() < 0.5) {
+        await open.splice(Math.floor(next() * open.length), 1)[0]!();
+        const now = await send("GET", "/api/auth/session").done;
+        // two renewals after a restart: this request itself may be refused, which only logs out
+        if (now.status === 401 && !shown.over) continue;
+        const { username } = await now.json();
+        expect(username, log.join(" ")).toBe(shown.over ? undefined : shown.person);
+        continue;
+      }
+      const kind = any(["login", "login", "login", "logout", "save", "save", "switch", "failed renewal"]);
+      const login = kind === "login" ? { person: any(["chef", "theke"]), sent: step, over: false } : shown;
+      const { closed, open: release } = gate();
+      if (kind === "login") shopware.holdLogin = closed;
+      shopware.down = kind === "failed renewal";
+      const request = {
+        login: () => send("POST", "/api/auth/login", { body: { username: login.person, password: "geheim" } }),
+        logout: logOut,
+        save: () => send(...pause(NORD)),
+        switch: () => send("PUT", "/api/channels/active", { body: { id: SUED } }),
+        "failed renewal": () => send("GET", "/api/orders/today"),
+      }[kind as "login"]();
+      await settle(2);
+      Object.assign(shopware, { down: false, holdLogin: Promise.resolve() });
+      log.push(`${step}: ${kind} ${login.person} sent;`);
+      open.push(async () => {
+        release();
+        const ended = (await request.done).headers.getSetCookie().some((cookie) => /-ended=1/.test(cookie));
+        await request.arrive();
+        log.push(`${step}: ${kind} arrived${ended ? ", ended" : ""};`);
+        if (kind === "login" && login.sent > shown.sent) shown = login;
+        if (kind === "logout" || ended) login.over = true;
+      });
+    }
+    for (const arrive of open) await arrive();
+    await laterLogin("chef").arrive();
+    expect(await who()).toBe("chef");
+    expect(cookies.size).toBe(1);
+  });
 });
 
 it("a late second logout does not bring back the login after it", async () => {
