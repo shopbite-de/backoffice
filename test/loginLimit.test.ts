@@ -201,11 +201,11 @@ describe("a flood of names and addresses", { timeout: 60_000 }, () => {
     const places = Array.from({ length: 100 }, (_, i) => limiter.reserve(of(`made up ${i}`, `10.0.${i}`)));
     for (const place of places) {
       if ("end" in place) place.end("wrong");
-      tick(1);
+      tick(1000);
     }
     // the oldest one that counts is the fifth from the end
-    expect(retryAfter(limiter, chef)).toBe(Math.ceil((WINDOW_MS - 5) / 1000));
-    tick(WINDOW_MS - 6);
+    expect(retryAfter(limiter, chef)).toBe((WINDOW_MS - 5000) / 1000);
+    tick(WINDOW_MS - 5001);
     expect(retryAfter(limiter, chef)).toBe(1);
     tick(1);
     expect(retryAfter(limiter, chef)).toBe(0);
@@ -308,6 +308,11 @@ describe("addressKey", () => {
     ["written as IPv6, in hex", "::FFFF:c000:207", "192.0.2.7"],
     ["written as IPv6, in full", "0:0:0:0:0:ffff:c000:0207", "192.0.2.7"],
     ["written as IPv6, by a translator", "64:ff9b::192.0.2.7", "192.0.2.7"],
+    ["written as IPv6, half in full", "0:0:0::ffff:1.2.3.4", "1.2.3.4"],
+    ["IPv6 with an IPv4 part after the zeros", "1:2:3:4::1.2.3.4", "1:2:3:4::/64"],
+    ["IPv6 with an IPv4 part and one group", "1:2:3::5:1.2.3.4", "1:2:3:0::/64"],
+    ["IPv6 with an IPv4 part and two groups", "1:2::4:5:1.2.3.4", "1:2:0:0::/64"],
+    ["IPv6 with an IPv4 part, in full", "1:2:3:4:5:6:1.2.3.4", "1:2:3:4::/64"],
     ["IPv6", "2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"],
     ["another one of the same network", "2001:db8:1:2:ffff::1", "2001:db8:1:2::/64"],
     ["upper case and zeros", "2001:0DB8:0001:0002::0001", "2001:db8:1:2::/64"],

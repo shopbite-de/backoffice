@@ -18,13 +18,15 @@ export const WINDOW_MS = 15 * 60 * 1000;
 /** When only attempts that are still running fill the limit; most take less than a second. */
 export const BUSY_SECONDS = 5;
 /**
- * How many entries `Refusals` has at most, for the names and for the addresses each. All of them full, which takes over
- * 2000 refusals a second, are just under 200 MB in Bun; a normal day needs a few kB.
+ * How many entries `Refusals` has at most, for the names and for the addresses each. A normal day needs a few kB. The
+ * memory of the whole process in Bun 1.4.4: 90 MB with 100,000 names and addresses; with everything full, which takes
+ * over 2000 refusals a second, 224 MB, and up to 509 MB when they come without a pause.
  */
 export const BOUNDS = { own: 100_000, shared: 65_536, known: 1000 };
 /**
  * Attempts of everybody that are at Shopware at the same time. With so many it answers hardly anybody within the 20 s
- * that a login waits, so one more is told to come back in 5 s.
+ * that a login waits, so one more is told to come back in 5 s. About 500 addresses with 20 running attempts each fill it;
+ * then that is everybody's answer, also for who has logged in before.
  */
 export const MAX_RUNNING = 10_000;
 
@@ -76,8 +78,8 @@ class RecentTimes {
  * fixed, but none is given up early to make room: that would give its name new attempts. Instead a name is counted in
  * one of three places:
  *
- * - `known`: it has logged in since the server was started. Counted alone, whatever else arrives; nobody gets in here
- *   without a password.
+ * - `known`: it has logged in since the server was started. Its refusals are counted alone, however full the others
+ *   are; nobody gets in here without a password.
  * - `own`: any other one, counted alone as well, as long as there is room.
  * - `shared`: without room, one of 65,536 counts, picked with a secret, so nobody can aim at the one of somebody else.
  *   It has the refusals of all its names, so none of them gets more attempts than alone.
@@ -230,10 +232,15 @@ export function addressKey(ip = ""): string {
   const address = bare.replace(/%.*$/s, "");
   if (isIPv4(address)) return address;
   if (!isIPv6(address)) return "unknown";
-  // the one short spelling: lower case, no zeros in front, an IPv4 part as two groups
-  const [head, tail] = new URL(`http://[${address}]`).hostname.slice(1, -1).split("::") as [string, string?];
-  const [first, last] = [head, tail].map((part) => (part ? part.split(":") : [])) as [string[], string[]];
-  const groups = [...first, ...Array<string>(8 - first.length - last.length).fill("0"), ...last];
+  // not with URL: in Bun it refuses some valid spellings with an IPv4 part
+  const hex = address.replace(/(\d+)\.(\d+)\.(\d+)\.(\d+)$/, (_, ...bytes: string[]) => {
+    const [a, b, c, d] = bytes.map(Number) as [number, number, number, number];
+    return `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  });
+  const [first, last = []] = hex.split("::").map((part) => (part ? part.split(":") : [])) as [string[], string[]?];
+  const zeros = Array<string>(8 - first.length - last.length).fill("0");
+  // lower case, no zeros in front
+  const groups = [...first, ...zeros, ...last].map((group) => parseInt(group, 16).toString(16));
   if (["0:0:0:0:0:ffff", "64:ff9b:0:0:0:0"].includes(groups.slice(0, 6).join(":")))
     return groups
       .slice(6)
