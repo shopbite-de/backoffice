@@ -26,7 +26,12 @@ export const shopware = {
   downStatus: 500 as number | undefined,
   /** who the person is, is answered with this status */
   profileFails: null as number | null,
+  /** what comes instead of the next token, which is not used then, and instead of the profile; may never come */
+  renewalAnswer: null as (() => unknown) | null,
+  profileAnswer: null as (() => unknown) | null,
   renewals: 0,
+  /** how many writes and logins have come to `hold` and `holdLogin` */
+  held: 0,
   writes: [] as string[],
   /** Shopware answers a write only after this */
   hold: Promise.resolve(),
@@ -53,7 +58,7 @@ export function redeem(refreshToken: string) {
 function issue(user: string, family: string = crypto.randomUUID()) {
   const id = crypto.randomUUID();
   shopware.refreshTokens.set(id, { user, family, used: false });
-  return { access_token: user, refresh_token: id, expires_in: 600 };
+  return { access_token: `${user}|${Date.now() + 600_000}`, refresh_token: id, expires_in: 600 };
 }
 const refusal = (status?: number) =>
   Object.assign(new FetchError(`Shopware ${status}`), { statusCode: status, status, data: {} });
@@ -63,6 +68,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
     // a passkey belongs to a person as well
     const { username, credential } = body as { username?: string; credential?: string };
     if (body.grant_type !== "refresh_token") return issue(username ?? JSON.parse(credential!).id);
+    if (shopware.renewalAnswer) return shopware.renewalAnswer();
     const renewed = redeem(String(body.refresh_token));
     if (!renewed) throw refusal(400);
     shopware.renewals++;
@@ -70,6 +76,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
   }
   if (path === "/_info/me") {
     if (shopware.profileFails) throw refusal(shopware.profileFails);
+    if (shopware.profileAnswer) return shopware.profileAnswer();
     const customFields = { shopbite_sales_channel_ids: shopware.bound };
     const aclRoles = [{ privileges: ["order:read"] }];
     return { data: { username: user, firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
@@ -99,9 +106,19 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
     await shopware.holdRenewal;
     throw refusal(shopware.downStatus);
   }
-  const result = answer(path, method, body, headers.Authorization?.replace("Bearer ", "") ?? "");
-  if (method === "PATCH") await shopware.hold;
-  if (path === "/oauth/token") await (body.grant_type === "refresh_token" ? shopware.holdRenewal : shopware.holdLogin);
+  if (path === "/oauth/token" && body.grant_type !== "refresh_token") {
+    shopware.held++;
+    await shopware.holdLogin;
+  }
+  const [user = "", until] = headers.Authorization?.replace("Bearer ", "").split("|") ?? [];
+  // an access token cannot be taken back, but it ends
+  if (until && Number(until) <= Date.now()) throw refusal(401);
+  const result = answer(path, method, body, user);
+  if (method === "PATCH") {
+    shopware.held++;
+    await shopware.hold;
+  }
+  if (body.grant_type === "refresh_token") await shopware.holdRenewal;
   return result;
 });
 vi.stubGlobal("useRuntimeConfig", () => ({
@@ -208,7 +225,7 @@ export function reset() {
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
   });
-  Object.assign(shopware, { downStatus: 500, profileFails: null });
+  Object.assign(shopware, { downStatus: 500, profileFails: null, renewalAnswer: null, profileAnswer: null });
   shopware.refreshTokens.clear();
   cookies.clear();
 }

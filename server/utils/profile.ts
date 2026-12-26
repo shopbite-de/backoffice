@@ -35,9 +35,10 @@ export interface MeResponse {
   };
 }
 
-export async function fetchProfile(baseUrl: string, token: string): Promise<StaffProfile> {
+export async function fetchProfile(baseUrl: string, token: string, signal?: AbortSignal): Promise<StaffProfile> {
   const { data: me } = await $fetch<MeResponse>(`${baseUrl}/api/_info/me`, {
     headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    signal,
   });
   return profileFromMe(me);
 }

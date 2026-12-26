@@ -95,7 +95,10 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
     if (path === "/api/channels/active") server.branch = JSON.parse(String(body)).id;
     const active = server.branch;
     const answer = server.data[path]?.(active) ?? (path === "/api/auth/session" ? loggedIn(active) : []);
-    await server.hold.get(path);
+    await Promise.race([
+      server.hold.get(path),
+      new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))),
+    ]);
     return answer instanceof Response ? answer : elsewhere ? refused(active) : json(answer, 200, named);
   }
   return new Promise<Response>((resolve, reject) => {
