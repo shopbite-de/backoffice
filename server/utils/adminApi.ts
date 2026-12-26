@@ -430,11 +430,22 @@ interface ShopwareError {
 export const shopwareError = (error: unknown) =>
   error instanceof FetchError ? (error.data as { errors?: ShopwareError[] } | undefined)?.errors?.[0] : undefined;
 
-/** Anything but an answer, or none, may be a mistake of ours: with its stack, so it can be found. */
+/**
+ * An answer that broke off in the middle of its body is no `FetchError`, but the runtime's own TypeError: Bun gives it a
+ * code like ECONNRESET and no stack, Node a cause with a code like UND_ERR_SOCKET. Their codes for wrong arguments and
+ * the like start with ERR_ and are not meant here.
+ */
+function brokeOff(error: unknown) {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: { code?: unknown } };
+  return [code, cause?.code].some((c) => typeof c === "string" && /^(E[A-Z]+|UND_ERR_\w+|Connection\w+)$/.test(c));
+}
+
+/** Anything but an answer, or a lost one, may be a mistake of ours: with its stack, so it can be found. */
 export function logShopwareError(error: unknown) {
   if (error instanceof FetchError)
     console.warn(`[shopware ${error.statusCode ?? "unreachable"}]`, shopwareError(error)?.detail ?? error.message);
-  else console.error("[shopware] unexpected error:", error instanceof Error ? error.stack : error);
+  else if (brokeOff(error)) console.warn("[shopware unreachable]", String(error));
+  else console.error("[shopware] unexpected error:", (error as Error | undefined)?.stack ?? String(error));
 }
 
 /** Shopware's error text stays in the server log; the browser gets a plain German message. */
