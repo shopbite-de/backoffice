@@ -92,6 +92,8 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
   if (!url.endsWith("/api/settings")) {
     const path = url.slice(url.indexOf("/api"));
     server.calls.push(`${method} ${path}${named ? ` for ${named}` : ""}`);
+    // a repeated read with a signal that has ended already
+    if (signal?.aborted) throw signal.reason;
     if (path === "/api/channels/active") server.branch = JSON.parse(String(body)).id;
     const active = server.branch;
     const answer = server.data[path]?.(active) ?? (path === "/api/auth/session" ? loggedIn(active) : []);

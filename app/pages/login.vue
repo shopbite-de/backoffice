@@ -9,18 +9,29 @@ const password = ref("");
 const error = ref<string | null>(null);
 const pending = ref(false);
 
+/** The server gives up on Shopware after 20 s and says what is wrong; this is for an answer that never comes. */
+const request = <T,>(url: string, options: { method?: string; body?: unknown } = {}) =>
+  // untyped on purpose, see useBackofficeApi
+  ($fetch as unknown as (url: string, options: object) => Promise<T>)(url, {
+    ...options,
+    signal: AbortSignal.timeout(30_000),
+  });
+const isTimeout = (e: unknown) =>
+  e instanceof Error && [e, e.cause as Error | undefined].some((error) => error?.name === "TimeoutError");
+const TOO_SLOW = "Das dauert zu lange. Bitte gleich noch einmal versuchen.";
+
 async function submit() {
   error.value = null;
   pending.value = true;
   try {
-    await $fetch("/api/auth/login", {
+    await request("/api/auth/login", {
       method: "POST",
       body: { username: username.value, password: password.value },
     });
-    session.value = await $fetch<AuthState>("/api/auth/session");
+    session.value = await request<AuthState>("/api/auth/session");
     await navigateTo("/");
   } catch (e) {
-    error.value = errorMessage(e);
+    error.value = isTimeout(e) ? TOO_SLOW : errorMessage(e);
   } finally {
     pending.value = false;
   }
@@ -34,18 +45,18 @@ async function loginWithPasskey() {
   error.value = null;
   pending.value = true;
   try {
-    const optionsJSON = await $fetch<Parameters<typeof startAuthentication>[0]["optionsJSON"]>(
+    const optionsJSON = await request<Parameters<typeof startAuthentication>[0]["optionsJSON"]>(
       "/api/auth/passkey/options",
       {
         method: "POST",
       },
     );
     const credential = await startAuthentication({ optionsJSON });
-    await $fetch("/api/auth/passkey/login", { method: "POST", body: { credential } });
-    session.value = await $fetch<AuthState>("/api/auth/session");
+    await request("/api/auth/passkey/login", { method: "POST", body: { credential } });
+    session.value = await request<AuthState>("/api/auth/session");
     await navigateTo("/");
   } catch (e) {
-    error.value = passkeyErrorMessage(e);
+    error.value = isTimeout(e) ? TOO_SLOW : passkeyErrorMessage(e);
   } finally {
     pending.value = false;
   }
