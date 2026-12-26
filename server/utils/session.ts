@@ -35,14 +35,19 @@ const MAX_AHEAD = 60 * 60 * 24 * 1000;
  * The server decides when it reads: the highest number among all cookies counts, whatever the cookie is, and that login
  * is over when it has its mark or no session.
  *
- * | Answer, whenever it arrives   | -<n> (session) | -<n>-branch | -<n>-ended (mark) | cookies of lower numbers |
- * | ----------------------------- | -------------- | ----------- | ----------------- | ------------------------ |
- * | login n                       | writes         |             |                   | deletes                  |
- * | renewal in login n            | writes         |             |                   |                          |
- * | switch of the branch          |                | writes      |                   |                          |
- * | refused or failed renewal,    | deletes        | deletes     | writes            | deletes                  |
- * | logout                        |                |             |                   |                          |
- * | request without a login       |                |             |                   |                          |
+ * | Answer, whenever it arrives     | -<n> (session) | -<n>-branch | -<n>-ended (mark) | cookies of lower numbers |
+ * | ------------------------------- | -------------- | ----------- | ----------------- | ------------------------ |
+ * | login n                         | writes         |             |                   | deletes                  |
+ * | renewal in login n              | writes         |             |                   |                          |
+ * | renewal without the profile (1) | writes         |             |                   |                          |
+ * | failed renewal (2)              |                |             |                   |                          |
+ * | switch of the branch            |                | writes      |                   |                          |
+ * | refused renewal (3), logout     | deletes        | deletes     | writes            | deletes                  |
+ * | request without a login         |                |             |                   |                          |
+ *
+ * (1) Shopware gave a new token and failed right after it: the session keeps the token as an expired one, so nobody
+ *     works with it before a renewal has read the rights. (2) Shopware is unreachable, too slow or answers 5xx: an
+ *     error of that request, the login goes on. (3) Shopware does not take the token or the person any more.
  *
  * Only an answer that itself leaves a cookie of number n deletes lower ones, so the highest number in the browser never
  * goes down, and only a login raises it. A mark is deleted only together with a higher number. So a login that is over
