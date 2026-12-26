@@ -31,9 +31,12 @@ watch(
   () => (drawer.value = false),
 );
 
+const thisLogin = useThisLogin();
 async function logout() {
+  const sameLogin = thisLogin();
   await $fetch("/api/auth/logout", { method: "POST" });
-  await endSession();
+  // tapped twice: the second answer may come when somebody else is logged in
+  if (sameLogin()) await endSession();
 }
 
 const branchName = computed(() => auth.value?.channels.find((c) => c.id === auth.value?.channelId)?.name);

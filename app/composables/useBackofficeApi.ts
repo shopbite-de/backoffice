@@ -36,7 +36,8 @@ export function useBackofficeApi() {
         // a save that could not empty a storefront's cache (server/utils/storefrontCache.ts)
         onResponse: ({ response }: { response: Response }) => {
           confirmed = response.ok && response.headers.get(BRANCH_HEADER) === branch;
-          if (options.method && options.method !== "GET") stale.value = response.headers.has("x-storefront-stale");
+          if (options.method && options.method !== "GET" && sameLogin())
+            stale.value = response.headers.has("x-storefront-stale");
         },
       })) as T;
       if (confirmed && stillShown()) elsewhere.value = null;
@@ -72,6 +73,7 @@ export async function endSession() {
   useEndedSessions().value++;
   // a save still on its way reports to the old state, which nobody shows any more
   clearNuxtState("ordering-saves");
+  useStorefrontStale().value = false;
   const { picked, elsewhere, error } = useBranch();
   picked.value = null;
   elsewhere.value = null;

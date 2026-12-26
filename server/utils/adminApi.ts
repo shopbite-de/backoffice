@@ -45,6 +45,7 @@ const renewals = new Map<string, ReturnType<typeof sessionOf>>();
 /**
  * Shopware takes a refresh token only once. Requests that go out together, or while a slow save has not delivered
  * the new cookie yet, all carry the same one: they share its renewal, else all but the first would log the person out.
+ * They share a failed one as well: it ends the login, so none of them may get a new token after it.
  */
 function renew(refreshToken: string) {
   const running = renewals.get(refreshToken);
@@ -52,7 +53,8 @@ function renew(refreshToken: string) {
   const renewal = requestToken({ grant_type: "refresh_token", refresh_token: refreshToken }).then(sessionOf);
   renewals.set(refreshToken, renewal);
   const forget = () => renewals.delete(refreshToken);
-  renewal.then(() => setTimeout(forget, RENEWAL_KEPT_MS).unref(), forget);
+  const later = () => void setTimeout(forget, RENEWAL_KEPT_MS).unref();
+  renewal.then(later, later);
   return renewal;
 }
 

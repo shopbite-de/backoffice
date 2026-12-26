@@ -106,7 +106,13 @@ type Module = Record<string, unknown>;
 const provide = (module: Module) => Object.entries(module).forEach(([name, value]) => vi.stubGlobal(name, value));
 provide(h3);
 provide(await import("../shared/utils/labels"));
-for (const load of Object.values(import.meta.glob<Module>("../server/utils/*.ts"))) provide(await load());
+const utils = Object.values(import.meta.glob<Module>("../server/utils/*.ts"));
+/** The server forgets what it only has in memory; the next request may as well go to another instance. */
+export async function restartServer() {
+  vi.resetModules();
+  for (const load of utils) provide(await load());
+}
+await restartServer();
 
 // server/api/hours/index.put.ts → PUT /api/hours
 type Method = "get" | "post" | "put" | "patch" | "delete";
@@ -184,7 +190,12 @@ export const logOut = () => send("POST", "/api/auth/logout");
 export function reset() {
   vi.useFakeTimers({ toFake: ["Date"] });
   Object.assign(shopware, { bound: null, admin: true, renewals: 0, writes: [], families: true, down: false });
-  Object.assign(shopware, { hold: Promise.resolve(), holdRenewal: Promise.resolve(), refuseNextWrite: false });
+  Object.assign(shopware, {
+    hold: Promise.resolve(),
+    holdRenewal: Promise.resolve(),
+    refuseNextWrite: false,
+  });
+  shopware.refreshTokens.clear();
   cookies.clear();
 }
 const isSession = (name: string) => /^sb-backoffice(-\d+)?$/.test(name);
