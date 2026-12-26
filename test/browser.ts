@@ -22,6 +22,10 @@ export const shopware = {
   /** false = a Shopware that only refuses the used token */
   families: true,
   down: false,
+  /** the status of its token endpoint while it is down, undefined = no connection */
+  downStatus: 500 as number | undefined,
+  /** who the person is, is answered with this status */
+  profileFails: null as number | null,
   renewals: 0,
   writes: [] as string[],
   /** Shopware answers a write only after this */
@@ -51,11 +55,11 @@ function issue(user: string, family: string = crypto.randomUUID()) {
   shopware.refreshTokens.set(id, { user, family, used: false });
   return { access_token: user, refresh_token: id, expires_in: 600 };
 }
-const refusal = (status: number) =>
+const refusal = (status?: number) =>
   Object.assign(new FetchError(`Shopware ${status}`), { statusCode: status, status, data: {} });
 function answer(path: string, method: string, body: Record<string, unknown>, user: string): unknown {
   if (path === "/oauth/token") {
-    if (shopware.down) throw refusal(500);
+    if (shopware.down) throw refusal(shopware.downStatus);
     // a passkey belongs to a person as well
     const { username, credential } = body as { username?: string; credential?: string };
     if (body.grant_type !== "refresh_token") return issue(username ?? JSON.parse(credential!).id);
@@ -65,6 +69,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
     return renewed;
   }
   if (path === "/_info/me") {
+    if (shopware.profileFails) throw refusal(shopware.profileFails);
     const customFields = { shopbite_sales_channel_ids: shopware.bound };
     const aclRoles = [{ privileges: ["order:read"] }];
     return { data: { username: user, firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
@@ -92,7 +97,7 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
   }
   if (shopware.down && body.grant_type === "refresh_token") {
     await shopware.holdRenewal;
-    throw refusal(500);
+    throw refusal(shopware.downStatus);
   }
   const result = answer(path, method, body, headers.Authorization?.replace("Bearer ", "") ?? "");
   if (method === "PATCH") await shopware.hold;
@@ -194,6 +199,7 @@ export const logOut = () => send("POST", "/api/auth/logout");
 
 /** A new browser and an unchanged Shopware. */
 export function reset() {
+  vi.useRealTimers();
   vi.useFakeTimers({ toFake: ["Date"] });
   Object.assign(shopware, { bound: null, admin: true, renewals: 0, writes: [], families: true, down: false });
   Object.assign(shopware, {
@@ -202,6 +208,7 @@ export function reset() {
     holdRenewal: Promise.resolve(),
     refuseNextWrite: false,
   });
+  Object.assign(shopware, { downStatus: 500, profileFails: null });
   shopware.refreshTokens.clear();
   cookies.clear();
 }

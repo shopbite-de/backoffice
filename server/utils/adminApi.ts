@@ -21,47 +21,83 @@ async function requestToken(body: Record<string, string>): Promise<TokenResponse
 }
 
 /** What the session keeps of a new token. */
-async function sessionOf(token: TokenResponse) {
+const tokensOf = (token: TokenResponse) => ({
+  accessToken: token.access_token,
+  refreshToken: token.refresh_token,
   // renew 30 s before Shopware's 10 minutes run out
-  const expiresAt = Date.now() + (token.expires_in - 30) * 1000;
-  // role and branches are read again on every refresh (every 10 minutes),
-  // so a changed role in Shopware takes effect without a new login
-  const profile = await fetchProfile(baseUrl(), token.access_token);
-  return { accessToken: token.access_token, refreshToken: token.refresh_token, expiresAt, ...profile };
-}
+  expiresAt: Date.now() + (token.expires_in - 30) * 1000,
+});
+type Tokens = ReturnType<typeof tokensOf>;
+
+/**
+ * Role and branches are read again with every new token (every 10 minutes), so a changed role in Shopware takes effect
+ * without a new login.
+ */
+const withProfile = async (tokens: Tokens) => ({
+  ...tokens,
+  ...(await fetchProfile(baseUrl(), tokens.accessToken)),
+});
 
 /** A login: nothing of the session before it stays, whoever that was. */
 async function startSession(event: H3Event, grant: Record<string, string>, extra: Partial<BackofficeSession> = {}) {
   // before Shopware is asked: a login it answers slowly must not count as newer than one sent meanwhile
   const sentAt = Date.now();
-  const data = await sessionOf(await requestToken(grant));
+  const data = await withProfile(tokensOf(await requestToken(grant)));
   newLogin(event, sentAt);
   const session = await useShopwareSession(event);
   await session.update({ ...data, ...extra });
 }
 
-/** Shopware does not take this token (any more), other than when it is unreachable or fails. */
-const isRefusal = (error: unknown) => error instanceof FetchError && [400, 401].includes(error.statusCode ?? 0);
+/** Shopware is unreachable, too slow, busy or fails: it has not said anything about the token or the person. */
+const isPassing = (error: unknown) =>
+  error instanceof FetchError &&
+  (!error.statusCode || error.statusCode >= 500 || [408, 429].includes(error.statusCode));
 
 /** Longer than a request may take (30 s): until then the browser may still send the cookie from before a renewal. */
 const RENEWAL_KEPT_MS = 60_000;
-const renewals = new Map<string, ReturnType<typeof sessionOf>>();
+/**
+ * How long a request waits for a renewal; twice as long is still less than the 30 s the app waits, whose reads try once
+ * more. The renewal itself goes on: a slow Shopware may have used the token already, so its answer is still needed.
+ */
+const RENEWAL_WAIT_MS = 10_000;
+interface Renewal {
+  tokens: Promise<Tokens>;
+  session?: ReturnType<typeof withProfile>;
+}
+const renewals = new Map<string, Renewal>();
 
 /**
  * Shopware takes a refresh token only once. Requests that go out together, or while a slow save has not delivered
  * the new cookie yet, all carry the same one: they share its renewal, else all but the first would log the person out.
- * A refusal is kept as well, it stays one. Any other failure is shared only by the requests that wait for it: when its
- * answer never reaches the browser, the next request may try again.
+ * The new token and a refusal are kept, a passing failure is shared only by the requests that wait for it: the next
+ * one tries again, and after a failed profile it only reads that again.
  */
-function renew(refreshToken: string) {
-  const running = renewals.get(refreshToken);
-  if (running) return running;
-  const renewal = requestToken({ grant_type: "refresh_token", refresh_token: refreshToken }).then(sessionOf);
-  renewals.set(refreshToken, renewal);
-  const forget = () => renewals.delete(refreshToken);
-  const later = () => void setTimeout(forget, RENEWAL_KEPT_MS).unref();
-  renewal.then(later, (error) => (isRefusal(error) ? later() : forget()));
-  return renewal;
+function renew(refreshToken: string): Renewal & Required<Pick<Renewal, "session">> {
+  let renewal = renewals.get(refreshToken);
+  if (!renewal) {
+    const grant = { grant_type: "refresh_token", refresh_token: refreshToken };
+    renewal = { tokens: requestToken(grant).then(tokensOf) };
+    renewals.set(refreshToken, renewal);
+    const forget = () => renewals.delete(refreshToken);
+    const later = () => void setTimeout(forget, RENEWAL_KEPT_MS).unref();
+    renewal.tokens.then(later, (error) => (isPassing(error) ? forget() : later()));
+  }
+  const shared = renewal;
+  const session = (shared.session ??= shared.tokens.then(withProfile));
+  session.catch((error) => {
+    if (isPassing(error) && shared.session === session) shared.session = undefined;
+  });
+  return { tokens: shared.tokens, session };
+}
+
+/** Its result, or a passing failure when that takes too long. */
+async function inTime<T>(renewal: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    const error = Object.assign(new FetchError("the renewal takes too long"), { statusCode: 504 });
+    timer = setTimeout(() => reject(error), RENEWAL_WAIT_MS);
+  });
+  return Promise.race([renewal, late]).finally(() => clearTimeout(timer));
 }
 
 /**
@@ -74,15 +110,15 @@ function renew(refreshToken: string) {
 export async function revokeTokens(refreshToken: string) {
   let newest = refreshToken;
   try {
-    for (let running; (running = renewals.get(newest));) newest = (await running).refreshToken;
+    for (let running; (running = renewals.get(newest));) newest = (await running.tokens).refreshToken;
   } catch {
-    // the renewal failed, but may have used the token
+    // that renewal failed: the token is still good, or was used without an answer
   }
   try {
     await requestToken({ grant_type: "refresh_token", refresh_token: newest });
   } catch (error) {
     // used or expired before
-    if (isRefusal(error)) return;
+    if (!isPassing(error)) return;
     console.warn("[logout] Shopware did not take the refresh token back, it stays valid until it expires");
   }
 }
@@ -109,13 +145,22 @@ async function accessToken(event: H3Event, forceRefresh = false) {
   if (!forceRefresh && accessToken && expiresAt && expiresAt > Date.now()) {
     return accessToken;
   }
+  const renewal = renew(refreshToken);
   try {
-    const renewed = await renew(refreshToken);
+    const renewed = await inTime(renewal.session);
     await session.update(renewed);
     return renewed.accessToken;
-  } catch {
-    await session.clear();
-    throw createError({ statusCode: 401, statusMessage: "Sitzung abgelaufen" });
+  } catch (error) {
+    if (!isPassing(error)) {
+      await session.clear();
+      throw createError({ statusCode: 401, statusMessage: "Sitzung abgelaufen" });
+    }
+    // the refresh token before is used up, so the browser needs the new one; as an expired one, because the person's
+    // rights have not been read: nothing is asked of Shopware with it but the next renewal
+    const tokens = await Promise.race([renewal.tokens, null]).catch(() => null);
+    if (tokens) await session.update({ ...tokens, expiresAt: 0 });
+    // never 401: the app would log out
+    throw toH3Error(error);
   }
 }
 

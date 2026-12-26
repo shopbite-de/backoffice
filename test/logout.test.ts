@@ -197,7 +197,7 @@ async function failedRenewal() {
   expireToken();
   shopware.down = true;
   const read = send("GET", "/api/orders/today");
-  expect((await read.done).status).toBe(401);
+  expect((await read.done).status).toBe(500);
   await settle();
   shopware.down = false;
   return read;
@@ -212,24 +212,29 @@ const laterLogin = (person: string) => {
  * its logout, and the answers that are still missing. "aushilfe" is a login sent just before, answered late.
  */
 describe("whatever arrives in whatever order", () => {
-  const ENDS = ["failed renewal", "logout", "second logout"];
-  const ANSWERS = [...ENDS, "renewed save", "switch", "login of aushilfe"];
+  const ENDS = ["refused renewal", "logout", "second logout"];
+  const ANSWERS = [...ENDS, "failed renewal", "failed profile", "renewed save", "switch", "login of aushilfe"];
   const pairs = ANSWERS.flatMap((first) => ANSWERS.filter((a) => a !== first).map((second) => ({ first, second })));
 
   it.each(pairs)("$first, then $second", async ({ first, second }) => {
     const answers = new Map<string, ReturnType<typeof send>>();
     const sent = async (name: string, answer: ReturnType<typeof send>) => {
       answers.set(name, answer);
-      await answer.done;
-      await settle();
+      const { status } = await answer.done;
+      await settle(5);
+      return status;
     };
     // all sent with the cookies of login 1, none has arrived
     await sent("failed renewal", await failedRenewal());
-    await restartServer();
+    shopware.profileFails = 500;
+    expect(await sent("failed profile", send("GET", "/api/orders/today"))).toBe(500);
+    shopware.profileFails = null;
     await sent("renewed save", send(...pause(NORD)));
     await sent("switch", send("PUT", "/api/channels/active", { body: { id: SUED } }));
     await sent("logout", logOut());
     await sent("second logout", logOut());
+    await restartServer();
+    expect(await sent("refused renewal", send("GET", "/api/orders/today"))).toBe(401);
     await sent("login of aushilfe", laterLogin("aushilfe"));
 
     const arrived: string[] = [];
@@ -268,15 +273,16 @@ describe("whatever arrives in whatever order", () => {
   });
 });
 
-it("a login ended by a failed renewal does not come back after a logout in another tab", async () => {
+it("a logout after a failed renewal ends the login and what a save has renewed meanwhile", async () => {
   const read = await failedRenewal();
-  await restartServer();
   const save = send(...pause(NORD));
   expect((await save.done).status).toBe(200);
   await read.arrive();
   await logOut().arrive();
   await save.arrive();
   expect(await who()).toBeNull();
+  await settle();
+  for (const token of await tokensInBrowser()) expect(redeem(token)).toBeNull();
   for (let i = 0; i < 5; i++) expireToken();
   expect(await who()).toBeNull();
 });
@@ -291,9 +297,127 @@ it("requests that are open at the same time share a failed renewal", async () =>
   // Shopware is back, but the renewal both wait for fails
   shopware.down = false;
   open();
-  expect((await read.done).status).toBe(401);
-  expect((await save.done).status).toBe(401);
+  expect((await read.done).status).toBe(500);
+  expect((await save.done).status).toBe(500);
   expect(shopware.renewals).toBe(0);
+});
+
+describe("a passing failure of Shopware during a renewal", () => {
+  it.each([
+    ["500", 500],
+    ["503", 503],
+    ["too many requests", 429],
+    ["no connection", undefined],
+  ])("is an error of that request, and the next one goes on (%s)", async (_name, status) => {
+    expireToken();
+    Object.assign(shopware, { down: true, downStatus: status });
+    const failed = send("GET", "/api/orders/today");
+    expect((await failed.done).status).toBe(status ?? 502);
+    expect((await failed.done).headers.getSetCookie()).toEqual([]);
+    await failed.arrive();
+    shopware.down = false;
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect(await who()).toBe("chef");
+  });
+
+  it("is a Shopware that answers too late, and its answer still counts", async () => {
+    expireToken();
+    const { closed, open } = gate();
+    // it has used the token, but takes its time
+    shopware.holdRenewal = closed;
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    for (let i = 0; i < 2; i++) {
+      const read = send("GET", "/api/orders/today");
+      // until it waits for the renewal
+      while (!vi.getTimerCount()) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect((await read.arrive()).status).toBe(504);
+    }
+    open();
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect(await who()).toBe("chef");
+    expect(shopware.renewals).toBe(1);
+  });
+});
+
+describe("a renewal whose profile cannot be read", () => {
+  /** Shopware gives the new token and fails right after it. */
+  async function withoutProfile(path = "/api/orders/today") {
+    expireToken();
+    shopware.profileFails = 503;
+    const read = send("GET", path);
+    expect((await read.done).status).toBe(503);
+    await settle();
+    return read;
+  }
+  /** what the person could still use at Shopware */
+  const usable = () => [...shopware.refreshTokens].filter(([, { used }]) => !used).map(([token]) => token);
+
+  it("does not lose the new token", async () => {
+    await (await withoutProfile()).arrive();
+    // in another instance, nothing is left but the cookie
+    await restartServer();
+    shopware.profileFails = null;
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect(await who()).toBe("chef");
+  });
+
+  it("does not lose it either when that answer never arrives", async () => {
+    await withoutProfile();
+    shopware.profileFails = null;
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect(await who()).toBe("chef");
+    expect(shopware.renewals).toBe(1);
+  });
+
+  it("lets nobody go on with the rights from before", async () => {
+    await (await withoutProfile("/api/menu")).arrive();
+    // no longer Management
+    Object.assign(shopware, { admin: false, bound: [SUED] });
+    for (let i = 0; i < 3; i++) {
+      expect((await call(...pause(NORD))).status).toBe(503);
+      expect((await call("GET", "/api/orders/today")).status).toBe(503);
+    }
+    expect(shopware.writes).toEqual([]);
+    shopware.profileFails = null;
+    expect((await call("GET", "/api/orders/today")).status).toBe(200);
+    expect((await call("GET", "/api/menu")).status).toBe(403);
+    expect((await call(...pause(NORD))).status).toBe(403);
+    expect(shopware.writes).toEqual([]);
+  });
+
+  it.each(["has arrived", "is still on its way", "comes from another instance"])(
+    "is revoked by a logout when its answer %s",
+    async (when) => {
+      const read = await withoutProfile();
+      const [renewed] = usable();
+      if (when === "has arrived") await read.arrive();
+      if (when === "comes from another instance") await restartServer();
+      await logOut().arrive();
+      await settle();
+      if (when !== "has arrived") await read.arrive();
+      expect(await who()).toBeNull();
+      expect(redeem(renewed!)).toBeNull();
+    },
+  );
+});
+
+describe("a refusal ends the login", () => {
+  it.each([400, 401])("of the renewal (%i)", async (status) => {
+    expireToken();
+    Object.assign(shopware, { down: true, downStatus: status });
+    expect((await call("GET", "/api/orders/today")).status).toBe(401);
+    shopware.down = false;
+    expect(await who()).toBeNull();
+  });
+
+  it("of the person right after it (deactivated)", async () => {
+    expireToken();
+    shopware.profileFails = 401;
+    expect((await call("GET", "/api/orders/today")).status).toBe(401);
+    shopware.profileFails = null;
+    expect(await who()).toBeNull();
+  });
 });
 
 it("a failed renewal whose answer never arrives does not log out once Shopware is back", async () => {
@@ -357,7 +481,8 @@ it("a login from a time when the clock was wrong does not come back later", asyn
 
 /*
  * Random requests of several tabs whose answers arrive in random order. The rule from outside: of the logins that have
- * arrived the one sent last counts, until the answer of its logout or of its refused renewal has arrived.
+ * arrived the one sent last counts, until the answer of its logout or of its refused renewal has arrived. A renewal
+ * that only fails changes nothing.
  */
 describe("random orders", () => {
   function random(seed: number) {
@@ -376,16 +501,21 @@ describe("random orders", () => {
     reset();
     const next = random(seed);
     const any = <T>(list: T[]) => list[Math.floor(next() * list.length)]!;
-    type Login = { person: string; sent: number; over: boolean };
+    /** `spent`: Shopware may refuse its token, after a logout or because a restarted server renews it twice */
+    type Login = { person: string; sent: number; over: boolean; spent?: true };
     const none: Login = { person: "", sent: -1, over: true };
     let shown = none;
+    const logins: Login[] = [];
     const open: (() => Promise<void>)[] = [];
     const log: string[] = [];
 
     for (let step = 0; step < 40; step++) {
       vi.setSystemTime(Date.now() + 1 + Math.floor(next() * 5000));
       if (next() < 0.15) expireToken();
-      if (next() < 0.1) await restartServer();
+      if (next() < 0.05) {
+        await restartServer();
+        logins.forEach((login) => (login.spent = true));
+      }
       if (open.length && next() < 0.5) {
         await open.splice(Math.floor(next() * open.length), 1)[0]!();
         const now = await send("GET", "/api/auth/session").done;
@@ -395,24 +525,40 @@ describe("random orders", () => {
         expect(username, log.join(" ")).toBe(shown.over ? undefined : shown.person);
         continue;
       }
-      const kind = any(["login", "login", "login", "logout", "save", "save", "switch", "failed renewal"]);
-      const login = kind === "login" ? { person: any(["chef", "theke"]), sent: step, over: false } : shown;
+      const kind = any([
+        "login",
+        "login",
+        "login",
+        "logout",
+        "save",
+        "save",
+        "switch",
+        "failed renewal",
+        "failed profile",
+      ]);
+      const login: Login = kind === "login" ? { person: any(["chef", "theke"]), sent: step, over: false } : shown;
+      if (kind === "login") logins.push(login);
+      if (kind === "logout") login.spent = true;
       const { closed, open: release } = gate();
       if (kind === "login") shopware.holdLogin = closed;
       shopware.down = kind === "failed renewal";
+      shopware.profileFails = kind === "failed profile" ? 500 : null;
       const request = {
         login: () => send("POST", "/api/auth/login", { body: { username: login.person, password: "geheim" } }),
         logout: logOut,
         save: () => send(...pause(NORD)),
         switch: () => send("PUT", "/api/channels/active", { body: { id: SUED } }),
         "failed renewal": () => send("GET", "/api/orders/today"),
+        "failed profile": () => send("GET", "/api/orders/today"),
       }[kind as "login"]();
       await settle(2);
-      Object.assign(shopware, { down: false, holdLogin: Promise.resolve() });
+      Object.assign(shopware, { down: false, profileFails: null, holdLogin: Promise.resolve() });
       log.push(`${step}: ${kind} ${login.person} sent;`);
       open.push(async () => {
         release();
-        const ended = (await request.done).headers.getSetCookie().some((cookie) => /-ended=1/.test(cookie));
+        const { status, headers } = await request.done;
+        const ended = headers.getSetCookie().some((cookie) => /-ended=1/.test(cookie));
+        if (status >= 500 || !login.spent) expect(ended, log.join(" ")).toBe(false);
         await request.arrive();
         log.push(`${step}: ${kind} arrived${ended ? ", ended" : ""};`);
         if (kind === "login" && login.sent > shown.sent) shown = login;

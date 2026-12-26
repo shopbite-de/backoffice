@@ -17,9 +17,21 @@ const {
   save: saveSettings,
   saveState,
 } = await useOrderingSettings(branch);
-const { data: orders, refresh: refreshOrders } = await useAsyncData("orders", () =>
-  api<OrderSummary[]>("/api/orders/today"),
-);
+const ordersFailed = ref(false);
+const ordersRequest = useAsyncData("orders", async (): Promise<OrderSummary[]> => {
+  try {
+    const answer = await api<OrderSummary[]>("/api/orders/today");
+    ordersFailed.value = false;
+    return answer;
+  } catch (error) {
+    // what is there stays, the next poll tries again
+    ordersFailed.value = true;
+    if (orders.value) return orders.value;
+    throw error;
+  }
+});
+const { data: orders, refresh: refreshOrders } = ordersRequest;
+await ordersRequest;
 
 // new orders arrive without a reload; the kitchen tablet stays on this page
 let timer: ReturnType<typeof setInterval> | undefined;
@@ -156,8 +168,8 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
   <div class="space-y-6">
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h1 class="text-2xl font-semibold">Heute</h1>
-      <p class="text-muted-foreground">
-        {{ orders?.length === 1 ? "1 Bestellung" : `${orders?.length ?? 0} Bestellungen` }} · {{ euro(revenue) }}
+      <p v-if="orders" class="text-muted-foreground">
+        {{ orders.length === 1 ? "1 Bestellung" : `${orders.length} Bestellungen` }} · {{ euro(revenue) }}
       </p>
     </div>
 
@@ -294,6 +306,13 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
       </div>
     </div>
 
+    <ErrorAlert
+      :message="
+        ordersFailed
+          ? 'Die Bestellungen konnten gerade nicht geladen werden, neue fehlen hier vielleicht. Es wird alle 20 Sekunden noch einmal versucht.'
+          : null
+      "
+    />
     <div class="grid gap-6 lg:grid-cols-2">
       <section
         v-for="group in active"
@@ -311,7 +330,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
           {{ group.title }} <span class="font-normal text-muted-foreground">({{ group.orders.length }})</span>
           <span v-if="group.hint" class="text-sm font-normal text-muted-foreground">· {{ group.hint }}</span>
         </h2>
-        <Card v-if="!group.orders.length">
+        <Card v-if="orders && !group.orders.length">
           <CardContent class="text-muted-foreground"
             >Keine neuen Bestellungen. Neue erscheinen hier von selbst.</CardContent
           >

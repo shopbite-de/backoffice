@@ -309,3 +309,44 @@ async function logOut() {
   await flush();
   layout.unmount();
 }
+
+it("a poll that fails keeps the orders, says so, and is over with the next one", async () => {
+  const orders = [
+    {
+      id: "1",
+      number: "10001",
+      status: "neu",
+      customer: "Erika Muster",
+      createdAt: new Date().toISOString(),
+      total: 12,
+      lines: [],
+    },
+  ];
+  server.data["/api/orders/today"] = () => orders;
+  await refreshNuxtData("orders");
+  await settle();
+  expect(page.text()).toContain("Erika Muster");
+  server.data["/api/orders/today"] = () =>
+    new Response(JSON.stringify({ statusMessage: "Shopware ist gerade nicht erreichbar" }), {
+      status: 503,
+      headers: { "content-type": "application/json" },
+    });
+  await refreshNuxtData("orders");
+  await settle();
+  expect(page.text()).toContain("Erika Muster");
+  expect(page.get("[role=alert]").text()).toContain("Bestellungen");
+  expect(useAuthState().value?.loggedIn).toBe(true);
+  server.data["/api/orders/today"] = () => orders;
+  await refreshNuxtData("orders");
+  await settle();
+  expect(page.find("[role=alert]").exists()).toBe(false);
+});
+
+it("does not claim that there are no orders when they could not be read", async () => {
+  page.unmount();
+  server.data["/api/orders/today"] = () => new Response("{}", { status: 503 });
+  await visit(open);
+  await settle();
+  expect(page.get("[role=alert]").text()).toContain("Bestellungen");
+  expect(page.text()).not.toContain("Keine neuen Bestellungen");
+});
