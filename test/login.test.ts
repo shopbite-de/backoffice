@@ -284,6 +284,36 @@ describe("the login limit", () => {
     expect(asked(TOKEN)).toBe(5);
   });
 
+  it("forgets the wrong ones after a right one", async () => {
+    shopware.answers[TOKEN] = checksPassword;
+    const passwords = ["a", "b", "c", "d", "geheim", "e", "f", "g", "h"];
+    const list = [];
+    for (const password of passwords) list.push((await requests.password(password).done).status);
+    expect(list).toEqual([401, 401, 401, 401, 200, 401, 401, 401, 401]);
+  });
+
+  it("does not forget with a right one the attempts that are still running", async () => {
+    let answerWrong = () => {};
+    const held = new Promise<void>((resolve) => (answerWrong = resolve));
+    shopware.answers[TOKEN] = async (body) => {
+      if (body.password !== "geheim") await held;
+      return checksPassword(body);
+    };
+    const first = many(4, (i) => requests.password(`falsch${i}`));
+    await settle();
+    expect((await requests.password().done).status).toBe(200);
+    // four are still at Shopware, so there is one place
+    const second = many(5, (i) => requests.password(`noch${i}`));
+    await settle(50);
+    expect(asked(TOKEN)).toBe(6);
+    answerWrong();
+    expect(count(await statuses(first), 401)).toBe(4);
+    const list = await statuses(second);
+    expect([count(list, 401), count(list, 429)]).toEqual([1, 4]);
+    expect((await requests.password().done).status).toBe(429);
+    expect(running()).toBe(0);
+  });
+
   it("lets five wrong passwords through, sent at once", async () => {
     shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
     const list = await statuses(many(30, (i) => requests.password(`falsch${i}`)));
@@ -376,6 +406,21 @@ describe("the login limit", () => {
   });
 });
 
+it.each([
+  ["Bun", { code: "ECONNRESET", stack: undefined }],
+  ["Node", { cause: { code: "UND_ERR_SOCKET" } }],
+])("logs an answer that breaks off as an outage (%s)", async (_name, details) => {
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  for (const path of [TOKEN, PROFILE]) {
+    warn.mockClear();
+    shopware.answers = { [path]: () => Promise.reject(Object.assign(new TypeError("cut off"), details)) };
+    expect((await answerOf(requests.password()))?.status).toBe(502);
+    expect(warn).toHaveBeenCalledWith("[shopware unreachable]", "TypeError: cut off");
+  }
+  expect(error).not.toHaveBeenCalled();
+});
+
 it("writes the stack of a mistake of ours to the log, not of an outage", async () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   for (const answer of [fails(), fails(500), () => "<h1>Wartung</h1>"])
@@ -387,6 +432,13 @@ it("writes the stack of a mistake of ours to the log, not of an outage", async (
   shopware.answers = { [TOKEN]: () => Promise.reject(new TypeError("undefined is not a function")) };
   expect((await answerOf(requests.password()))?.status).toBe(502);
   expect(error).toHaveBeenCalledWith(expect.any(String), expect.stringMatching(/undefined is not a function\n +at /));
+  // an error without a stack at least says what it is, and a code of the runtime for a wrong call is no outage
+  for (const details of [{ stack: undefined }, { stack: undefined, code: "ERR_INVALID_ARG_TYPE" }]) {
+    error.mockClear();
+    shopware.answers = { [TOKEN]: () => Promise.reject(Object.assign(new TypeError("no stack"), details)) };
+    expect((await answerOf(requests.password()))?.status).toBe(502);
+    expect(error).toHaveBeenCalledWith(expect.any(String), "TypeError: no stack");
+  }
 });
 
 it("a login that gives up late neither replaces a newer one nor comes back after its logout", async () => {
