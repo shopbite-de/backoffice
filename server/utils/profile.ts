@@ -1,4 +1,5 @@
 import type { H3Event } from "h3";
+import { FetchError } from "ofetch";
 import type { Capability, StaffRole } from "#shared/types/backoffice";
 
 /**
@@ -36,11 +37,13 @@ export interface MeResponse {
 }
 
 export async function fetchProfile(baseUrl: string, token: string, signal?: AbortSignal): Promise<StaffProfile> {
-  const { data: me } = await $fetch<MeResponse>(`${baseUrl}/api/_info/me`, {
+  const answer = await $fetch<Partial<MeResponse> | undefined>(`${baseUrl}/api/_info/me`, {
     headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
     signal,
   });
-  return profileFromMe(me);
+  // a page of a proxy, for example, with status 200
+  if (!Array.isArray(answer?.data?.aclRoles)) throw new FetchError("Shopware answered without a profile");
+  return profileFromMe(answer.data);
 }
 
 /** Role, capabilities and branches of a Shopware user (`/api/_info/me`). */

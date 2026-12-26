@@ -11,6 +11,9 @@ import { FetchError } from "ofetch";
  * | half an answer                    | erreichbar"          |                   |                        |        |
  * | no answer in 20 s                 | 504, the same        | the same          | the same               | no     |
  * | 429, its own limit                | 429, "in ... Minuten"| the same          | the same               | no     |
+ * | not asked: too many have failed   | 429, the rest of     | no limiter        | as password            | no     |
+ * |                                   | the 15 minutes       |                   |                        |        |
+ * | not asked: too many still running | 429, 5 seconds       | no limiter        | as password            | no     |
  * | refuses this app, not the person  | 502, "nicht richtig  | the same; without | as password            | no     |
  * |                                   | eingerichtet"        | the grant 404     |                        |        |
  * | refuses the password, the passkey | 401                  | 401               | 400, never 401 (the    | yes    |

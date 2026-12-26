@@ -132,7 +132,7 @@ const SEEN_MS = 10 * 60_000;
 const RENEWAL_LIMIT_MS = 60_000;
 /** For the renewal and the profile; less than the 30 s the app waits, so it gets an answer that says what is wrong. */
 const RENEWAL_WAIT_MS = 20_000;
-/** The same for a login or a password confirmation, its wait for the limiter included. */
+/** The same for a login or a password confirmation. */
 export const LOGIN_WAIT_MS = RENEWAL_WAIT_MS;
 
 /** Shopware does not take the token, the person or the password. */
@@ -430,11 +430,12 @@ interface ShopwareError {
 export const shopwareError = (error: unknown) =>
   error instanceof FetchError ? (error.data as { errors?: ShopwareError[] } | undefined)?.errors?.[0] : undefined;
 
-export const logShopwareError = (error: unknown) =>
-  console.warn(
-    `[shopware ${(error as FetchError)?.statusCode ?? "unreachable"}]`,
-    shopwareError(error)?.detail ?? (error instanceof Error ? error.message : String(error)),
-  );
+/** Anything but an answer, or none, may be a mistake of ours: with its stack, so it can be found. */
+export function logShopwareError(error: unknown) {
+  if (error instanceof FetchError)
+    console.warn(`[shopware ${error.statusCode ?? "unreachable"}]`, shopwareError(error)?.detail ?? error.message);
+  else console.error("[shopware] unexpected error:", error instanceof Error ? error.stack : error);
+}
 
 /** Shopware's error text stays in the server log; the browser gets a plain German message. */
 export function toH3Error(error: unknown) {
