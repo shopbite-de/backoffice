@@ -213,7 +213,7 @@ export const cookies = new Map<string, string>();
 export function send(
   method: string,
   path: string,
-  { body, branch, site = "same-origin" }: { body?: unknown; branch?: string; site?: string } = {},
+  { body, branch, site = "same-origin", from }: { body?: unknown; branch?: string; site?: string; from?: string } = {},
 ) {
   const headers: Record<string, string> = {
     cookie: [...cookies].map(([name, value]) => `${name}=${value}`).join("; "),
@@ -221,6 +221,8 @@ export function send(
     "content-type": "application/json",
   };
   if (branch) headers[BRANCH_HEADER] = branch;
+  // the address, as the reverse proxy writes it
+  if (from) headers["x-forwarded-for"] = from;
   const pending = handle(
     new Request(`http://backoffice${path}`, {
       method,

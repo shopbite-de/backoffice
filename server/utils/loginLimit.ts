@@ -1,3 +1,5 @@
+import { createHmac, randomBytes } from "node:crypto";
+import { isIPv4, isIPv6 } from "node:net";
 import type { H3Event } from "h3";
 import { USERNAME_COLLATION } from "./usernameCollation";
 
@@ -9,38 +11,151 @@ import { USERNAME_COLLATION } from "./usernameCollation";
  * Only Shopware's refusal is a failed attempt (#58); an attempt without an answer about the password says nothing and is
  * not counted. So that parallel attempts cannot pass the limit before the first one has failed, each one takes a place
  * until it ends, and refusals and places together never exceed the limit. One more is refused at once: nobody waits
- * here, so a flood costs the same small work per attempt and keeps nothing.
+ * here, so a flood costs the same small work per attempt. What it can fill has a fixed size, see `Refusals`.
  */
 export const LIMITS = { user: 5, ip: 20 } as const;
 export const WINDOW_MS = 15 * 60 * 1000;
-const MAX_KEYS = 10_000;
 /** When only attempts that are still running fill the limit; most take less than a second. */
 export const BUSY_SECONDS = 5;
+/**
+ * How many entries `Refusals` has at most, for the names and for the addresses each. All of them full, which takes over
+ * 2000 refusals a second, are just under 200 MB in Bun; a normal day needs a few kB.
+ */
+export const BOUNDS = { own: 100_000, shared: 65_536, known: 1000 };
+/**
+ * Attempts of everybody that are at Shopware at the same time. With so many it answers hardly anybody within the 20 s
+ * that a login waits, so one more is told to come back in 5 s.
+ */
+export const MAX_RUNNING = 10_000;
 
 interface LoginKey {
+  kind: keyof typeof LIMITS;
   key: string;
-  limit: number;
 }
 
 /** Shopware took the password, refused it, or said nothing about it. */
 type Outcome = "right" | "wrong" | "unknown";
 
+const valid = (times: number[] = [], now: number) => times.filter((at) => now - at < WINDOW_MS);
+
+/**
+ * Times by key, forgotten one to two windows after the key was last set. Old ones go all at once, by dropping a map, so
+ * no attempt ever looks for them.
+ */
+class RecentTimes {
+  private latest = new Map<string, number[]>();
+  private before = new Map<string, number[]>();
+  private since = -Infinity;
+
+  get size() {
+    return this.latest.size + this.before.size;
+  }
+  get(key: string) {
+    return this.latest.get(key) ?? this.before.get(key);
+  }
+  /** Before every `set`: what was set last before `since` is in `before`, so it is over a window later. */
+  forgetOld(now: number) {
+    const age = now - this.since;
+    if (age < WINDOW_MS) return;
+    this.before = age < 2 * WINDOW_MS ? this.latest : new Map();
+    this.latest = new Map();
+    this.since = now;
+  }
+  set(key: string, times: number[]) {
+    this.before.delete(key);
+    this.latest.set(key, times);
+  }
+  delete(key: string) {
+    this.latest.delete(key);
+    this.before.delete(key);
+  }
+}
+
+/**
+ * The refusals of the last 15 minutes, of names or of addresses. Everybody can fill this without a login, so its size is
+ * fixed, but none is given up early to make room: that would give its name new attempts. Instead a name is counted in
+ * one of three places:
+ *
+ * - `known`: it has logged in since the server was started. Counted alone, whatever else arrives; nobody gets in here
+ *   without a password.
+ * - `own`: any other one, counted alone as well, as long as there is room.
+ * - `shared`: without room, one of 65,536 counts, picked with a secret, so nobody can aim at the one of somebody else.
+ *   It has the refusals of all its names, so none of them gets more attempts than alone.
+ *
+ * What remains: `own` is full after refusals for 100,000 names, that is more than 55 a second for up to 30 minutes. From
+ * then on somebody who has not logged in since the start can be refused for wrong passwords of strangers, for 15 minutes
+ * each time: every further name with five refusals does that to one in 65,536 of them. And when they get in, the wrong
+ * ones they had in the shared count stay there for the others. For addresses it is the same with twenty.
+ */
+class Refusals {
+  private known = new Map<string, number[]>();
+  private own = new RecentTimes();
+  private shared = new RecentTimes();
+
+  constructor(
+    private readonly limit: number,
+    private readonly bounds: typeof BOUNDS,
+  ) {}
+
+  /** The times that count for it, the oldest first and no more than the limit. */
+  recent(id: string, now: number) {
+    return valid(this.known.get(id) ?? this.own.get(id) ?? this.shared.get(this.sharedCount(id)), now);
+  }
+
+  add(id: string, now: number) {
+    if (this.known.has(id)) this.known.set(id, this.withRecent(id, [now], now));
+    else this.keep(id, [now], now);
+  }
+
+  /** The right password was given. */
+  reset(id: string, now: number) {
+    this.own.delete(id);
+    this.known.delete(id);
+    this.known.set(id, []);
+    if (this.known.size <= this.bounds.known) return;
+    // the one whose login is the longest ago; its refusals still count
+    const [oldest, times] = this.known.entries().next().value!;
+    this.known.delete(oldest);
+    if (valid(times, now).length) this.keep(oldest, times, now);
+  }
+
+  get size() {
+    return { own: this.own.size, shared: this.shared.size, known: this.known.size };
+  }
+
+  /** An own entry takes with it what is in the shared one, so a name is never in two places. */
+  private keep(id: string, times: number[], now: number) {
+    const all = this.withRecent(id, times, now);
+    this.own.forgetOld(now);
+    this.shared.forgetOld(now);
+    if (this.own.get(id) || this.own.size < this.bounds.own) this.own.set(id, all);
+    else this.shared.set(this.sharedCount(id), all);
+  }
+
+  private withRecent(id: string, times: number[], now: number) {
+    return [...this.recent(id, now), ...valid(times, now)].sort((a, b) => a - b).slice(-this.limit);
+  }
+
+  private sharedCount(id: string) {
+    return String(parseInt(id.slice(0, 8), 16) % this.bounds.shared);
+  }
+}
+
+/** Short and of one length for any key, and nobody outside can compute it. */
+const SECRET = randomBytes(32);
+const idOf = (key: string) => createHmac("sha256", SECRET).update(key).digest().toString("hex", 0, 16);
+
 export class LoginLimiter {
-  private failures = new Map<string, number[]>();
-  /** how many attempts of a key are at Shopware; no entry for none */
-  private running = new Map<string, number>();
+  private refusals;
+  /** how many attempts of a name or an address are at Shopware; no entry for none */
+  private running = { user: new Map<string, number>(), ip: new Map<string, number>() };
+  private places = 0;
 
-  constructor(private readonly now: () => number = Date.now) {}
-
-  /** Seconds until the next attempt is allowed, 0 = go ahead. */
-  retryAfter(keys: LoginKey[]): number {
-    const now = this.now();
-    let wait = 0;
-    for (const { key, limit } of keys) {
-      const recent = this.recent(key, now);
-      if (recent.length >= limit) wait = Math.max(wait, recent[recent.length - limit]! + WINDOW_MS - now);
-    }
-    return Math.ceil(wait / 1000);
+  constructor(
+    private readonly now: () => number = Date.now,
+    bounds = BOUNDS,
+  ) {
+    this.refusals = { user: new Refusals(LIMITS.user, bounds), ip: new Refusals(LIMITS.ip, bounds) };
   }
 
   /**
@@ -48,51 +163,42 @@ export class LoginLimiter {
    * place: the seconds to wait, and whether refusals fill the limit or only attempts that are still running (`busy`).
    */
   reserve(keys: LoginKey[]): { end: (outcome: Outcome) => void } | { seconds: number; busy: boolean } {
-    const seconds = this.retryAfter(keys);
-    if (seconds) return { seconds, busy: false };
     const now = this.now();
-    const taken = (key: string) => this.recent(key, now).length + (this.running.get(key) ?? 0);
-    if (keys.some(({ key, limit }) => taken(key) >= limit)) return { seconds: BUSY_SECONDS, busy: true };
-    const names = keys.map(({ key }) => key);
-    for (const key of names) this.running.set(key, (this.running.get(key) ?? 0) + 1);
+    const entries = keys.map(({ kind, key }) => {
+      const [id, refusals, running, limit] = [idOf(key), this.refusals[kind], this.running[kind], LIMITS[kind]];
+      return { id, refusals, running, limit, recent: refusals.recent(id, now) };
+    });
+    // when the oldest of as many as the limit is over
+    const waits = entries.map(({ recent, limit }) => (recent.length < limit ? 0 : recent[0]! + WINDOW_MS - now));
+    const seconds = Math.ceil(Math.max(...waits) / 1000);
+    if (seconds) return { seconds, busy: false };
+    const full = entries.some(({ id, recent, running, limit }) => recent.length + (running.get(id) ?? 0) >= limit);
+    if (full || this.places >= MAX_RUNNING) return { seconds: BUSY_SECONDS, busy: true };
+    this.places++;
+    for (const { id, running } of entries) running.set(id, (running.get(id) ?? 0) + 1);
     let ended = false;
     const end = (outcome: Outcome) => {
       if (ended) return;
       ended = true;
-      for (const key of names) {
-        const left = this.running.get(key)! - 1;
-        if (left) this.running.set(key, left);
-        else this.running.delete(key);
+      this.places--;
+      for (const { id, running, refusals } of entries) {
+        const left = running.get(id)! - 1;
+        if (left) running.set(id, left);
+        else running.delete(id);
+        if (outcome === "wrong") refusals.add(id, this.now());
+        if (outcome === "right") refusals.reset(id, this.now());
       }
-      if (outcome === "wrong") this.fail(names);
-      if (outcome === "right") this.reset(names);
     };
     return { end };
   }
 
-  /** How many keys it knows, for the tests. */
+  /** How many entries it has, for the tests. */
   get size() {
-    return { failures: this.failures.size, running: this.running.size };
-  }
-
-  fail(keys: string[]) {
-    const now = this.now();
-    if (this.failures.size > MAX_KEYS) this.prune(now);
-    for (const key of keys) this.failures.set(key, [...this.recent(key, now), now]);
-  }
-
-  reset(keys: string[]) {
-    for (const key of keys) this.failures.delete(key);
-  }
-
-  private recent(key: string, now: number) {
-    return (this.failures.get(key) ?? []).filter((at) => now - at < WINDOW_MS);
-  }
-
-  private prune(now: number) {
-    for (const key of [...this.failures.keys()]) {
-      if (!this.recent(key, now).length) this.failures.delete(key);
-    }
+    return {
+      user: this.refusals.user.size,
+      ip: this.refusals.ip.size,
+      running: this.running.user.size + this.running.ip.size,
+    };
   }
 }
 
@@ -111,6 +217,30 @@ export function clientIpFrom(forwardedFor: string | undefined, socketIp: string 
     .filter(Boolean);
   if (trustedProxies <= 0 || !hops.length) return socketIp;
   return hops[Math.max(0, hops.length - trustedProxies)];
+}
+
+/**
+ * What counts as one address. One connection has a whole IPv6 network of 2^64 addresses, so that is its /64. IPv4
+ * written as IPv6 (`::ffff:192.0.2.1`, and `64:ff9b::` of a translator) is the IPv4 address. Some proxies add the port.
+ * Everything that is no address counts as one, so made-up values get no attempts of their own.
+ */
+export function addressKey(ip = ""): string {
+  const bare = ip.replace(/^\[([^\]]*)\](:\d+)?$/, "$1").replace(/^([\d.]+):\d+$/, "$1");
+  // the zone only names an interface of this machine
+  const address = bare.replace(/%.*$/s, "");
+  if (isIPv4(address)) return address;
+  if (!isIPv6(address)) return "unknown";
+  // the one short spelling: lower case, no zeros in front, an IPv4 part as two groups
+  const [head, tail] = new URL(`http://[${address}]`).hostname.slice(1, -1).split("::") as [string, string?];
+  const [first, last] = [head, tail].map((part) => (part ? part.split(":") : [])) as [string[], string[]];
+  const groups = [...first, ...Array<string>(8 - first.length - last.length).fill("0"), ...last];
+  if (["0:0:0:0:0:ffff", "64:ff9b:0:0:0:0"].includes(groups.slice(0, 6).join(":")))
+    return groups
+      .slice(6)
+      .map((group) => parseInt(group, 16))
+      .flatMap((value) => [value >> 8, value & 255])
+      .join(".");
+  return `${groups.slice(0, 4).join(":")}::/64`;
 }
 
 /** The longest name the login takes, as long as the column in Shopware. */
@@ -150,12 +280,12 @@ export function usernameKey(username: string) {
 }
 
 /** The keys of one login attempt. */
-export function loginKeys(event: H3Event, username: string) {
+export function loginKeys(event: H3Event, username: string): LoginKey[] {
   const trustedProxies = Number(useRuntimeConfig(event).trustedProxies ?? 1);
-  const ip = clientIpFrom(getRequestHeader(event, "x-forwarded-for"), getRequestIP(event), trustedProxies) ?? "unknown";
+  const ip = clientIpFrom(getRequestHeader(event, "x-forwarded-for"), getRequestIP(event), trustedProxies);
   return [
-    { key: `user:${usernameKey(username)}`, limit: LIMITS.user },
-    { key: `ip:${ip}`, limit: LIMITS.ip },
+    { kind: "user", key: usernameKey(username) },
+    { kind: "ip", key: addressKey(ip) },
   ];
 }
 
