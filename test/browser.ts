@@ -12,6 +12,34 @@ export const ID = "c".repeat(32);
 const SESSION_PASSWORD = "q8Vn2Lr0XwZ5tJ7bK1pM9sD3fH6yC4gA";
 const BRANCH_HEADER = "x-backoffice-branch";
 
+/**
+ * How many calls of WebCrypto, which seals and opens the cookies, have not come back. They run in other threads, so on a
+ * busy machine they take any time; everything else here runs in this one, on a clock and a Shopware of the test.
+ */
+let sealing = 0;
+const webCrypto = SubtleCrypto.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
+for (const name of Object.keys(webCrypto)) {
+  const call = webCrypto[name];
+  if (typeof call !== "function") continue;
+  webCrypto[name] = async function (...args) {
+    sealing++;
+    try {
+      return await call.apply(this, args);
+    } finally {
+      sealing--;
+    }
+  };
+}
+const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
+/**
+ * Until the server is at rest: every request has its answer, or waits for Shopware or the clock of the test. However
+ * long that takes; never wait a number of real milliseconds for it. What has not happened then does not happen by itself.
+ */
+export async function idle() {
+  // a few turns, for what goes on between two calls (reading a body)
+  for (let quiet = 0; quiet < 10; quiet = sealing ? 0 : quiet + 1) await nextTurn();
+}
+
 export const shopware = {
   /** branches of the logged-in person, null = all */
   bound: null as string[] | null,

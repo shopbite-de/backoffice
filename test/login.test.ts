@@ -1,7 +1,19 @@
 import { FetchError } from "ofetch";
 import type { LoginLimiter } from "../server/utils/loginLimit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { call, cookies, logIn, logIns, logOut, reset, restartServer, send, shopware, tokensInBrowser } from "./browser";
+import {
+  call,
+  cookies,
+  idle,
+  logIn,
+  logIns,
+  logOut,
+  reset,
+  restartServer,
+  send,
+  shopware,
+  tokensInBrowser,
+} from "./browser";
 
 /*
  * A login while Shopware does not answer as it should, through the real middleware, handlers and cookies (browser.ts).
@@ -14,12 +26,12 @@ const HALF_WAY =
   "Shopware hat die Anmeldung angenommen, antwortet jetzt aber nicht mehr. Sie sind noch nicht angemeldet, bitte gleich noch einmal versuchen.";
 const SECOND = 1000;
 
-const realTimeout = setTimeout;
-const settle = (ms = 10) => new Promise((resolve) => realTimeout(resolve, ms));
 async function pass(ms: number) {
   await vi.advanceTimersByTimeAsync(ms);
-  await settle();
+  await idle();
 }
+/** by the clock of the test */
+const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const never = () => new Promise(() => {});
 const fails = (statusCode?: number, data?: unknown) => () =>
   Promise.reject(Object.assign(new FetchError(`Shopware ${statusCode}`), { statusCode, status: statusCode, data }));
@@ -53,7 +65,7 @@ const steps: [Way, string][] = [
 
 /** Status and message, or null while the answer is still waited for. */
 async function answerOf(request: ReturnType<typeof send>) {
-  const response = await Promise.race([request.done, settle(100)]);
+  const response = await Promise.race([request.done, idle()]);
   if (!(response instanceof Response)) return null;
   return { status: response.status, message: (await request.arrive()).json.statusMessage };
 }
@@ -104,7 +116,7 @@ describe.each(steps)("%s, when %s", (way, path) => {
     const person = await start(way);
     shopware.answers[path] = never;
     const request = requests[way]();
-    await settle();
+    await idle();
     await pass(19 * SECOND);
     expect(await answerOf(request)).toBeNull();
     await pass(2 * SECOND);
@@ -197,11 +209,11 @@ describe.each(["password", "passkey"] as const)("the profile cannot be read afte
   ])("%s: not logged in, says so, and takes the token back", async (_name, answer) => {
     shopware.answers[PROFILE] = answer;
     const request = requests[way]();
-    await settle();
+    await idle();
     await pass(20 * SECOND);
     expect(await answerOf(request)).toEqual({ status: 502, message: HALF_WAY });
     expect(cookies.size).toBe(0);
-    await settle();
+    await idle();
     // the token of the login is used up, its successor thrown away
     expect([...shopware.refreshTokens.values()].map(({ used }) => used)).toEqual([true, false]);
     shopware.answers = {};
@@ -231,7 +243,7 @@ describe("the login limit", () => {
     ["500", fails(500)],
     ["no connection", fails()],
   ])("does not count parallel attempts that say nothing: %s", async (_name, answer) => {
-    shopware.answers[TOKEN] = async () => (await settle(), answer());
+    shopware.answers[TOKEN] = async () => (await idle(), answer());
     // five at Shopware at once, again and again
     for (let i = 0; i < 6; i++) expect(count(await statuses(many(30, () => requests.password())), 429)).toBe(25);
     expect(asked(TOKEN)).toBe(30);
@@ -243,7 +255,7 @@ describe("the login limit", () => {
     shopware.answers[TOKEN] = never;
     for (let i = 0; i < 4; i++) {
       const attempts = many(5, () => requests.password());
-      await settle();
+      await idle();
       await pass(20 * SECOND);
       for (const attempt of attempts) expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
     }
@@ -261,13 +273,12 @@ describe("the login limit", () => {
       const list = [];
       for (let i = 0; i < 40; i++) {
         const [answer, slow] = [answers[next(kinds)]!, next(2)];
-        shopware.answers[TOKEN] = async (body) => (await settle(slow * next(20)), answer(body));
+        shopware.answers[TOKEN] = async (body) => (await later(slow * next(20)), answer(body));
         shopware.answers[PROFILE] = next(3) ? fails(503) : never;
         list.push(next(3) ? requests.password("geheim", `name${next(4)}`) : requests.confirmation());
-        await settle(next(5));
+        await pass(next(5));
       }
       expect(running()).toBeGreaterThan(0);
-      await settle(50);
       await pass(20 * SECOND);
       await statuses(list);
       expect(running()).toBe(0);
@@ -349,11 +360,11 @@ describe("the login limit", () => {
       return checksPassword(body);
     };
     const first = many(4, (i) => requests.password(`falsch${i}`));
-    await settle();
+    await idle();
     expect((await requests.password().done).status).toBe(200);
     // four are still at Shopware, so there is one place
     const second = many(5, (i) => requests.password(`noch${i}`));
-    await settle(50);
+    await idle();
     expect(asked(TOKEN)).toBe(6);
     answerWrong();
     expect(count(await statuses(first), 401)).toBe(4);
@@ -364,20 +375,20 @@ describe("the login limit", () => {
   });
 
   it("lets five wrong passwords through, sent at once", async () => {
-    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    shopware.answers[TOKEN] = async (body) => (await idle(), checksPassword(body));
     const list = await statuses(many(30, (i) => requests.password(`falsch${i}`)));
     expect([count(list, 401), count(list, 429)]).toEqual([5, 25]);
     expect(asked(TOKEN)).toBe(5);
   });
 
   it("lets twenty of one address through, sent at once with other names", async () => {
-    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    shopware.answers[TOKEN] = async (body) => (await idle(), checksPassword(body));
     const list = await statuses(many(40, (i) => requests.password("falsch", `name${i}`)));
     expect([count(list, 401), count(list, 429)]).toEqual([20, 20]);
   });
 
   it("lets five of one person in who log in at once, the others a moment later", async () => {
-    shopware.answers[TOKEN] = async (body) => (await settle(), checksPassword(body));
+    shopware.answers[TOKEN] = async (body) => (await idle(), checksPassword(body));
     for (let i = 0; i < 3; i++) {
       const list = await statuses(many(30, () => requests.password()));
       expect([count(list, 200), count(list, 429)]).toEqual([5, 25]);
@@ -387,7 +398,7 @@ describe("the login limit", () => {
   it("answers one attempt too many at once, without a word about wrong passwords", async () => {
     shopware.answers[TOKEN] = never;
     const running = many(5, () => requests.password());
-    await settle();
+    await idle();
     const refused = requests.password();
     expect(await answerOf(refused)).toEqual({
       status: 429,
@@ -403,9 +414,10 @@ describe("the login limit", () => {
   it("serves the others while thousands try one name", async () => {
     shopware.answers[TOKEN] = (body) => (body.username === "chef" ? never() : checksPassword(body));
     const flood = many(2000, () => requests.password("falsch"));
-    await settle(200);
+    await idle();
     // all but five have their answer already, and Shopware has seen no more than those
-    const answered = await Promise.all(flood.map(({ done }) => Promise.race([done, settle(50).then(() => null)])));
+    const rest = idle().then(() => null);
+    const answered = await Promise.all(flood.map(({ done }) => Promise.race([done, rest])));
     expect(answered.filter((response) => response?.status === 429)).toHaveLength(1995);
     expect(asked(TOKEN)).toBe(5);
     expect((await call("POST", "/api/auth/login", { body: { username: "theke", password: "geheim" } })).status).toBe(
@@ -446,7 +458,7 @@ describe("the login limit", () => {
         return checksPassword(body);
       };
       const attempt = requests.password(password);
-      await settle();
+      await idle();
       await pass(20 * SECOND);
       check();
       expect(await answerOf(attempt)).toEqual({ status: 504, message: OUTAGE });
@@ -493,7 +505,7 @@ it("writes the stack of a mistake of ours to the log, not of an outage", async (
 it("a login that gives up late neither replaces a newer one nor comes back after its logout", async () => {
   shopware.answers[TOKEN] = never;
   const old = requests.password();
-  await settle();
+  await idle();
   shopware.answers = {};
   await pass(SECOND);
   await logIns.password("theke");
