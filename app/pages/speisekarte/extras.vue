@@ -11,7 +11,7 @@ const busy = ref<string | null>(null);
 // groups are closed by default: the name and what is in them is enough to find the right one
 const open = ref(new Set<string>());
 const toggleOpen = (id: string) => (open.value.has(id) ? open.value.delete(id) : open.value.add(id));
-const { data } = await useBranchData<ExtraGroupList>("extra-groups", "/api/extra-groups");
+const { data, error, refresh } = await useBranchData<ExtraGroupList>("extra-groups", "/api/extra-groups");
 
 // every group is edited on its own copy and saved on its own
 const drafts = ref<Record<string, { name: string; productIds: string[] }>>({});
@@ -94,7 +94,8 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
         das sind, legen Sie im Gericht unter Extras fest.
       </p>
     </div>
-    <p v-if="!data?.groups.length" class="text-muted-foreground">
+    <LoadError v-if="!data" :error="error" :retry="refresh" />
+    <p v-else-if="!data.groups.length" class="text-muted-foreground">
       Noch keine Extras-Gruppen. Legen Sie unten die erste an, z. B. „Pizza Extras“, und haken Sie die Extras an.
     </p>
 
@@ -173,7 +174,7 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
       </CardContent>
     </Card>
 
-    <Card>
+    <Card v-if="data">
       <CardContent>
         <form class="flex flex-wrap items-end gap-2" @submit.prevent="create">
           <div class="grid min-w-48 flex-1 gap-2">
