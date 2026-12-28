@@ -333,13 +333,14 @@ export async function adminApi<T>(
   path: string,
   options: Parameters<typeof $fetch>[1] = {},
 ): Promise<T> {
-  const call = (token: string) => callShopware<T>(token, path, options);
+  const call = async (renewed = false) => callShopware<T>(await accessToken(event, renewed), path, options);
   try {
-    return await call(await accessToken(event));
+    return await call().catch((error) => {
+      if (error instanceof FetchError && error.statusCode === 401) return call(true);
+      throw error;
+    });
   } catch (error) {
-    if (error instanceof FetchError && error.statusCode === 401) {
-      return call(await accessToken(event, true));
-    }
+    // a second 401 stays one
     throw toH3Error(error);
   }
 }

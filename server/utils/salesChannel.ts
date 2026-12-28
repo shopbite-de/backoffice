@@ -99,6 +99,7 @@ export async function menuCategoryOf(event: H3Event, channel: SalesChannel): Pro
     let failure: { statusCode?: number } | undefined;
     try {
       await readMenuCategories(event);
+      if (known() === entry) console.warn(`[menu] the plugin's settings leave out the branch ${channel.id}`);
     } catch (error) {
       failure = error as { statusCode?: number };
       if (failure.statusCode === 401) throw error;
