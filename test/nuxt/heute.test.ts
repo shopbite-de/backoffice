@@ -472,6 +472,63 @@ describe("the opening hours", () => {
     expect(page.text()).not.toContain("wieder offen");
   });
 
+  it.each([
+    ["a holiday was entered meanwhile", serving, holiday, "Die Pause ist beendet."],
+    ["the hours could not be read", serving, null, "Die Pause ist beendet."],
+    ["the shop has opened meanwhile", { ...closed, validForSeconds: 600 }, serving, "Shop ist wieder offen."],
+  ])("say after a pause what its answer says, not the reading before: %s", async (_name, before, after, message) => {
+    await visitWith({ ...paused, opening: before });
+    await (await press(before.open ? "Shop wieder öffnen" : "Pause beenden")).answer({ ...open, opening: after });
+    await settle();
+    expect(page.get("section [role=status]").text()).toBe(message);
+  });
+
+  it.each<[string, Partial<ShopSettings>, Partial<ShopSettings>]>([
+    ["the hours fail once", { opening: null }, { opening: serving }],
+    ["the shop closes", { opening: closed, canPauseUntilTonight: false }, { opening: closed }],
+  ])("do not remove the message of a failed save: %s", async (_name, first, second) => {
+    const now = { ...open, opening: { ...serving, validForSeconds: 10 } };
+    await visitWith(now);
+    await (await press("Bestellungen pausieren")).fail();
+    await last().answer(now);
+    for (const change of [first, second]) {
+      const before = last();
+      await pass(TICK);
+      if (change.opening && last() === before) await pass(600_000);
+      await last().answer({ ...open, ...change });
+      await settle();
+      expect(page.text()).toContain("Das hat nicht geklappt");
+    }
+    // until the shop is paused after all
+    void refreshNuxtData("settings");
+    await settle();
+    await last().answer({ ...open, ...paused });
+    await settle();
+    expect(page.text()).not.toContain("Das hat nicht geklappt");
+  });
+
+  it("do not remove the message of a failed save when midnight only renames the end of the pause", async () => {
+    const until = (pausedUntil: string) => ({ ...open, ...paused, pausedUntil });
+    await visitWith(until("morgen 02:00"));
+    await (await press("Shop wieder öffnen")).fail();
+    await last().answer(until("morgen 02:00"));
+    await pass(TICK);
+    await last().answer(until("02:00"));
+    await settle();
+    expect(title()).toBe("Shop pausiert bis 02:00");
+    expect(page.text()).toContain("Das hat nicht geklappt");
+  });
+
+  it('hand the focus on when they take "Bis heute Abend pausieren" away', async () => {
+    await visitWith({ opening: { ...serving, validForSeconds: 10 } });
+    button("Bis heute Abend pausieren").focus();
+    await pass(TICK);
+    await last().answer({ ...open, opening: closed, canPauseUntilTonight: false });
+    await settle();
+    expect(page.text()).not.toContain("Bis heute Abend pausieren");
+    expect(focused()).toBe("Bestellungen pausieren");
+  });
+
   it("are not claimed to be on when a timed pause ends by itself after closing", async () => {
     await visitWith({ ...pausedUntil, afterPause: { open: false, next: "morgen um 17:30 Uhr" } });
     expect(hint()).toContain("Danach gelten wieder die Öffnungszeiten. Nächste Öffnung: morgen um 17:30 Uhr.");

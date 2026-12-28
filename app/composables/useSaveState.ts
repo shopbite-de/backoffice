@@ -26,12 +26,16 @@ export function useSaveState(states = shallowReactive(new Map<string, SaveState>
     if (state.kind === "saved") setTimeout(() => states.get(key) === state && states.delete(key), 4_000);
   }
 
-  /** Runs a save; false when it failed (the error is shown at the key). */
-  async function run(key: string, save: () => Promise<unknown>, done = "Gespeichert"): Promise<boolean> {
+  /** Runs a save; false when it failed (the error is shown at the key). `done` may depend on the save's answer. */
+  async function run<T>(
+    key: string,
+    save: () => Promise<T>,
+    done: string | ((answer: T) => string) = "Gespeichert",
+  ): Promise<boolean> {
     set(key, { kind: "saving", message: "Speichert…" });
     try {
-      await save();
-      set(key, { kind: "saved", message: done });
+      const answer = await save();
+      set(key, { kind: "saved", message: typeof done === "string" ? done : done(answer) });
       return true;
     } catch (e) {
       if (!otherBranch(e)) set(key, { kind: "error", message: errorMessage(e) });
