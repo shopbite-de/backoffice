@@ -6,7 +6,7 @@ import type { MenuDish, MenuSection } from "#shared/types/backoffice";
 definePageMeta({ capability: "menu" });
 useHead({ title: "Speisekarte" });
 const api = useBranchApi();
-const { data: menu, refresh } = await useBranchData<MenuSection[]>("menu", "/api/menu");
+const { data: menu, error, refresh } = await useBranchData<MenuSection[]>("menu", "/api/menu");
 // feedback per dish, below its row (the list is long, a message at the top would be out of sight)
 const saves = useSaveState();
 
@@ -109,6 +109,8 @@ watch(current, (id) => {
       </div>
     </div>
 
+    <LoadError v-if="!menu" :error="error" :retry="refresh" />
+
     <Alert v-if="missing" class="border-warning-border bg-warning text-warning-foreground">
       <TriangleAlert aria-hidden="true" />
       <AlertTitle>Allergene und Zusatzstoffe fehlen bei {{ missing }} Gerichten</AlertTitle>
@@ -117,7 +119,7 @@ watch(current, (id) => {
       </AlertDescription>
     </Alert>
 
-    <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
+    <div v-if="menu" class="flex flex-wrap items-center gap-x-4 gap-y-3">
       <div class="relative min-w-60 flex-1">
         <Label for="suche" class="sr-only">Gericht suchen</Label>
         <Search
@@ -163,8 +165,14 @@ watch(current, (id) => {
       </ul>
     </nav>
 
-    <p v-if="!filtered.length" class="text-muted-foreground">
-      {{ query ? `Kein Gericht passt zu „${query}“.` : "Alle Gerichte haben geprüfte Allergene." }}
+    <p v-if="menu && !filtered.length" class="text-muted-foreground">
+      {{
+        query
+          ? `Kein Gericht passt zu „${query}“.`
+          : onlyMissing
+            ? "Alle Gerichte haben geprüfte Allergene."
+            : "Noch keine Gerichte auf der Karte."
+      }}
     </p>
 
     <section v-for="section in filtered" :key="section.id" :aria-labelledby="`s-${section.id}`" class="space-y-2">

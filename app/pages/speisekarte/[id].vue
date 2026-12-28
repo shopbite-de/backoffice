@@ -10,10 +10,15 @@ const id = route.params.id as string;
 const saves = useSaveState();
 const saving = ref(false);
 
-const [{ data: dish }, { data: options }] = await Promise.all([
+const [dishData, optionsData] = await Promise.all([
   useBranchData<DishDetail>(`dish-${id}`, `/api/dishes/${id}`),
   useBranchData<DishFormOptions>("dish-options", "/api/dishes/options"),
 ]);
+const { data: dish, error: dishError } = dishData;
+const { data: options, error: optionsError } = optionsData;
+/** Only what is missing. */
+const retry = () =>
+  Promise.all([dishData, optionsData].filter((request) => !request.data.value).map((request) => request.refresh()));
 useHead({ title: () => dish.value?.name ?? "Gericht" });
 
 // the form works on a copy; prices and measures are typed as German text
@@ -554,4 +559,13 @@ const diet = computed({
       </AlertDialogContent>
     </AlertDialog>
   </form>
+  <div v-else class="space-y-6">
+    <div>
+      <Button variant="link" class="h-auto px-0 text-muted-foreground" as-child>
+        <NuxtLink to="/speisekarte"><ArrowLeft aria-hidden="true" />Zur Speisekarte</NuxtLink>
+      </Button>
+      <h1 class="mt-1 text-2xl font-semibold">Gericht</h1>
+    </div>
+    <LoadError :error="dishError ?? optionsError" :retry="retry" />
+  </div>
 </template>

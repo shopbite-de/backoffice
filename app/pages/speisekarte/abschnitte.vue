@@ -7,7 +7,7 @@ useHead({ title: "Abschnitte" });
 const api = useBranchApi();
 // feedback at the section that changed, "neu" at the create forms
 const saves = useSaveState();
-const { data: sections } = await useBranchData<MenuSectionDetail[]>("sections", "/api/sections");
+const { data: sections, error, refresh } = await useBranchData<MenuSectionDetail[]>("sections", "/api/sections");
 const parents = computed(() => (sections.value ?? []).map((s) => ({ id: s.id, name: s.name })));
 
 function patch(section: MenuSectionDetail, body: Record<string, unknown>, message: string) {
@@ -63,7 +63,8 @@ async function createSub(parent: MenuSectionDetail) {
         Spaghetti.
       </p>
     </div>
-    <p v-if="!sections?.length" class="text-muted-foreground">
+    <LoadError v-if="!sections" :error="error" :retry="refresh" />
+    <p v-else-if="!sections.length" class="text-muted-foreground">
       Noch keine Abschnitte. Legen Sie unten den ersten an, z. B. „Pizza“; danach ordnen Sie Gerichte zu.
     </p>
     <ol class="space-y-3">
@@ -118,7 +119,7 @@ async function createSub(parent: MenuSectionDetail) {
       </li>
     </ol>
 
-    <Card>
+    <Card v-if="sections">
       <CardContent>
         <form class="flex flex-wrap items-end gap-2" @submit.prevent="createSection">
           <div class="grid min-w-48 flex-1 gap-2">
