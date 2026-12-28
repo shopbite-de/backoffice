@@ -16,7 +16,7 @@ const open = (dayOfWeek: number, openingTime: string, closingTime: string) => ({
   closingTime,
 });
 const end = (hours: ReturnType<typeof open>[], now: string, timeZone = BERLIN) =>
-  endOfTonight(hours, timeZone, new Date(now)).toISOString();
+  endOfTonight({ hours, holidays: [], timeZone }, new Date(now)).toISOString();
 
 describe("endOfTonight", () => {
   it("is the end of today's interval, also before it opens", () => {
@@ -63,6 +63,18 @@ describe("endOfTonight", () => {
 
   it("carries Sunday's interval into Monday", () => {
     expect(end([open(SUN, "18:00", "01:00")], "2026-11-16T00:10:00+01:00")).toBe("2026-11-16T00:00:00.000Z");
+  });
+
+  it("ends at midnight on a holiday, and leaves out a service of yesterday's holiday", () => {
+    const hours = [open(SUN, "18:00", "02:00"), open(MON, "18:00", "22:00")];
+    const at = (now: string, day: string) =>
+      endOfTonight(
+        { hours, holidays: [{ start: day, end: day }], timeZone: BERLIN },
+        new Date(`2026-11-16T${now}:00+01:00`),
+      ).toISOString();
+    expect(at("00:30", "2026-11-14")).toBe("2026-11-16T01:00:00.000Z");
+    expect(at("00:30", "2026-11-15")).toBe("2026-11-16T21:00:00.000Z");
+    expect(at("00:30", "2026-11-16")).toBe("2026-11-16T23:00:00.000Z");
   });
 
   it("takes the weekday of the shop's time zone, not of UTC", () => {

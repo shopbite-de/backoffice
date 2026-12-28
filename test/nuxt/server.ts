@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import type { AuthState } from "../../app/composables/useBackofficeApi";
-import type { ShopSettings } from "../../shared/types/backoffice";
+import type { OpeningStatus, ShopSettings } from "../../shared/types/backoffice";
 import { BRANCH_HEADER } from "../../shared/utils/branch";
 
 /**
@@ -31,16 +31,26 @@ export async function firstRead(mounting: Promise<unknown>) {
   while (!mounted && server.requests.length === before) await flush();
 }
 
+/** what the server says of the hours and holidays, for the longest time it does */
+export const serving: OpeningStatus = {
+  open: true,
+  reason: null,
+  next: null,
+  takesOrders: true,
+  validForSeconds: 600,
+};
 export const state = (channelId: string, change: Partial<ShopSettings> = {}): ShopSettings => ({
   channelId,
   orderingOpen: true,
   pausedUntil: null,
+  opening: serving,
+  afterPause: null,
   canPauseUntilTonight: true,
   shippingMethods: [],
   ...change,
 });
 export const paused = { orderingOpen: false, canPauseUntilTonight: false };
-export const pausedUntil = { ...paused, pausedUntil: "22:00" };
+export const pausedUntil = { ...paused, pausedUntil: "22:00", afterPause: { open: true, next: null } };
 
 export const server = {
   branch: "nord",

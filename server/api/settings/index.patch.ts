@@ -28,8 +28,7 @@ export default defineEventHandler(async (event) => {
   const channel = await currentSalesChannel(event);
   const body: typeof changes & { orderingPausedUntil?: string } = changes;
   if (pauseUntilTonight) {
-    const { hours } = await loadBusinessHours(event, channel);
-    body.orderingPausedUntil = endOfTonight(hours, channel.timeZone, new Date()).toISOString();
+    body.orderingPausedUntil = endOfTonight(await loadSchedule(event, channel), new Date()).toISOString();
   }
   const settings = await adminApi<PluginSettings>(event, `/_action/shopbite/settings/${channel.id}`, {
     method: "PATCH",

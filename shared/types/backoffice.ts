@@ -74,14 +74,34 @@ export interface ShippingMethodLeadTime {
   editable: boolean; // false when the method is also used by branches this person is not bound to
 }
 
+/** Whether the shop is open by its hours and holidays, apart from any pause (table: server/utils/openingStatus.ts). */
+export interface OpeningStatus {
+  open: boolean;
+  /** why it is closed, null while open */
+  reason: "holiday" | "closingDay" | "hours" | null;
+  /** the next opening, ready to show ("17:30 Uhr", "morgen um 17:30 Uhr"), null = open, or none is entered */
+  next: string | null;
+  /** guests can order for a service of today: before opening too, but not shortly before the last closing */
+  takesOrders: boolean;
+  /** how long this counts at most, from the moment it was asked for */
+  validForSeconds: number;
+}
+
+/** What is so once a timed pause has ended. */
+export type AfterPause = Pick<OpeningStatus, "open" | "next">;
+
 export interface ShopSettings {
   /** the branch these settings belong to: a late answer must not show on another branch's card */
   channelId: string;
-  /** guests can order now (within the opening hours); false while a pause with or without an end runs */
+  /** the pause switch alone: false while a pause with or without an end runs */
   orderingOpen: boolean;
   /** when a timed pause ends, ready to show ("22:00", "morgen 02:00", shop time zone); null = no timed pause */
   pausedUntil: string | null;
-  /** "Bis heute Abend" can be offered: the plugin knows timed pauses and the person may read the opening hours */
+  /** null = hours or holidays could not be read, so nobody knows whether the shop is open */
+  opening: OpeningStatus | null;
+  /** null = no timed pause, or as above */
+  afterPause: AfterPause | null;
+  /** "Bis heute Abend" can be offered: the plugin knows timed pauses, and today has a service left or nobody knows */
   canPauseUntilTonight: boolean;
   shippingMethods: ShippingMethodLeadTime[];
 }

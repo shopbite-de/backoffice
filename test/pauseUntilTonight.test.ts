@@ -1,5 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import * as orderingPause from "../server/utils/orderingPause";
+import { loadSchedule } from "../server/utils/openingStatus";
+import { endOfTonight } from "../server/utils/orderingPause";
 
 /*
  * "Bis heute Abend" through the settings routes: the server turns it into the plugin's
@@ -15,6 +16,7 @@ let plugin: Record<string, unknown> = {};
 let refuse: { statusCode: number; statusMessage: string } | null = null;
 let hoursError: { statusCode: number; statusMessage: string } | null = null;
 const calls: { path: string; options?: { method?: string; body?: unknown } }[] = [];
+let holidays: { start: string; end: string }[] = [];
 const purges: unknown[] = [];
 
 vi.useFakeTimers({ now: new Date("2026-11-16T18:00:00+01:00"), toFake: ["Date"] });
@@ -28,16 +30,19 @@ vi.stubGlobal("createError", refusal);
 vi.stubGlobal("readValidBody", async (_event: unknown, schema: { parse: (v: unknown) => unknown }) =>
   schema.parse(body),
 );
-vi.stubGlobal("endOfTonight", orderingPause.endOfTonight);
-vi.stubGlobal("pauseEndLabel", orderingPause.pauseEndLabel);
+vi.stubGlobal("isError", () => true);
+vi.stubGlobal("toH3Error", (error: unknown) => error);
+vi.stubGlobal("inTime", (_ms: number, work: (signal: AbortSignal) => unknown) => work(new AbortController().signal));
+vi.stubGlobal("endOfTonight", endOfTonight);
+vi.stubGlobal("loadSchedule", loadSchedule);
 vi.stubGlobal("toShopSettings", (await import("../server/utils/settings")).toShopSettings);
 vi.stubGlobal("currentSalesChannel", async () => channel);
-vi.stubGlobal("loadBusinessHours", async (_event: unknown, known: unknown) => {
-  expect(known).toBe(channel);
-  if (hoursError) throw refusal(hoursError);
-  return { channel, hours: [monday] };
-});
 vi.stubGlobal("adminApi", async (_event: unknown, path: string, options?: { method?: string; body?: unknown }) => {
+  if (path.startsWith("/_proxy/")) {
+    expect(path).toMatch(new RegExp(`^/_proxy/store-api/${channel.id}/shopbite/(business-hour|holiday)$`));
+    if (hoursError) throw refusal(hoursError);
+    return path.endsWith("/holiday") ? { holidays } : { businessHours: [monday] };
+  }
   calls.push({ path, options });
   if (refuse) throw refusal(refuse);
   return plugin;
@@ -54,9 +59,11 @@ const event = {} as never;
 beforeEach(() => {
   calls.length = 0;
   purges.length = 0;
+  vi.setSystemTime(new Date("2026-11-16T18:00:00+01:00"));
   body = { pauseUntilTonight: true };
   refuse = null;
   hoursError = null;
+  holidays = [];
   plugin = { orderingOpen: true, orderingPausedUntil: null, shippingMethods: [] };
 });
 
@@ -80,6 +87,15 @@ describe("GET /api/settings", () => {
     expect(await get(event)).toMatchObject({ orderingOpen: true, canPauseUntilTonight: true });
   });
 
+  it.each([
+    ["a holiday", () => (holidays = [{ start: "2026-11-16T12:00:00Z", end: "2026-11-16T12:00:00Z" }])],
+    ["a closing day", () => vi.setSystemTime(new Date("2026-11-17T12:00:00+01:00"))],
+    ["after closing", () => vi.setSystemTime(new Date("2026-11-16T22:30:00+01:00"))],
+  ])("offers no button without an evening to wait for: %s", async (_name, arrange) => {
+    arrange();
+    expect(await get(event)).toMatchObject({ orderingOpen: true, canPauseUntilTonight: false });
+  });
+
   it("gives the end of a running pause in the shop's time zone, never the raw time", async () => {
     plugin = { orderingOpen: false, orderingPausedUntil: UNTIL, shippingMethods: [] };
     expect(await get(event)).toEqual({
@@ -87,6 +103,9 @@ describe("GET /api/settings", () => {
       orderingOpen: false,
       pausedUntil: "22:00",
       canPauseUntilTonight: false,
+      opening: { open: true, reason: null, next: null, takesOrders: true, validForSeconds: 600 },
+      // it ends with today's service, so nothing opens by itself then
+      afterPause: { open: false, next: "Montag, 23.11. um 11:00 Uhr" },
       shippingMethods: [],
     });
   });
@@ -120,6 +139,12 @@ describe("PATCH /api/settings", () => {
     body = input;
     await expect(patch(event)).rejects.toThrow();
     expect(calls).toEqual([]);
+  });
+
+  it("lasts until midnight when a page from before the holiday still asks for it", async () => {
+    holidays = [{ start: "2026-11-14T12:00:00Z", end: "2026-11-16T12:00:00Z" }];
+    await patch(event);
+    expect(calls[0]!.options?.body).toEqual({ orderingPausedUntil: "2026-11-16T23:00:00.000Z" });
   });
 
   it("never takes the end from the browser", async () => {
