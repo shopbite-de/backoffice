@@ -43,6 +43,7 @@ const Body = z.object({
 export default defineEventHandler(async (event) => {
   const id = Id.parse(getRouterParam(event, "id"));
   const input = await readValidBody(event, Body);
+  await assertOwnProduct(event, id);
   await saveDish(event, id, input);
   await purgeStorefronts(event, { products: [id] });
   return loadDish(event, id);

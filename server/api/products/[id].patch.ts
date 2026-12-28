@@ -21,12 +21,12 @@ interface Product {
 export default defineEventHandler(async (event) => {
   const id = Id.parse(getRouterParam(event, "id"));
   const body = await readValidBody(event, Body);
+  const channel = await assertOwnProduct(event, id);
   const payload: Record<string, unknown> = {};
 
   if (body.onMenu !== undefined) payload.active = body.onMenu;
 
   if (body.price !== undefined) {
-    const channel = await currentSalesChannel(event);
     const { data } = await adminSearch<Product>(event, "product", {
       ids: [id],
       associations: { tax: {} },
