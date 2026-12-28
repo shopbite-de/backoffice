@@ -262,6 +262,18 @@ it("changes the text exactly there", async () => {
   expect(await title("22T01:31:00")).toBe("Geschlossen, öffnet 17:00 Uhr");
 });
 
+it.each(["24:00", "00:00", "23:59"])(
+  "takes the last order for 23:55 in a service until %s, like the storefront",
+  async (closing) => {
+    hours = [{ dayOfWeek: FRIDAY, openingTime: "17:30", closingTime: closing }];
+    // 15 minutes for a pickup
+    const before = (await settingsAt("2026-11-20T23:40:00+01:00")).opening!;
+    expect(before).toMatchObject({ open: true, takesOrders: true, validForSeconds: 60 });
+    const after = (await settingsAt("2026-11-20T23:41:00+01:00")).opening!;
+    expect(after).toMatchObject({ open: true, takesOrders: false });
+  },
+);
+
 it("reads clock, weekday and holiday in the shop's time zone", async () => {
   channel = { ...channel, timeZone: "America/New_York" };
   // Saturday 00:30 in Berlin, Friday 18:30 in the shop
