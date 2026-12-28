@@ -17,6 +17,12 @@ import type { SalesChannel } from "./salesChannel";
  * | before opening, between two services          | no   | `hours`      | yes, for later today                   |
  * | after closing                                 | no   | `hours`      | no                                     |
  *
+ * An order has to be ready by the last time the storefront offers in a service: they are 5 minutes apart and never
+ * 24:00, so 23:55 for a service until 23:59 or midnight.
+ *
+ * A late evening entered as two rows (Saturday to 24:00, Sunday 00:00 to 01:30) counts as two services, like in the
+ * plugin; the storefront joins them, so it differs after a holiday on the Saturday and in the last minutes before midnight.
+ *
  * | reading                                       | what the browser gets                                        |
  * | --------------------------------------------- | ------------------------------------------------------------ |
  * | hours and holidays                            | the status, and for how long it counts at most               |
@@ -29,6 +35,8 @@ import type { SalesChannel } from "./salesChannel";
 const MAX_VALID = 10 * 60_000;
 /** The settings wait for it, and the browser waits 30 s for them. */
 const WAIT_MS = 10_000;
+/** Between two times the storefront offers. */
+const TIME_STEP = 5 * MINUTE;
 /** How far ahead the next opening is looked for, like the storefront. */
 const NEXT_OPENING_DAYS = 60;
 /** Without a shipping method, like the storefront. */
@@ -84,8 +92,11 @@ export function openingStatus(schedule: Schedule, leadTimes: number[], date: Dat
   const open = services.some(isRunning(now));
   const lead = (leadTimes.length ? Math.min(...leadTimes) : DEFAULT_LEAD_MINUTES) * MINUTE;
   // to the minute, like the storefront: the closing minute and the last minute for an order count
-  const changes = services.flatMap(({ start, end }) => [start, end + MINUTE, end - lead + MINUTE]);
-  const change = Math.min(...[...changes, instantOf(today + DAY, timeZone)].filter((at) => at > now));
+  const midnight = instantOf(today + DAY, timeZone);
+  const lastTime = (end: number) => end - (end === midnight ? TIME_STEP : end % TIME_STEP);
+  const lastOrder = (end: number) => lastTime(end) - lead + MINUTE;
+  const changes = services.flatMap(({ start, end }) => [start, end + MINUTE, lastOrder(end)]);
+  const change = Math.min(...[...changes, midnight].filter((at) => at > now));
   return {
     open,
     reason: open
@@ -96,7 +107,7 @@ export function openingStatus(schedule: Schedule, leadTimes: number[], date: Dat
           ? "hours"
           : "closingDay",
     next: open ? null : nextOpening(schedule, now, now),
-    takesOrders: services.some(({ end }) => now < end - lead + MINUTE),
+    takesOrders: services.some(({ end }) => now < lastOrder(end)),
     validForSeconds: Math.ceil(Math.min(change - now, MAX_VALID) / 1000),
   };
 }
