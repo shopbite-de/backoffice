@@ -17,7 +17,7 @@ vi.stubGlobal("adminSearch", async () => ({
 const { restaurantChannels } = await import("../server/utils/salesChannel");
 
 it("the time zone is the branch's business time zone, Europe/Berlin without one", async () => {
-  const channels = await restaurantChannels({} as never);
+  const channels = await restaurantChannels({ context: {} } as never);
   expect(channels.map((c) => [c.id, c.timeZone])).toEqual([
     ["nord", "Europe/Lisbon"],
     ["sued", "Europe/Berlin"],

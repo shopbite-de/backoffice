@@ -48,6 +48,7 @@ const product = (n: number, name: string, categoryIds: string[] | null, more: Re
   configuratorSettings: [],
   crossSellings: [],
   children: [],
+  visibleIn: [NORD],
   ...more,
 });
 const own = {
@@ -55,21 +56,31 @@ const own = {
   "a dish that is switched off": product(102, "Funghi", [PIZZA], { active: false }),
   "a dish in a sub-section": product(103, "Verdura", [VEGAN]),
   "a dish in a deeper category": product(104, "Rucola", [DEEP]),
-  "a dish of both branches": product(105, "Cola", [SUSHI, PIZZA]),
+  "a dish of both branches": product(105, "Cola", [SUSHI, PIZZA], { visibleIn: [NORD, SUED] }),
   "a dish that is also in a category outside the menu": product(106, "Tipp", [TEASER, PIZZA]),
+  "a product only in a category outside the menu, visible in this shop": product(108, "Gutschein", [TEASER]),
   "a dish with a section that a dynamic one shows as well": product(107, "Neu", [PIZZA], { streamIds: [hex(99)] }),
 };
+/** What the menu page lists. */
+const onMenu = Object.values(own).filter(
+  (p) => p.categoryIds!.includes(PIZZA) || p.categoryIds!.some((c) => [VEGAN, DEEP].includes(c)),
+);
 const inNoMenu = {
   "an extra": product(110, "Käse", null),
   "a dish without a section": product(111, "Pause", []),
 };
 const variant = product(120, "Margherita groß", null, { parentId: own["a dish"].id });
-const foreignDish = product(201, "Maki", [SUSHI]);
+const foreignDish = product(201, "Maki", [SUSHI], { visibleIn: [SUED] });
 const foreign = {
   "a dish of the other branch": foreignDish,
-  "a variant of the other branch": product(202, "Maki groß", null, { parentId: foreignDish.id }),
-  "a product only in a category outside every menu": product(203, "Gutschein", [TEASER]),
-  "a product only a dynamic section shows": product(204, "Aktion", [TEASER], { streamIds: [hex(99)] }),
+  "a variant of the other branch": product(202, "Maki groß", null, { parentId: foreignDish.id, visibleIn: [] }),
+  "a product only in a category outside every menu, not visible here": product(203, "Gutschein", [TEASER], {
+    visibleIn: [SUED],
+  }),
+  "a product only a dynamic section shows, not visible here": product(204, "Aktion", [TEASER], {
+    streamIds: [hex(99)],
+    visibleIn: [],
+  }),
 };
 const products = [...Object.values(own), ...Object.values(inNoMenu), variant, ...Object.values(foreign)];
 
@@ -78,7 +89,7 @@ type Filter = { type: string; field: string; value: unknown; queries?: Filter[] 
 function search(rows: Record<string, unknown>[], body: Record<string, unknown>) {
   const matches = (row: Record<string, unknown>, { type, field, value, queries }: Filter): boolean => {
     if (type === "not") return !queries!.some((query) => matches(row, query));
-    const key = field === "categories.id" ? "categoryIds" : field;
+    const key = { "categories.id": "categoryIds", "visibilities.salesChannelId": "visibleIn" }[field] ?? field;
     const values = [row[key] ?? []].flat();
     if (type === "contains") return String(row[key]).includes(String(value));
     if (type === "equals") return value === null ? !values.length : values.includes(value);
@@ -186,10 +197,58 @@ describe("of this branch: as before", () => {
     const dishes = menu.flatMap((s) => [...s.dishes, ...s.subsections.flatMap((sub) => sub.dishes)]);
     const { extraCandidates } = (await call("GET", "/api/dishes/options", { branch })).json;
     expect(dishes.map((d) => d.id).sort()).toEqual(
-      branch === NORD ? Object.values(own).map((p) => p.id) : [own["a dish of both branches"].id, foreignDish.id],
+      branch === NORD ? onMenu.map((p) => p.id) : [own["a dish of both branches"].id, foreignDish.id],
     );
     expect(extraCandidates).toHaveLength(2);
     for (const { id } of [...dishes, ...extraCandidates])
       for (const request of all) expect((await run(request, id, branch)).status).toBe(200);
   });
+});
+
+describe("remove from the menu, then undo in the open editor", () => {
+  type Operation = { action: string; entity: string; payload: Record<string, unknown>[] };
+  let stored: ReturnType<typeof product>[];
+  beforeEach(() => {
+    stored = structuredClone(products);
+    shopware.answers["/search/product"] = (body) => search(stored, body);
+    // the sections of a save, as Shopware stores them
+    shopware.answers["/_action/sync"] = (body) => {
+      for (const { action, entity, payload } of body as unknown as Operation[])
+        for (const row of payload) {
+          const dish = stored.find((p) => p.id === (row.productId ?? row.id));
+          if (!dish) continue;
+          if (entity === "product_category" && action === "delete")
+            dish.categoryIds = dish.categoryIds!.filter((id) => id !== row.categoryId);
+          if (entity === "product" && row.categories) {
+            const added = (row.categories as { id: string }[]).map((c) => c.id);
+            dish.categoryIds = [...new Set([...(dish.categoryIds ?? []), ...added])];
+          }
+        }
+      return {};
+    };
+  });
+
+  it.each([
+    ["a dish of this branch only", "a dish", [PIZZA]],
+    ["a dish of both branches", "a dish of both branches", [SUSHI, PIZZA]],
+    [
+      "a dish that is also in a category outside the menu",
+      "a dish that is also in a category outside the menu",
+      [TEASER, PIZZA],
+    ],
+  ] as const)("%s", async (_name, kind, before) => {
+    const { id } = own[kind];
+    const save = (sectionIds: string[]) =>
+      call("PUT", `/api/dishes/${id}`, { branch: NORD, body: { ...input, sectionIds } });
+    expect(await save([])).toMatchObject({ status: 200, json: { sectionIds: [] } });
+    expect((await call("PATCH", `/api/products/${id}`, { branch: NORD, body: { price: 11 } })).status).toBe(200);
+    expect(await save([PIZZA])).toMatchObject({ status: 200, json: { sectionIds: [PIZZA] } });
+    expect(stored.find((p) => p.id === id)!.categoryIds!.sort()).toEqual([...before].sort());
+  });
+});
+
+it("one request asks for the sales channels once", async () => {
+  shopware.requests = [];
+  await call("PUT", `/api/dishes/${own["a dish"].id}`, { branch: NORD, body: input });
+  expect(shopware.requests.filter((r) => r === "POST /search/sales-channel")).toHaveLength(1);
 });

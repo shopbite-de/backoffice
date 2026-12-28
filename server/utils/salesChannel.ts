@@ -119,29 +119,34 @@ export async function menuCategoryOf(event: H3Event, channel: SalesChannel): Pro
   return entry.menuCategoryId ?? channel.navigationCategoryId;
 }
 
+async function searchChannels(event: H3Event, listed: string[], channelIds?: string[] | null) {
+  const filter: Record<string, unknown>[] = listed.length
+    ? [{ type: "equalsAny", field: "id", value: listed }]
+    : [{ type: "equals", field: "active", value: true }];
+  if (channelIds) filter.push({ type: "equalsAny", field: "id", value: channelIds.length ? channelIds : ["-"] });
+  const { data } = await adminSearch<SalesChannelRow>(event, "sales-channel", {
+    filter,
+    includes: {
+      sales_channel: ["id", "translated", "navigationCategoryId", "currencyId", "languageId", "businessTimeZone"],
+    },
+  });
+  return data;
+}
+
 /**
  * The branches (sales channels) the logged-in person works for: the
  * configured list in its order, else every active channel of the instance,
  * narrowed to the person's own branches (user custom field, see profile.ts).
  */
 export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]> {
-  const configured = configuredChannels();
+  const listed = configuredChannels().map((c) => c.id);
   const session = await useShopwareSession(event);
-  const { channelIds } = session.data;
-  const listed = configured.map((c) => c.id);
-  const filter: Record<string, unknown>[] = listed.length
-    ? [{ type: "equalsAny", field: "id", value: listed }]
-    : [{ type: "equals", field: "active", value: true }];
-  if (channelIds) filter.push({ type: "equalsAny", field: "id", value: channelIds.length ? channelIds : ["-"] });
-  const result = await adminSearch<SalesChannelRow>(event, "sales-channel", {
-    filter,
-    includes: {
-      sales_channel: ["id", "translated", "navigationCategoryId", "currencyId", "languageId", "businessTimeZone"],
-    },
-  });
-  // the search may have renewed the token, and with it the person's branches
+  // once per request, which asks for its branch several times
+  event.context.channelRows ??= searchChannels(event, listed, session.data.channelIds);
+  const result: SalesChannelRow[] = await event.context.channelRows;
+  // a search may have renewed the token, and with it the person's branches
   const allowed = session.data.channelIds;
-  const rows = result.data.filter((row) => !allowed || allowed.includes(row.id));
+  const rows = result.filter((row) => !allowed || allowed.includes(row.id));
   const order = (id: string) => (listed.includes(id) ? listed.indexOf(id) : 0);
   return rows
     .sort((a, b) => order(a.id) - order(b.id))
