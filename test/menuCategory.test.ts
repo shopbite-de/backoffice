@@ -158,6 +158,46 @@ describe("after a failure", () => {
   });
 });
 
+describe("Shopware refuses the access token once and then answers", () => {
+  /** 401, then with the renewed token `answer`. */
+  const refusedOnce = (answer: () => unknown) => {
+    let first = true;
+    return () => {
+      if (!first) return answer();
+      first = false;
+      return ofShopware(401)();
+    };
+  };
+
+  it("404 for the settings: the navigation category", async () => {
+    shopware.answers[SETTINGS] = refusedOnce(ofShopware(404));
+    expect(await menuOf(NORD)).toBe(NAVIGATION);
+  });
+
+  it.each([
+    [403, FORBIDDEN.message],
+    [500, "Shopware ist gerade nicht erreichbar"],
+    [401, "Shopware hat die Anfrage abgelehnt"],
+  ])("%i for another request: Shopware's own text stays on the server", async (status, message) => {
+    shopware.answers["/search/category"] = refusedOnce(ofShopware(status));
+    const answer = await call("GET", "/api/menu", { branch: NORD });
+    expect({ status: answer.status, message: answer.json.statusMessage }).toEqual({ status, message });
+    expect(JSON.stringify(answer.json)).not.toContain("secret detail");
+  });
+});
+
+it.each([
+  ["leave out this branch", { [SUED]: "sued" }, 1],
+  ["have it", { [NORD]: "nord" }, 0],
+])("a warning only when the settings leave out the branch: they %s", async (_name, menus, warnings) => {
+  shopware.answers[SETTINGS] = settings(menus);
+  await menuOf(NORD);
+  const lines = vi
+    .mocked(console.warn)
+    .mock.calls.filter(([line]) => String(line).includes(`leave out the branch ${NORD}`));
+  expect(lines).toHaveLength(warnings);
+});
+
 describe("several branches", () => {
   it("one answer serves all branches in it for a minute", async () => {
     shopware.answers[SETTINGS] = settings({ [NORD]: "nord", [SUED]: "sued" });
