@@ -34,16 +34,17 @@ export function sortSiblings<T extends { id: string; afterCategoryId: string | n
 
 /**
  * The sections of the channel's menu with their sub-sections (two levels, like the storefront;
- * deeper categories are left alone). `rows` is the flat list of both levels.
+ * deeper categories are left alone). `rows` is the flat list of both levels, `menuId` the category above them.
  */
 export async function loadSections(event: H3Event) {
   const channel = await currentSalesChannel(event);
+  const menuId = await menuCategoryOf(event, channel);
   const { data: all } = await adminSearch<CategoryRow>(event, "category", {
-    filter: [{ type: "contains", field: "path", value: `|${channel.menuCategoryId}|` }],
+    filter: [{ type: "contains", field: "path", value: `|${menuId}|` }],
     includes: { category: ["id", "parentId", "afterCategoryId", "active", "productAssignmentType", "translated"] },
     limit: 500,
   });
-  const topIds = new Set(all.filter((c) => c.parentId === channel.menuCategoryId).map((c) => c.id));
+  const topIds = new Set(all.filter((c) => c.parentId === menuId).map((c) => c.id));
   const data = all.filter((c) => topIds.has(c.id) || (c.parentId !== null && topIds.has(c.parentId)));
   const ids = data.map((c) => c.id);
   const [seo, counts] = await Promise.all([
@@ -75,7 +76,7 @@ export async function loadSections(event: H3Event) {
     return {
       id: c.id,
       name: c.translated.name,
-      parentId: c.parentId === channel.menuCategoryId ? null : c.parentId,
+      parentId: c.parentId === menuId ? null : c.parentId,
       visible: c.active,
       dishCount: (count.get(c.id) ?? 0) + children.reduce((sum, child) => sum + child.dishCount, 0),
       children,
@@ -94,7 +95,7 @@ export async function loadSections(event: H3Event) {
       sortSiblings(data.filter((child) => child.parentId === c.id)).map((child) => toDetail(child, [])),
     ),
   );
-  return { channel, rows: data, sections, seoUrls: seo.data };
+  return { channel, menuId, rows: data, sections, seoUrls: seo.data };
 }
 
 /** Siblings of a section in menu order (same parent). */

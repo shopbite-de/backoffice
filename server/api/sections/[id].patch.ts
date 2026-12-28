@@ -33,7 +33,7 @@ const Body = z.object({
 export default defineEventHandler(async (event) => {
   const id = Id.parse(getRouterParam(event, "id"));
   const body = await readValidBody(event, Body);
-  const { channel, rows, seoUrls } = await loadSections(event);
+  const { channel, menuId, rows, seoUrls } = await loadSections(event);
   const row = rows.find((r) => r.id === id);
   if (!row) throw createError({ statusCode: 404, statusMessage: "Abschnitt nicht gefunden" });
 
@@ -58,10 +58,10 @@ export default defineEventHandler(async (event) => {
     });
 
   if (body.parentId !== undefined) {
-    const target = body.parentId ?? channel.menuCategoryId;
+    const target = body.parentId ?? menuId;
     if (target !== row.parentId) {
       const intoSection = body.parentId !== null;
-      if (intoSection && !rows.some((r) => r.id === target && r.parentId === channel.menuCategoryId)) {
+      if (intoSection && !rows.some((r) => r.id === target && r.parentId === menuId)) {
         throw createError({ statusCode: 400, statusMessage: "Unterabschnitte gibt es nur in Abschnitten der Karte" });
       }
       if (intoSection && (target === id || rows.some((r) => r.parentId === id))) {

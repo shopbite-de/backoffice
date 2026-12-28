@@ -37,7 +37,7 @@ function sortSiblings(categories: Category[]): Category[] {
  */
 export default defineEventHandler(async (event): Promise<MenuSection[]> => {
   const channel = await currentSalesChannel(event);
-  const rootId = channel.menuCategoryId;
+  const rootId = await menuCategoryOf(event, channel);
 
   const categories = await adminSearch<Category>(event, "category", {
     limit: 500,
