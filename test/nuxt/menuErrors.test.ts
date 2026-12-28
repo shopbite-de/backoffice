@@ -158,9 +158,20 @@ it("the 503 of the server, which is asked twice, reaches the person", async () =
   expect(app.get("main [role=alert]").text()).toBe(MESSAGE);
 });
 
-it("an empty menu says nothing about allergens", async () => {
-  server.data["/api/menu"] = () => [];
+it("a menu whose sections have no dishes says nothing about allergens", async () => {
+  server.data["/api/menu"] = () => [{ ...menu[0], dishes: [] }];
   await open("/speisekarte");
   expect(main()).toContain("Noch keine Gerichte auf der Karte.");
   expect(main()).not.toContain("Alle Gerichte haben");
+});
+
+it("a menu without sections says that it is empty and how to add the first one", async () => {
+  server.data["/api/menu"] = () => [];
+  await open("/speisekarte");
+  expect(main()).toContain("Die Speisekarte ist noch leer.");
+  expect(main()).toContain("Legen Sie unter „Abschnitte bearbeiten“ den ersten Abschnitt an");
+  expect(app.get('main a[href="/speisekarte/abschnitte"]').text()).toBe("Abschnitte bearbeiten");
+  expect(main()).not.toContain("Alle Gerichte haben");
+  expect(app.find("main [role=alert]").exists()).toBe(false);
+  expect(retry()).toBeUndefined();
 });

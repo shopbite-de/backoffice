@@ -61,6 +61,9 @@ export default defineEventHandler(async (event): Promise<MenuSection[]> => {
     }
   }
 
+  // a menu without sections has no dishes, and Shopware refuses a search for none
+  if (!placeOf.size) return [];
+
   const products = await adminSearch<Product>(event, "product", {
     limit: 500,
     filter: [

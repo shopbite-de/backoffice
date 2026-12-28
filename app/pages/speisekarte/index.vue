@@ -165,7 +165,10 @@ watch(current, (id) => {
       </ul>
     </nav>
 
-    <p v-if="menu && !filtered.length" class="text-muted-foreground">
+    <p v-if="menu && !menu.length" class="text-muted-foreground">
+      Die Speisekarte ist noch leer. Legen Sie unter „Abschnitte bearbeiten“ den ersten Abschnitt an, z. B. „Pizza“.
+    </p>
+    <p v-else-if="menu && !filtered.length" class="text-muted-foreground">
       {{
         query
           ? `Kein Gericht passt zu „${query}“.`
