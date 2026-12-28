@@ -8,26 +8,31 @@ interface Row {
 }
 
 /**
- * 404 unless the product belongs to the menu of the current branch. Runs before a single product is read or written:
- * in a Shopware with several restaurants every id is known to every login, and Shopware checks no branch.
+ * 404 unless the product belongs to the current branch. Runs before a single product is read or written: in a Shopware
+ * with several restaurants every id is known to every login, and Shopware checks no branch.
  *
  * | Product                                                         | Answer                                     |
  * | --------------------------------------------------------------- | ------------------------------------------ |
  * | in a category below the menu category, at any depth, on or off  | own (this is what the menu page lists)     |
- * | in no category at all: an extra, or a dish just taken out of    | own: it belongs to no menu, the pages show |
- * | its section ("Kein Abschnitt") whose editor is still open       | it to every branch                         |
+ * | in no category at all: an extra, a dish without a section       | own: it belongs to no menu, the pages show |
+ * |                                                                 | it to every branch                         |
+ * | only in other categories, visible in the branch's sales channel | own: "Kein Abschnitt" can leave a dish     |
+ * |                                                                 | like this, and its editor is still open    |
  * | a variant                                                       | as its dish                                |
- * | only in other categories, or unknown                            | 404                                        |
+ * | only in other categories and not visible here, or unknown       | 404                                        |
  *
- * A dish that a dynamic product group shows counts by its own categories: the menu page does not list it otherwise.
+ * A dynamic product group does not count, the menu page does not list by it either.
  */
 export async function assertOwnProduct(event: H3Event, id: string): Promise<SalesChannel> {
   const channel = await currentSalesChannel(event);
   const product = await productRow(event, id);
   const dish = product?.parentId ? await productRow(event, product.parentId) : product;
-  if (!dish || (dish.categoryIds?.length && !(await isOnMenu(event, channel, dish.categoryIds)))) {
-    throw createError({ statusCode: 404, statusMessage: "Gericht nicht gefunden" });
-  }
+  const own =
+    dish &&
+    (!dish.categoryIds?.length ||
+      (await isOnMenu(event, channel, dish.categoryIds)) ||
+      (await isVisible(event, channel, dish.id)));
+  if (!own) throw createError({ statusCode: 404, statusMessage: "Gericht nicht gefunden" });
   return channel;
 }
 
@@ -47,6 +52,19 @@ async function isOnMenu(event: H3Event, channel: SalesChannel, categoryIds: stri
       { type: "contains", field: "path", value: `|${menuId}|` },
     ],
     includes: { category: ["id"] },
+    limit: 1,
+  });
+  return data.length > 0;
+}
+
+/** Only asked for a dish that is not on the menu, so nothing else needs the right to read visibilities. */
+async function isVisible(event: H3Event, channel: SalesChannel, id: string) {
+  const { data } = await adminSearch<{ id: string }>(event, "product", {
+    filter: [
+      { type: "equals", field: "id", value: id },
+      { type: "equals", field: "visibilities.salesChannelId", value: channel.id },
+    ],
+    includes: { product: ["id"] },
     limit: 1,
   });
   return data.length > 0;
