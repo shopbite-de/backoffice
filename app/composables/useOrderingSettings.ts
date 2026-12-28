@@ -57,7 +57,8 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * that wakes up ticks at once.
  *
  * An error message stays while the state it was shown with stays: the first read after the failed save keeps it (it
- * is the reason for that state), a later one that brings another state, or ends "unconfirmed", removes it.
+ * is the reason for that state), a later one that ends "unconfirmed" or brings another state removes it. Another state
+ * is only what a save can change (`savedState`), not the opening hours.
  */
 export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed" | "elsewhere";
 
@@ -70,9 +71,16 @@ type Message = SaveState & { read?: boolean };
 const TIMEOUT = 30_000;
 /** For a tick and the answer to it, so that the card does not flicker at every opening and closing. */
 const GRACE = 60_000;
-/** What makes two readings the same state: not for how long they count. */
-const stateOf = (settings?: ShopSettings) =>
-  JSON.stringify(settings, (key, value) => (key === "validForSeconds" ? undefined : value));
+/**
+ * What a save can change, to tell whether a failed one went through after all. The opening hours change by themselves,
+ * and so does the text of a pause's end at midnight ("morgen 02:00").
+ */
+const savedState = ({ orderingOpen, pausedUntil, shippingMethods }: ShopSettings) =>
+  JSON.stringify([
+    orderingOpen,
+    !!pausedUntil,
+    shippingMethods.map(({ id, leadTimeMinutes, leadTimeMinutesSet }) => [id, leadTimeMinutes, leadTimeMinutesSet]),
+  ]);
 
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
@@ -130,8 +138,10 @@ export async function useOrderingSettings(branch: Ref<string>) {
   function reviewError(answer?: ShopSettings) {
     const message = states.get(branch.value);
     if (message?.kind !== "error") return;
-    const same = state.value === "known" && stateOf(settings.value) === stateOf(answer);
-    if (message.read && answer && !same) states.delete(branch.value);
+    if (message.read && answer) {
+      const same = state.value === "known" && savedState(settings.value!) === savedState(answer);
+      if (!same) states.delete(branch.value);
+    }
     message.read = true;
   }
 
@@ -144,7 +154,8 @@ export async function useOrderingSettings(branch: Ref<string>) {
     data.value = next;
   }
 
-  async function save(change: SettingsChange, message: string) {
+  /** `message` once it is saved; as a function it gets the answer, for what the reading before cannot know. */
+  async function save(change: SettingsChange, message: string | ((answer: ShopSettings) => string)) {
     if (state.value !== "known") return;
     const id = branch.value;
     let refused = false;
@@ -160,6 +171,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
             timeout: TIMEOUT,
           });
           if (sameSession()) put({ settings: answer, confirmed: true, askedAt });
+          return answer;
         } catch (error) {
           // maybe the write went through, or somebody else changed it; refused for its branch it did neither
           refused = !!otherBranch(error);

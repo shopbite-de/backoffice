@@ -73,10 +73,11 @@ const card = computed(() => uncertain.value ?? orderingCard(settings.value!, ope
 const blocked = computed(() => orderingState.value !== "known");
 
 // The ordering buttons are aria-disabled while blocked, never disabled: so they keep the keyboard focus.
-// Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to the button that ends the pause.
+// Only "Bis heute Abend pausieren" goes away, once the shop is paused or today has no service left, and hands its focus
+// to the button next to it.
 const pauseButton = useTemplateRef("pauseButton");
 function handFocusOn({ el }: VNode) {
-  if (orderingOpen.value || document.activeElement !== el) return;
+  if (document.activeElement !== el) return;
   void nextTick(() => pauseButton.value?.$el.focus({ preventScroll: true }));
 }
 
@@ -222,7 +223,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 @click="
                   saveSettings(
                     { orderingOpen: !orderingOpen },
-                    orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : pauseOverMessage({ opening }),
+                    orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : pauseOverMessage,
                   )
                 "
               >
