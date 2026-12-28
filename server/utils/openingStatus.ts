@@ -21,7 +21,9 @@ import type { SalesChannel } from "./salesChannel";
  * 24:00, so 23:55 for a service until 23:59 or midnight.
  *
  * A late evening entered as two rows (Saturday to 24:00, Sunday 00:00 to 01:30) counts as two services, like in the
- * plugin; the storefront joins them, so it differs after a holiday on the Saturday and in the last minutes before midnight.
+ * plugin; the storefront joins them. So before midnight it takes orders on while the card says it is too late (for the
+ * shortest lead time and 5 minutes), and with a holiday on the Saturday it stays closed after midnight and names a later
+ * next opening, before and during the holiday too.
  *
  * | reading                                       | what the browser gets                                        |
  * | --------------------------------------------- | ------------------------------------------------------------ |
