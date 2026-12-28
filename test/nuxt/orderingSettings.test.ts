@@ -398,7 +398,8 @@ describe("switching the branch while a save waits", () => {
     await last().answer({});
     await done;
     expect(message()).toBeNull();
-    await switchTo("nord").answer(paused);
+    // not paused, so the refusal still holds
+    await switchTo("nord").answer({});
     expect(message()).toBe(text);
   });
 

@@ -120,12 +120,79 @@ it("stays blocked when that read fails too, keeps the focus and recovers by itse
     await last().answer(open);
     await settle();
     expect(title()).toBe("Shop ist offen");
-    expect(page.text()).not.toContain("Das hat nicht geklappt");
+    // the pause never happened
+    expect(page.text()).toContain("Das hat nicht geklappt");
     expect(focused()).toBe("Bis heute Abend pausieren");
     expect((await press(focused()!)).body).toEqual({ pauseUntilTonight: true });
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** How long the error of a failed save stays: the rule above `OrderingState` in useOrderingSettings. */
+describe("the error of a failed save", () => {
+  const ERROR = "Das hat nicht geklappt";
+  const withLead = (leadTimeMinutes: number) => ({ shippingMethods: [{ ...delivery, leadTimeMinutes }] });
+  async function readAgain(change: Partial<ShopSettings>) {
+    void refreshNuxtData("settings");
+    await settle();
+    await last().answer(change);
+    await settle();
+    return page.text().includes(ERROR);
+  }
+  /** Presses, fails, and answers the read that follows at once. */
+  async function failWith(label: string, change: Partial<ShopSettings>) {
+    await (await press(label)).fail();
+    await last().answer(change);
+    await settle();
+    return page.text().includes(ERROR);
+  }
+
+  it.each<[string, Partial<ShopSettings>]>([
+    ["Bestellungen pausieren", { ...open, ...paused }],
+    ["Bis heute Abend pausieren", { ...open, ...pausedUntil }],
+    ["45 Min.", withLead(45)],
+  ])("goes at once when it had gone through after all: %s", async (label, reached) => {
+    expect(await failWith(label, reached)).toBe(false);
+  });
+
+  it("goes at once when the end of a pause had gone through after all", async () => {
+    await readAgain({ ...open, ...paused });
+    expect(await failWith("Shop wieder öffnen", open)).toBe(false);
+  });
+
+  it("stays when a colleague changes something else, and goes when the same thing changes", async () => {
+    expect(await failWith("Bestellungen pausieren", open)).toBe(true);
+    expect(await readAgain(withLead(60))).toBe(true);
+    expect(await readAgain({ ...withLead(60), ...paused })).toBe(false);
+
+    await readAgain(open);
+    expect(await failWith("45 Min.", open)).toBe(true);
+    expect(await readAgain({ ...open, ...paused })).toBe(true);
+    expect(await readAgain({ ...withLead(60), ...paused })).toBe(false);
+  });
+
+  it("stays as the reason when somebody else had already paused without an end", async () => {
+    expect(await failWith("Bis heute Abend pausieren", { ...open, ...paused })).toBe(true);
+    expect(await readAgain({ ...open, ...paused })).toBe(true);
+    expect(await readAgain(open)).toBe(false);
+  });
+});
+
+it.each<[string, Partial<ShopSettings>, Partial<ShopSettings>]>([
+  ["Shop wieder öffnen", paused, paused],
+  ["Bestellungen pausieren", {}, {}],
+  ["Bis heute Abend pausieren", {}, {}],
+  ["45 Min.", {}, {}],
+])("claims no success when the answer to a save says otherwise: %s", async (label, before, after) => {
+  void refreshNuxtData("settings");
+  await settle();
+  await last().answer({ ...open, ...before });
+  await settle();
+  await (await press(label)).answer({ ...open, ...after });
+  await settle();
+  expect(page.get("section [role=status]").text()).toBe("");
+  expect(title()).toBe(before === paused ? "Shop pausiert" : "Shop ist offen");
 });
 
 it("a second Enter while it saves does nothing", async () => {
