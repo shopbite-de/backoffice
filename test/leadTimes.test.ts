@@ -19,11 +19,16 @@ vi.stubGlobal("readValidBody", async (_event: unknown, schema: { parse: (v: unkn
   schema.parse(body),
 );
 vi.stubGlobal("toShopSettings", (await import("../server/utils/settings")).toShopSettings);
+vi.stubGlobal("isError", () => true);
+vi.stubGlobal("toH3Error", (error: unknown) => error);
+vi.stubGlobal("inTime", (_ms: number, work: (signal: AbortSignal) => unknown) => work(new AbortController().signal));
 vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("createError", (input: { statusCode: number; statusMessage: string }) =>
   Object.assign(new Error(input.statusMessage), input),
 );
 vi.stubGlobal("adminApi", async (_event: unknown, path: string, options?: { method?: string; body?: unknown }) => {
+  // whether the shop is open is not asked here: openingStatus.test.ts
+  if (path.startsWith("/_proxy/")) throw Object.assign(new Error("Shopware 503"), { statusCode: 503 });
   calls.push({ path, options });
   // adminApi throws toH3Error's generic text, the plugin's detail stays in the server log
   if (refuse) throw Object.assign(new Error(refuse.statusMessage), refuse);
@@ -66,7 +71,13 @@ beforeEach(() => {
 });
 
 /** what the browser gets on top with a plugin that has no timed pause (see pauseUntilTonight.test.ts) */
-const noTimedPause = { channelId: channel.id, pausedUntil: null, canPauseUntilTonight: false };
+const noTimedPause = {
+  channelId: channel.id,
+  pausedUntil: null,
+  opening: null,
+  afterPause: null,
+  canPauseUntilTonight: false,
+};
 
 describe("GET /api/settings", () => {
   it("returns the lead time of every shipping method of the branch", async () => {

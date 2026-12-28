@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
 import Layout from "../../app/layouts/default.vue";
 import Heute from "../../app/pages/index.vue";
-import type { ShippingMethodLeadTime, ShopSettings } from "../../shared/types/backoffice";
-import { firstRead, flush, loggedIn, paused, pausedUntil, server, type SettingsRequest } from "./server";
+import type { OpeningStatus, ShippingMethodLeadTime, ShopSettings } from "../../shared/types/backoffice";
+import { firstRead, flush, loggedIn, paused, pausedUntil, server, serving, type SettingsRequest } from "./server";
 
 /* The ordering card as the person sees and uses it, above all with Enter pressed twice and late answers. */
 const { last } = server;
@@ -309,6 +309,179 @@ async function logOut() {
   await flush();
   layout.unmount();
 }
+
+/** The opening hours on the card, which stays open on a tablet all day: the table in useOrderingSettings. */
+describe("the opening hours", () => {
+  const TICK = 20_000;
+  const closed: OpeningStatus = {
+    open: false,
+    reason: "hours",
+    next: "17:30 Uhr",
+    takesOrders: true,
+    validForSeconds: 600,
+  };
+  const holiday: OpeningStatus = {
+    ...closed,
+    reason: "holiday",
+    next: "Samstag, 02.01. um 17:30 Uhr",
+    takesOrders: false,
+  };
+  const hint = () => page.get("#annahme + p").text();
+  const isGreen = () => page.get("section").html().includes("border-success");
+  const reads = () => server.requests.filter((r) => r.method === "GET").length;
+  const pass = async (ms: number) => (await vi.advanceTimersByTimeAsync(ms), await settle());
+  /** The tablet sleeps: its clock goes on, its timers do not. */
+  async function sleep(ms: number) {
+    vi.setSystemTime(Date.now() + ms);
+    document.dispatchEvent(new Event("visibilitychange"));
+    await settle();
+  }
+  async function visitWith(change: Partial<ShopSettings>) {
+    await visit({ ...open, ...change });
+    await settle();
+  }
+
+  beforeEach(async () => {
+    page.unmount();
+    await flush();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+  });
+  afterEach(() => void vi.useRealTimers());
+
+  it("say open, with a green border, only while guests can order", async () => {
+    await visitWith({ opening: serving });
+    expect([title(), hint(), isGreen()]).toEqual(["Shop ist offen", "Gäste können online bestellen.", true]);
+    page.unmount();
+    await visitWith({ opening: { ...serving, takesOrders: false } });
+    expect(isGreen()).toBe(false);
+  });
+
+  it("say closed, why and until when, without a green border", async () => {
+    await visitWith({ opening: holiday, canPauseUntilTonight: false });
+    expect(title()).toBe("Heute geschlossen (Feiertag oder Urlaub), öffnet Samstag, 02.01. um 17:30 Uhr");
+    expect(isGreen()).toBe(false);
+    expect(page.text()).not.toContain("Bis heute Abend pausieren");
+    expect(page.text()).not.toContain("Shop ist offen");
+  });
+
+  it("never say open when they could not be read, and are asked for again with every tick", async () => {
+    await visitWith({ opening: null });
+    expect(title()).toBe("Öffnungszeiten nicht bekannt");
+    expect(isGreen()).toBe(false);
+    // the pause does not depend on them
+    expect(button("Bestellungen pausieren").getAttribute("aria-disabled")).toBe("false");
+    const before = reads();
+    await pass(TICK);
+    expect(reads()).toBe(before + 1);
+    await last().answer({ ...open, opening: serving });
+    await settle();
+    expect(title()).toBe("Shop ist offen");
+  });
+
+  it("change by themselves, and nothing is asked before", async () => {
+    await visitWith({ opening: { ...closed, validForSeconds: 90 } });
+    expect(title()).toBe("Geschlossen, öffnet 17:30 Uhr");
+    const before = reads();
+    await pass(4 * TICK);
+    expect(reads()).toBe(before);
+    await pass(TICK);
+    expect(reads()).toBe(before + 1);
+    await last().answer({ ...open, opening: { ...serving, validForSeconds: 90 } });
+    await settle();
+    expect(title()).toBe("Shop ist offen");
+    await pass(5 * TICK);
+    await last().answer({ ...open, opening: closed });
+    await settle();
+    expect(title()).toBe("Geschlossen, öffnet 17:30 Uhr");
+  });
+
+  it.each([
+    ["fail", true],
+    ["hang", false],
+  ])("are not known any more a minute after their time when the reads %s", async (_name, fails) => {
+    await visitWith({ opening: { ...serving, validForSeconds: 10 } });
+    for (let i = 0; i < 4; i++) {
+      expect(title()).toBe("Shop ist offen");
+      await pass(TICK);
+      if (fails) await last().fail(503);
+      await settle();
+    }
+    expect(title()).toBe("Öffnungszeiten nicht bekannt");
+  });
+
+  it("are not known when the tablet wakes up, until the answer that is asked for at once", async () => {
+    await visitWith({ opening: serving });
+    const before = reads();
+    await sleep(60_000);
+    expect([title(), reads()]).toEqual(["Shop ist offen", before]);
+    await sleep(9 * 60 * 60_000);
+    expect([title(), reads()]).toEqual(["Öffnungszeiten nicht bekannt", before + 1]);
+    await last().answer({ ...open, opening: closed });
+    await settle();
+    expect(title()).toBe("Geschlossen, öffnet 17:30 Uhr");
+  });
+
+  it("do not come from an answer that waited while the tablet slept", async () => {
+    await visitWith({ opening: { ...closed, validForSeconds: 10 } });
+    await pass(TICK);
+    const asked = last();
+    await sleep(9 * 60 * 60_000);
+    await asked.answer({ ...open, opening: serving });
+    await settle();
+    expect(title()).toBe("Öffnungszeiten nicht bekannt");
+  });
+
+  it("do not trust a clock of the tablet that was set back", async () => {
+    await visitWith({ opening: serving });
+    const before = reads();
+    await sleep(-60 * 60_000);
+    expect([title(), reads()]).toEqual(["Öffnungszeiten nicht bekannt", before + 1]);
+  });
+
+  it("keep the newer answer when an older one comes late", async () => {
+    await visitWith({ opening: serving });
+    void refreshNuxtData("settings");
+    await settle();
+    const older = last();
+    void refreshNuxtData("settings");
+    await settle();
+    expect(last()).not.toBe(older);
+    await last().answer({ ...open, opening: closed });
+    await older.answer({ ...open, opening: serving });
+    await settle();
+    expect(title()).toBe("Geschlossen, öffnet 17:30 Uhr");
+  });
+
+  it("do not remove the message of a failed save when only their time goes on", async () => {
+    await visitWith({ opening: { ...serving, validForSeconds: 50 } });
+    await (await press("Bestellungen pausieren")).fail();
+    await last().answer({ ...open, opening: { ...serving, validForSeconds: 30 } });
+    await pass(2 * TICK);
+    await last().answer({ ...open, opening: { ...serving, validForSeconds: 600 } });
+    await settle();
+    expect(page.text()).toContain("Das hat nicht geklappt");
+  });
+
+  it("are not claimed to be on when a pause ends on a closed day", async () => {
+    await visitWith({ ...paused, opening: holiday });
+    expect(title()).toBe("Shop pausiert");
+    expect(hint()).toContain("Auch ohne Pause: Heute geschlossen (Feiertag oder Urlaub)");
+    await (await press("Pause beenden")).answer({ ...open, opening: holiday });
+    await settle();
+    expect(page.text()).toContain("Die Pause ist beendet.");
+    expect(page.text()).not.toContain("wieder offen");
+  });
+
+  it("are not claimed to be on when a timed pause ends by itself after closing", async () => {
+    await visitWith({ ...pausedUntil, afterPause: { open: false, next: "morgen um 17:30 Uhr" } });
+    expect(hint()).toContain("Danach gelten wieder die Öffnungszeiten. Nächste Öffnung: morgen um 17:30 Uhr.");
+    expect(hint()).not.toContain("öffnet der Shop von selbst");
+    await pass(TICK);
+    await last().answer({ ...open, opening: { ...closed, next: "morgen um 17:30 Uhr" } });
+    await settle();
+    expect(page.text()).toContain("Die Pause ist beendet.");
+  });
+});
 
 /** The list of today's orders: what its polls show when they fail, hang or overtake each other. */
 describe("the orders", () => {

@@ -15,6 +15,7 @@ const { shown: branch, elsewhere } = useBranch();
 const {
   settings,
   state: orderingState,
+  opening,
   loading: loadingSettings,
   save: saveSettings,
   saveState,
@@ -67,10 +68,12 @@ const uncertain = computed(() => {
   if (loadingSettings.value || !branch.value) return { title: "Shop-Status wird geladen", hint };
   return { title: "Shop-Status nicht bekannt", hint: "Bleibt das so, bitte die Seite neu laden." };
 });
+// the pause switch and the opening hours, in words; both can keep guests from ordering
+const card = computed(() => uncertain.value ?? orderingCard(settings.value!, opening.value));
 const blocked = computed(() => orderingState.value !== "known");
 
 // The ordering buttons are aria-disabled while blocked, never disabled: so they keep the keyboard focus.
-// Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to "Shop wieder öffnen".
+// Only "Bis heute Abend pausieren" goes away once the shop is paused and hands its focus to the button that ends the pause.
 const pauseButton = useTemplateRef("pauseButton");
 function handFocusOn({ el }: VNode) {
   if (orderingOpen.value || document.activeElement !== el) return;
@@ -193,35 +196,20 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
       <Card
         :class="[
           !orderingOpen && !uncertain && 'border-warning-border bg-warning text-warning-foreground',
-          orderingOpen && !uncertain && 'border-success/40',
+          orderingOpen && !uncertain && opening?.open && opening.takesOrders && 'border-success/40',
         ]"
       >
         <CardContent class="space-y-5">
           <div class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
             <div class="min-w-0 flex-1 basis-56">
               <h2 id="annahme" class="text-xl font-semibold">
-                {{
-                  uncertain
-                    ? uncertain.title
-                    : orderingOpen
-                      ? "Shop ist offen"
-                      : settings?.pausedUntil
-                        ? `Shop pausiert bis ${settings.pausedUntil}`
-                        : "Shop pausiert"
-                }}
+                {{ card.title }}
               </h2>
               <p
                 class="wrap-anywhere pointer-coarse:text-base"
                 :class="orderingOpen || uncertain ? 'text-muted-foreground' : ''"
               >
-                {{
-                  uncertain
-                    ? uncertain.hint
-                    : orderingOpen
-                      ? "Gäste können online bestellen."
-                      : "Gäste sehen die Karte, können aber nicht bestellen."
-                }}
-                <template v-if="!uncertain && settings?.pausedUntil">Danach öffnet der Shop von selbst.</template>
+                {{ card.hint }}
               </p>
             </div>
             <div class="flex w-full flex-wrap gap-2 sm:w-auto">
@@ -234,11 +222,19 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 @click="
                   saveSettings(
                     { orderingOpen: !orderingOpen },
-                    orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : 'Shop ist wieder offen.',
+                    orderingOpen ? 'Shop ist pausiert, Gäste können nicht bestellen.' : pauseOverMessage({ opening }),
                   )
                 "
               >
-                {{ !settings ? "Einen Moment" : orderingOpen ? "Bestellungen pausieren" : "Shop wieder öffnen" }}
+                {{
+                  !settings
+                    ? "Einen Moment"
+                    : orderingOpen
+                      ? "Bestellungen pausieren"
+                      : opening?.open
+                        ? "Shop wieder öffnen"
+                        : "Pause beenden"
+                }}
               </Button>
               <Button
                 v-if="orderingOpen && settings?.canPauseUntilTonight"
@@ -247,9 +243,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
                 variant="outline"
                 :aria-disabled="blocked"
                 @vue:before-unmount="handFocusOn"
-                @click="
-                  saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert und öffnet danach von selbst wieder.')
-                "
+                @click="saveSettings({ pauseUntilTonight: true }, 'Shop ist pausiert, die Pause endet von selbst.')"
               >
                 Bis heute Abend pausieren
               </Button>

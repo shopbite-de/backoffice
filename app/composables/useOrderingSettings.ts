@@ -20,7 +20,7 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | event                   | what happens                                                                      |
  * | ----------------------- | --------------------------------------------------------------------------------- |
  * | page load, poll: answer | → known. Polled every 20 s: unknown, unconfirmed, and known with a timed pause,    |
- * |                         | and elsewhere (the other tab may switch back)                                     |
+ * |                         | and elsewhere (the other tab may switch back). Else when `opening` is over        |
  * | page load, poll: failed | the state stays (unknown stays unknown, unconfirmed stays unconfirmed)            |
  * | tap in known            | → saving. Nothing is read for a branch while it is saving                         |
  * | save answered           | → known with that answer; reads still on their way are dropped                    |
@@ -41,18 +41,38 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | leaving and returning   | like a page load: saving if it still is, else unknown until it was read           |
  * | logout, 401             | → unknown. An answer to a save from before only causes a read, nothing else       |
  *
+ * Whether the shop is open (`opening`) is a matter of its own: it changes by itself, and it can be unknown while the
+ * card is "known". Taps do not depend on it.
+ *
+ * | the answer's `opening`                      | the card shows  | asked again              |
+ * | ------------------------------------------- | --------------- | ------------------------ |
+ * | counts still (`validForSeconds`)            | what it says    | no                       |
+ * | over: opening, closing, midnight, or 10 min | what it says    | with the next tick, 20 s |
+ * | over for more than `GRACE`: reads fail or   | "nicht bekannt" | with every tick          |
+ * | hang, the tablet slept                      |                 |                          |
+ * | null: hours or holidays could not be read   | "nicht bekannt" | with every tick          |
+ * | the device's clock was set back (`GRACE`)   | "nicht bekannt" | with the next tick       |
+ *
+ * The time counts from the question, so an answer that a sleeping tablet finds hours later is over at once. A tablet
+ * that wakes up ticks at once.
+ *
  * An error message stays while the state it was shown with stays: the first read after the failed save keeps it (it
  * is the reason for that state), a later one that brings another state, or ends "unconfirmed", removes it.
  */
 export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed" | "elsewhere";
 
 /** What was read last; no longer confirmed once a save after it has failed. */
-type Reading = { settings: ShopSettings; confirmed: boolean };
+type Reading = { settings: ShopSettings; confirmed: boolean; askedAt: number };
 /** `read`: the settings were asked for since this message */
 type Message = SaveState & { read?: boolean };
 
 /** A request without an answer must not block the card for good. */
 const TIMEOUT = 30_000;
+/** For a tick and the answer to it, so that the card does not flicker at every opening and closing. */
+const GRACE = 60_000;
+/** What makes two readings the same state: not for how long they count. */
+const stateOf = (settings?: ShopSettings) =>
+  JSON.stringify(settings, (key, value) => (key === "validForSeconds" ? undefined : value));
 
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
@@ -69,6 +89,16 @@ export async function useOrderingSettings(branch: Ref<string>) {
   const { data, pending: loading, refresh, clear } = request;
   const reading = computed(() => (data.value?.settings.channelId === branch.value ? data.value : undefined));
   const settings = computed(() => reading.value?.settings);
+  /** as of the last tick or answer */
+  const now = ref(Date.now());
+  watch(data, () => (now.value = Date.now()), { flush: "sync" });
+  /** ms since the answer's `opening` stopped counting; negative while it counts */
+  const over = () => {
+    const { settings, askedAt } = reading.value ?? {};
+    if (!settings?.opening || askedAt! - now.value > GRACE) return Infinity;
+    return now.value - askedAt! - settings.opening.validForSeconds * 1000;
+  };
+  const isOpeningKnown = computed(() => over() < GRACE);
   const state = computed<OrderingState>(() => {
     if (isSaving(branch.value)) return "saving";
     if (branch.value && elsewhere.value) return "elsewhere";
@@ -81,12 +111,13 @@ export async function useOrderingSettings(branch: Ref<string>) {
     if (!branch.value) return undefined;
     // the state from before the save or the one after it, nobody knows: wait for its answer
     if (isSaving(branch.value)) return reading.value;
+    const askedAt = Date.now();
     try {
       const answer = await api<ShopSettings>("/api/settings", { branch: branch.value, timeout: TIMEOUT });
       const settings = answer.channelId === branch.value ? answer : undefined;
       // Nuxt drops the result of a read that was overtaken, so it must not touch the message either
       if (!signal.aborted) reviewError(settings);
-      if (settings) return { settings, confirmed: true };
+      if (settings) return { settings, confirmed: true, askedAt };
     } catch (error) {
       if (!signal.aborted) reviewError();
       if (!reading.value) throw error;
@@ -99,7 +130,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
   function reviewError(answer?: ShopSettings) {
     const message = states.get(branch.value);
     if (message?.kind !== "error") return;
-    const same = state.value === "known" && JSON.stringify(settings.value) === JSON.stringify(answer);
+    const same = state.value === "known" && stateOf(settings.value) === stateOf(answer);
     if (message.read && answer && !same) states.delete(branch.value);
     message.read = true;
   }
@@ -120,6 +151,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
     const saved = await saves.run(
       id,
       async () => {
+        const askedAt = Date.now();
         try {
           const answer = await api<ShopSettings>("/api/settings", {
             method: "PATCH",
@@ -127,7 +159,7 @@ export async function useOrderingSettings(branch: Ref<string>) {
             branch: id,
             timeout: TIMEOUT,
           });
-          if (sameSession()) put({ settings: answer, confirmed: true });
+          if (sameSession()) put({ settings: answer, confirmed: true, askedAt });
         } catch (error) {
           // maybe the write went through, or somebody else changed it; refused for its branch it did neither
           refused = !!otherBranch(error);
@@ -144,21 +176,29 @@ export async function useOrderingSettings(branch: Ref<string>) {
     if ((!saved || !sameSession()) && branch.value === id) await refreshNuxtData("settings");
   }
 
-  // a timed pause ends by itself: ask the server, the clock of this device does not count.
-  // A state that is not known is asked for again too.
+  // a timed pause ends by itself, and the shop opens and closes: ask the server, the clock of this device does not
+  // count. A state that is not known is asked for again too.
   async function poll() {
+    now.value = Date.now();
     const id = branch.value;
     const wasKnown = state.value === "known";
-    if (!id || loading.value || state.value === "saving" || (wasKnown && !settings.value?.pausedUntil)) return;
+    const wasPaused = !!settings.value?.pausedUntil;
+    if (!id || loading.value || state.value === "saving" || (wasKnown && !wasPaused && over() < 0)) return;
     await refresh();
-    if (wasKnown && branch.value === id && state.value === "known" && settings.value?.orderingOpen) {
-      saves.set(id, { kind: "saved", message: "Shop ist wieder offen." });
+    if (wasKnown && wasPaused && branch.value === id && state.value === "known" && settings.value?.orderingOpen) {
+      saves.set(id, { kind: "saved", message: pauseOverMessage(settings.value) });
     }
   }
+  const onWake = () => document.visibilityState === "visible" && void poll();
   let timer: ReturnType<typeof setInterval> | undefined;
-  onMounted(() => (timer = setInterval(poll, 20_000)));
+  onMounted(() => {
+    now.value = Date.now();
+    timer = setInterval(poll, 20_000);
+    document.addEventListener("visibilitychange", onWake);
+  });
   onBeforeUnmount(() => {
     clearInterval(timer);
+    document.removeEventListener("visibilitychange", onWake);
     // messages that were seen; a running save still reports when the person is back
     states.forEach((state, id) => state.kind !== "saving" && states.delete(id));
   });
@@ -169,6 +209,8 @@ export async function useOrderingSettings(branch: Ref<string>) {
     settings,
     /** see the table above */
     state,
+    /** whether the shop is open, null while nobody knows; the pause is not part of it */
+    opening: computed(() => (isOpeningKnown.value ? settings.value!.opening : null)),
     loading,
     save,
     saveState: computed(() => saves.state(branch.value)),

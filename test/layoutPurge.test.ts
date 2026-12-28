@@ -17,6 +17,10 @@ vi.stubGlobal("readValidBody", async (_event: unknown, schema: { parse: (v: unkn
 vi.stubGlobal("getRouterParam", () => holiday.id);
 vi.stubGlobal("createError", (input: { statusMessage?: string }) => new Error(input.statusMessage));
 vi.stubGlobal("toShopSettings", (await import("../server/utils/settings")).toShopSettings);
+vi.stubGlobal("isError", () => true);
+vi.stubGlobal("toH3Error", (error: unknown) => error);
+vi.stubGlobal("inTime", (_ms: number, work: (signal: AbortSignal) => unknown) => work(new AbortController().signal));
+vi.stubGlobal("loadSchedule", async () => ({ hours: [], holidays: [], timeZone: "Europe/Berlin" }));
 vi.stubGlobal("endOfTonight", () => new Date("2026-11-16T21:00:00Z"));
 vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("loadBusinessHours", async () => ({ channel, hours: [] }));
