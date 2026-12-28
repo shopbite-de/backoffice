@@ -126,10 +126,14 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
     const data = [
       { id: NORD, name: "Nord" },
       { id: SUED, name: "Süd" },
-    ].map(({ id, name }) => ({ id, translated: { name }, navigationCategoryId: `menu-${id}` }));
+    ].map(({ id, name }) => ({ id, translated: { name }, navigationCategoryId: `nav-${id}` }));
     return { data: data.filter((c) => !filter || filter.value.includes(c.id)) };
   }
-  if (path === "/_action/shopbite/settings") return { channels: {} };
+  if (path === "/_action/shopbite/settings") {
+    // only the branches of the person
+    const ids = [NORD, SUED].filter((id) => !shopware.bound || shopware.bound.includes(id));
+    return { channels: Object.fromEntries(ids.map((id) => [id, { menuCategoryId: `menu-${id}` }])) };
+  }
   if (path.startsWith("/search/")) return { data: [] };
   if (method !== "GET") shopware.writes.push(`${method} ${path}`);
   if (/\/passkey\/(login|register)-options$/.test(path)) return { challenge: "abc" };

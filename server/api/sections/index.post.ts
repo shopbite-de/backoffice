@@ -12,11 +12,11 @@ const Body = z.object({
 /** A new section (or sub-section) goes to the end of its siblings. */
 export default defineEventHandler(async (event) => {
   const { name, parentId } = await readValidBody(event, Body);
-  const { channel, rows } = await loadSections(event);
-  if (parentId && !rows.some((r) => r.id === parentId && r.parentId === channel.menuCategoryId)) {
+  const { menuId, rows } = await loadSections(event);
+  if (parentId && !rows.some((r) => r.id === parentId && r.parentId === menuId)) {
     throw createError({ statusCode: 400, statusMessage: "Unterabschnitte gibt es nur in Abschnitten der Karte" });
   }
-  const parent = parentId ?? channel.menuCategoryId;
+  const parent = parentId ?? menuId;
   await adminApi(event, "/category", {
     method: "POST",
     body: {

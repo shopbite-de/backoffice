@@ -1,4 +1,5 @@
 import type { H3Event } from "h3";
+import { FetchError } from "ofetch";
 import { BRANCH_HEADER } from "#shared/utils/branch";
 
 export interface SalesChannel {
@@ -7,7 +8,6 @@ export interface SalesChannel {
   navigationCategoryId: string;
   currencyId: string;
   languageId: string;
-  menuCategoryId: string;
   /** the shop's wall clock, for "today" and "tonight" */
   timeZone: string;
 }
@@ -33,42 +33,90 @@ function configuredChannels() {
     });
 }
 
-const MENU_CACHE_MS = 60_000;
-/**
- * Per sales channel: a person bound to some branches only gets their settings, so one caller's
- * answer must not stand in for the branches it did not include. null = no menu category set.
- */
-const menuCache = new Map<string, { at: number; menuCategoryId: string | null }>();
+/** Asked again after a minute; it changes rarely and every request to the menu needs it. */
+const MENU_FRESH_MS = 60_000;
+/** How long the last answer stands in for one that fails. */
+const MENU_KNOWN_MS = 24 * 60 * 60_000;
+/** After a failure, so that a save (several reads) and the next taps do not wait for the plugin each time. */
+const MENU_RETRY_MS = 10_000;
+/** Leaves the reads that follow enough of the 30 s after which a proxy or a person gives up. */
+const MENU_WAIT_MS = 10_000;
 
 /**
- * Menu category per sales channel from the plugin configuration (shopware-plugin#35, falls back
- * to the navigation category there). Kept for a minute: it changes rarely and every request
- * needs it. An older plugin without the route means: navigation category.
+ * What the plugin said, per sales channel: a person bound to some branches only gets their settings, so one caller's
+ * answer must not stand in for the branches it did not include. null = no menu category set.
  */
-async function pluginMenuCategories(event: H3Event, channelIds: string[]): Promise<Record<string, string>> {
-  const fresh = (id: string) => {
-    const entry = menuCache.get(id);
-    return entry && Date.now() - entry.at < MENU_CACHE_MS ? entry : undefined;
-  };
-  if (channelIds.some((id) => !fresh(id))) {
-    try {
-      const { channels } = await adminApi<{ channels: Record<string, { menuCategoryId?: string }> }>(
-        event,
-        "/_action/shopbite/settings",
-      );
-      const at = Date.now();
-      for (const [id, s] of Object.entries(channels))
-        menuCache.set(id, { at, menuCategoryId: s.menuCategoryId ?? null });
-    } catch {
-      // navigation category for the channels not cached
-    }
-  }
-  return Object.fromEntries(
-    channelIds.flatMap((id) => {
-      const menuCategoryId = fresh(id)?.menuCategoryId;
-      return menuCategoryId ? [[id, menuCategoryId]] : [];
+const menuCache = new Map<string, { menuCategoryId: string | null; readAt: number; askAt: number }>();
+
+/** Asks for all branches of the person at once. Only channels of this Shopware come in, and none stays past its time. */
+async function readMenuCategories(event: H3Event) {
+  const answer = await inTime(MENU_WAIT_MS, (signal) =>
+    adminApi<{ channels?: Record<string, { menuCategoryId?: string | null }> }>(event, "/_action/shopbite/settings", {
+      signal,
     }),
   );
+  // a page of a proxy, for example, with status 200
+  if (!answer?.channels || typeof answer.channels !== "object")
+    throw new FetchError("Shopware answered without settings");
+  const readAt = Date.now();
+  for (const [id, entry] of menuCache) if (readAt - entry.readAt >= MENU_KNOWN_MS) menuCache.delete(id);
+  for (const [id, { menuCategoryId }] of Object.entries(answer.channels))
+    menuCache.set(id, { menuCategoryId: menuCategoryId || null, readAt, askAt: readAt + MENU_FRESH_MS });
+}
+
+/** Shopware says there is no such route. A 404 without Shopware's errors comes from a proxy, while Shopware restarts. */
+const isRouteMissing = (error: { statusCode?: number; cause?: unknown }) =>
+  error.statusCode === 404 && !!shopwareError(error.cause);
+
+/**
+ * The category that holds the branch's menu. NUXT_SALES_CHANNELS wins and needs no answer; else the plugin
+ * configuration says it (shopware-plugin#35), and a branch without one there has its menu in the navigation category.
+ * Nobody may guess it: a write would land in another part of the category tree. So by what is known of the branch and
+ * what the plugin answers:
+ *
+ * | Answer                            | read < 1 min ago | read < 24 h ago        | never read, or longer ago |
+ * | --------------------------------- | ---------------- | ---------------------- | ------------------------- |
+ * | the branch's settings             | not asked        | the new value          | the new value             |
+ * | settings without this branch      | not asked        | the last value         | 503                       |
+ * | 404 of Shopware (older plugin)    | not asked        | navigation category    | navigation category       |
+ * | 401 (the login is over)           | not asked        | 401                    | 401                       |
+ * | 403 (role without the privilege)  | not asked        | the last value         | 403                       |
+ * | anything else: 5xx, a 404 or page | not asked        | the last value         | 503                       |
+ * | of a proxy, > 10 s, no connection |                  |                        |                           |
+ *
+ * With the last value the plugin is asked again after 10 s, without one by the next request. Only what works on the
+ * menu calls this, so orders, hours, settings and the login do not depend on it.
+ */
+export async function menuCategoryOf(event: H3Event, channel: SalesChannel): Promise<string> {
+  const configured = configuredChannels().find((c) => c.id === channel.id)?.menuCategoryId;
+  if (configured) return configured;
+  const known = () => {
+    const entry = menuCache.get(channel.id);
+    return entry && Date.now() - entry.readAt < MENU_KNOWN_MS ? entry : undefined;
+  };
+  let entry = known();
+  if (!entry || entry.askAt <= Date.now()) {
+    let failure: { statusCode?: number } | undefined;
+    try {
+      await readMenuCategories(event);
+    } catch (error) {
+      failure = error as { statusCode?: number };
+      if (failure.statusCode === 401) throw error;
+      if (isRouteMissing(failure)) return channel.navigationCategoryId;
+      // adminApi has logged the errors it made readable
+      if (!isError(error)) logShopwareError(error);
+    }
+    entry = known();
+    if (!entry) {
+      if (failure?.statusCode === 403) throw failure;
+      throw createError({
+        statusCode: 503,
+        statusMessage: "Die Speisekarte lässt sich gerade nicht laden. Bitte gleich noch einmal versuchen.",
+      });
+    }
+    entry.askAt = Math.max(entry.askAt, Date.now() + MENU_RETRY_MS);
+  }
+  return entry.menuCategoryId ?? channel.navigationCategoryId;
 }
 
 /**
@@ -94,10 +142,6 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
   // the search may have renewed the token, and with it the person's branches
   const allowed = session.data.channelIds;
   const rows = result.data.filter((row) => !allowed || allowed.includes(row.id));
-  const menus = await pluginMenuCategories(
-    event,
-    rows.map((row) => row.id),
-  );
   const order = (id: string) => (listed.includes(id) ? listed.indexOf(id) : 0);
   return rows
     .sort((a, b) => order(a.id) - order(b.id))
@@ -107,9 +151,6 @@ export async function restaurantChannels(event: H3Event): Promise<SalesChannel[]
       navigationCategoryId: row.navigationCategoryId,
       currencyId: row.currencyId,
       languageId: row.languageId,
-      // NUXT_SALES_CHANNELS wins, then the plugin configuration, then the navigation category
-      menuCategoryId:
-        configured.find((c) => c.id === row.id)?.menuCategoryId ?? menus[row.id] ?? row.navigationCategoryId,
       timeZone: shopTimeZone(row.businessTimeZone),
     }));
 }

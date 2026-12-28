@@ -460,6 +460,8 @@ export function toH3Error(error: unknown) {
           : !error.statusCode || error.statusCode >= 500
             ? "Shopware ist gerade nicht erreichbar"
             : "Shopware hat die Anfrage abgelehnt",
+      // for the server only, never sent
+      cause: error,
     });
   }
   return error;

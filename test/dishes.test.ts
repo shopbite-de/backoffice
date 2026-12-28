@@ -14,6 +14,7 @@ let synced: Operation[] = [];
 
 vi.stubGlobal("createError", (input: { statusMessage?: string }) => new Error(input.statusMessage));
 vi.stubGlobal("currentSalesChannel", async () => fixture.channel);
+vi.stubGlobal("menuCategoryOf", async () => fixture.channel.menuCategoryId);
 vi.stubGlobal(
   "adminSearch",
   async (_event: unknown, entity: string, criteria: { ids?: string[]; filter?: { value: unknown }[] }) => {
