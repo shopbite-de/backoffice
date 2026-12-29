@@ -22,7 +22,7 @@ export interface OrderSummary {
   phone: string | null;
   /** chosen time from the checkout ("Wunschzeit: 19:30" in the comment), without the prefix */
   wishedTime: string | null;
-  /** the guest's own note, without the wished time */
+  /** the guest's own note, without the wished time and day */
   comment: string | null;
   payment: { method: string; paid: boolean } | null;
   lines: OrderLine[];
