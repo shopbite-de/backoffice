@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+/** `waiting`: tapped on an order whose receipt had not printed yet, so nobody wants a second one */
+const Body = z.object({ waiting: z.boolean().default(false) });
 const Id = z.string().regex(/^[0-9a-f]{32}$/);
 
 /**
@@ -8,16 +10,9 @@ const Id = z.string().regex(/^[0-9a-f]{32}$/);
  */
 export default defineEventHandler(async (event) => {
   const id = Id.parse(getRouterParam(event, "id"));
+  const { waiting } = getRequestHeader(event, "content-type") ? await readValidBody(event, Body) : { waiting: false };
   // staff of one branch must not print another branch's orders
-  const channels = await restaurantChannels(event);
-  const found = await adminSearch<{ id: string }>(event, "order", {
-    ids: [id],
-    filter: [{ type: "equalsAny", field: "salesChannelId", value: channels.map((c) => c.id) }],
-    includes: { order: ["id"] },
-  });
-  if (!found.data.length) {
-    throw createError({ statusCode: 404, statusMessage: "Bestellung nicht gefunden" });
-  }
+  assertAsAsked("drucken", await ownOrder(event, id), waiting, Date.now());
   const requestedAt = new Date().toISOString();
   await adminApi(event, `/order/${id}`, {
     method: "PATCH",

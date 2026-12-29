@@ -1,0 +1,544 @@
+import { FetchError } from "ofetch";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { HolidayWithOrders, OrderSummary } from "../shared/types/backoffice";
+import { call, ID, logIns, NORD, reset, shopware, SUED } from "./browser";
+
+/*
+ * Orders for another day, through the real middleware and handlers. The fake Shopware filters, sorts and pages like the
+ * real one, with one difference that matters: it compares custom fields as text, as Shopware does without a definition.
+ */
+type Fields = Record<string, unknown> | null;
+interface Row {
+  id: string;
+  autoIncrement: number;
+  orderNumber: string;
+  orderDateTime: string;
+  salesChannelId: string;
+  customFields: Fields;
+  stateMachineState: { technicalName: string };
+  [rest: string]: unknown;
+}
+interface Filter {
+  type: string;
+  field?: string;
+  value?: unknown;
+  operator?: string;
+  queries?: Filter[];
+  parameters?: { gte?: string | number; gt?: number };
+}
+let rows: Row[] = [];
+let searches: { filter: Filter[]; limit?: number; associations: Record<string, unknown> }[] = [];
+
+const hex = (n: number) => n.toString(16).padStart(32, "0");
+function place(orderDateTime: string, customFields: Fields = null, change: Partial<Row> & { state?: string } = {}) {
+  const n = rows.length + 1;
+  const { state = "open", ...rest } = change;
+  const row: Row = {
+    id: hex(n),
+    autoIncrement: n,
+    orderNumber: String(10000 + n),
+    orderDateTime: new Date(orderDateTime).toISOString().replace("Z", "+00:00"),
+    salesChannelId: NORD,
+    customFields,
+    stateMachineState: { technicalName: state },
+    amountTotal: 10,
+    billingAddressId: "b",
+    customerComment: null,
+    orderCustomer: { firstName: "Erika", lastName: "Muster" },
+    lineItems: [],
+    addresses: [{ id: "b", street: "", zipcode: "", city: "", phoneNumber: "0123 456" }],
+    deliveries: [],
+    transactions: [],
+    ...rest,
+  };
+  rows.push(row);
+  return row;
+}
+
+function matches(row: Row, filter: Filter): boolean {
+  const queries = filter.queries ?? [];
+  if (filter.type === "multi")
+    return filter.operator === "or" ? queries.some((q) => matches(row, q)) : queries.every((q) => matches(row, q));
+  const [field, custom] = filter.field!.split(".") as [string, string?];
+  const value = custom ? row.customFields?.[custom] : row[field];
+  if (value === null || value === undefined) return false;
+  if (filter.type === "equalsAny") return (filter.value as unknown[]).includes(value);
+  if (filter.type !== "range") throw new Error(`unknown filter ${filter.type}`);
+  const { gte, gt } = filter.parameters!;
+  if (gt !== undefined) return Number(value) > gt;
+  return custom ? String(value) >= String(gte) : Date.parse(String(value)) >= Date.parse(String(gte));
+}
+function searchOrders(body: Record<string, unknown>) {
+  const criteria = body as unknown as (typeof searches)[number] & {
+    ids?: string[];
+    sort?: { field: string; order: string }[];
+  };
+  searches.push(criteria);
+  const found = rows.filter(
+    (row) => (!criteria.ids || criteria.ids.includes(row.id)) && criteria.filter.every((f) => matches(row, f)),
+  );
+  const [sort] = criteria.sort ?? [];
+  if (sort) {
+    const key = (row: Row) => (sort.field === "autoIncrement" ? row.autoIncrement : Date.parse(row.orderDateTime));
+    found.sort((a, b) => (key(a) - key(b)) * (sort.order === "DESC" ? -1 : 1));
+  }
+  return { data: found.slice(0, criteria.limit ?? 500) };
+}
+
+/** The clock of the server, with a login of that moment. */
+async function at(time: string, username?: string) {
+  vi.setSystemTime(new Date(time));
+  await logIns.password(username);
+  shopware.writes = [];
+  searches = [];
+}
+/** Staff of Süd only, who may not enter holidays. */
+async function asStaffOfSued(time: string) {
+  shopware.bound = [SUED];
+  shopware.admin = false;
+  await at(time, "theke");
+}
+const print = "shopbite_print_at";
+const wished = "shopbite_wished_at";
+const requested = "shopbite_print_requested_at";
+const printed = "shopbite_printed_at";
+
+async function heute(): Promise<{ today: string[]; later: string[]; all: OrderSummary[] }> {
+  const { status, json } = await call("GET", "/api/orders/today");
+  expect(status).toBe(200);
+  const all = json as OrderSummary[];
+  const numbers = (later: boolean) => all.filter((o) => !!o.preorder?.later === later).map((o) => o.number);
+  return { today: numbers(false), later: numbers(true), all };
+}
+
+beforeEach(async () => {
+  reset();
+  rows = [];
+  shopware.answers["/search/order"] = searchOrders;
+  await at("2027-01-01T12:00:00+01:00");
+});
+afterEach(() => {
+  reset();
+  vi.useRealTimers();
+});
+
+describe("the day of an order", () => {
+  // placed, wished, a moment on the day before, and one on the day itself
+  it.each([
+    [
+      "the next day",
+      "2027-01-01T19:04+01:00",
+      "2027-01-02T18:30:00+01:00",
+      "2027-01-01T20:00+01:00",
+      "2027-01-02T09:00+01:00",
+    ],
+    [
+      "until the last second before midnight",
+      "2027-01-01T10:00+01:00",
+      "2027-01-02T18:30:00+01:00",
+      "2027-01-01T23:59:59+01:00",
+      "2027-01-02T00:00:00+01:00",
+    ],
+    [
+      "wished for right after midnight",
+      "2027-01-01T22:50+01:00",
+      "2027-01-02T00:10:00+01:00",
+      "2027-01-01T23:59:59+01:00",
+      "2027-01-02T00:00:00+01:00",
+    ],
+    [
+      "the same day in UTC",
+      "2027-01-01T12:00+01:00",
+      "2027-01-01T23:30:00+00:00",
+      "2027-01-01T23:30+01:00",
+      "2027-01-02T00:15+01:00",
+    ],
+    [
+      "written with a far offset",
+      "2027-01-01T12:00+01:00",
+      "2027-01-01T11:30:00-12:00",
+      "2027-01-01T23:30+01:00",
+      "2027-01-02T00:15+01:00",
+    ],
+    [
+      "as Shopware writes a date field",
+      "2027-01-01T12:00+01:00",
+      "2027-01-02T17:30:00.000+00:00",
+      "2027-01-01T23:30+01:00",
+      "2027-01-02T00:15+01:00",
+    ],
+    [
+      "the day summer time begins",
+      "2027-03-27T12:00+01:00",
+      "2027-03-28T18:30:00+02:00",
+      "2027-03-27T23:59:59+01:00",
+      "2027-03-28T00:00:00+01:00",
+    ],
+    [
+      "the day after summer time begins",
+      "2027-03-28T12:00+02:00",
+      "2027-03-29T18:30:00+02:00",
+      "2027-03-28T23:59:59+02:00",
+      "2027-03-29T00:00:00+02:00",
+    ],
+    [
+      "the day winter time begins",
+      "2027-10-30T12:00+02:00",
+      "2027-10-31T18:30:00+01:00",
+      "2027-10-30T23:59:59+02:00",
+      "2027-10-31T00:00:00+02:00",
+    ],
+    [
+      "the day after winter time begins",
+      "2027-10-31T12:00+01:00",
+      "2027-11-01T18:30:00+01:00",
+      "2027-10-31T23:59:59+01:00",
+      "2027-11-01T00:00:00+01:00",
+    ],
+  ])("%s: not in Heute before, in it then", async (_name, placedAt, wishedAt, before, then) => {
+    const { orderNumber } = place(placedAt, { [wished]: wishedAt });
+    await at(before);
+    expect(await heute()).toMatchObject({ today: [], later: [orderNumber] });
+    await at(then);
+    expect(await heute()).toMatchObject({ today: [orderNumber], later: [] });
+  });
+
+  it.each([
+    ["missing", null],
+    ["null", { [wished]: null }],
+    ["empty", { [wished]: "" }],
+    ["words", { [wished]: "morgen" }],
+    ["without an offset", { [wished]: "2027-01-03T18:30:00" }],
+    ["a day that does not exist", { [wished]: "2027-02-30T18:30:00+01:00" }],
+    ["a number", { [wished]: 1893456000 }],
+    ["a list", { [wished]: ["2027-01-03T18:30:00+01:00"] }],
+    ["before it was placed", { [wished]: "2026-12-30T18:30:00+01:00" }],
+  ])("a wished moment that is %s: the day it was placed on", async (_name, fields) => {
+    const { orderNumber } = place("2027-01-01T11:00+01:00", fields);
+    const { today, all } = await heute();
+    expect(today).toEqual([orderNumber]);
+    expect(all[0]).toMatchObject({ preorder: null, receipt: null });
+    await at("2027-01-02T09:00+01:00");
+    expect(await heute()).toMatchObject({ today: [], later: [] });
+  });
+
+  it("starts at midnight on the days the clocks change", async () => {
+    place("2027-03-27T23:59:59+01:00");
+    const first = place("2027-03-28T00:00:00+01:00");
+    await at("2027-03-28T12:00+02:00");
+    expect((await heute()).today).toEqual([first.orderNumber]);
+    rows = [];
+    place("2027-10-30T23:59:59+02:00");
+    const second = place("2027-10-31T00:00:00+02:00");
+    await at("2027-10-31T12:00+01:00");
+    expect((await heute()).today).toEqual([second.orderNumber]);
+  });
+
+  it("is that of the branch, in its own time zone", async () => {
+    shopware.answers["/search/sales-channel"] = () => ({
+      data: [
+        { id: NORD, translated: { name: "Nord" }, businessTimeZone: "Europe/Berlin" },
+        { id: SUED, translated: { name: "Süd" }, businessTimeZone: "America/New_York" },
+      ],
+    });
+    const fields = { [wished]: "2027-01-02T01:00:00+01:00" };
+    const nord = place("2027-01-01T10:00+01:00", fields);
+    // 19:00 on January 1 there, the day it was placed on
+    const sued = place("2027-01-01T10:00+01:00", fields, { salesChannelId: SUED });
+    expect(await heute()).toMatchObject({ today: [sued.orderNumber], later: [nord.orderNumber] });
+    expect((await heute()).all.find((o) => o.number === sued.orderNumber)!.preorder).toBeNull();
+  });
+});
+
+describe("the list", () => {
+  it("names the days, the next one first, and when a receipt prints", async () => {
+    place("2027-01-01T10:00+01:00", { [wished]: "2027-01-09T12:00:00+01:00", [print]: "2027-01-09T10:30:00+01:00" });
+    place("2027-01-01T09:00+01:00", { [wished]: "2027-01-02T18:30:00+01:00", [print]: "2027-01-02T17:00:00+01:00" });
+    place("2026-12-31T19:04+01:00", { [wished]: "2027-01-02T12:15:00+01:00", [print]: "2027-01-02T10:45:00+01:00" });
+    const { all, later } = await heute();
+    expect(later).toEqual(["10003", "10002", "10001"]);
+    expect(all[0]).toMatchObject({
+      preorder: {
+        later: true,
+        day: "2027-01-02",
+        dayLabel: "Samstag, 2. Januar",
+        time: "12:15",
+        placed: "Donnerstag, 31. Dezember um 19:04 Uhr",
+      },
+      receipt: { state: "waiting", text: "Bon druckt am Samstag, 2. Januar um 10:45 Uhr" },
+    });
+    expect(all[2]!.preorder!.dayLabel).toBe("Samstag, 9. Januar");
+  });
+
+  it("is complete behind hundreds of others", async () => {
+    // the oldest is due today, then 250 of today, then 250 for later
+    const oldest = place("2026-12-19T10:00+01:00", { [wished]: "2027-01-01T18:30:00+01:00" });
+    for (let i = 0; i < 250; i++) place("2027-01-01T11:00+01:00");
+    for (let i = 0; i < 250; i++) place("2027-01-01T11:00+01:00", { [wished]: "2027-01-05T18:30:00+01:00" });
+    const { today, later, all } = await heute();
+    expect(today).toHaveLength(251);
+    expect(today).toContain(oldest.orderNumber);
+    expect(later).toHaveLength(250);
+    expect(new Set(all.map((o) => o.id)).size).toBe(501);
+  });
+
+  it("loses none when others leave between two pages", async () => {
+    for (let i = 0; i < 150; i++) place("2026-12-31T11:00+01:00", { [wished]: "2027-01-05T18:30:00+01:00" });
+    const all = rows;
+    shopware.answers["/search/order"] = (body) => {
+      const page = searchOrders(body);
+      // the first ten are gone before the second page
+      rows = all.slice(10);
+      return page;
+    };
+    expect((await heute()).later).toHaveLength(150);
+  });
+
+  it("does not ask for old orders, only to drop them", async () => {
+    for (let i = 0; i < 300; i++) place("2026-11-01T11:00+01:00", { [wished]: "2026-11-02T18:30:00+01:00" });
+    await heute();
+    expect(searches).toHaveLength(1);
+  });
+
+  it("holds only orders of the person's branches", async () => {
+    await asStaffOfSued("2027-01-01T12:00:00+01:00");
+    const fields = { [wished]: "2027-01-02T18:30:00+01:00" };
+    place("2027-01-01T10:00+01:00", fields);
+    const own = place("2027-01-01T10:00+01:00", fields, { salesChannelId: SUED });
+    expect((await heute()).later).toEqual([own.orderNumber]);
+  });
+
+  it("without the two fields: the orders of today, the newest first, as before", async () => {
+    place("2026-12-31T23:59:59+01:00");
+    place("2027-01-01T00:00:00+01:00", null, { state: "completed" });
+    place("2027-01-01T11:00:00+01:00", { shopbite_printed_at: "2027-01-01T10:00:05.000Z" }, { state: "in_progress" });
+    place("2027-01-01T11:30:00+01:00");
+    const { today, later, all } = await heute();
+    expect(today).toEqual(["10004", "10003", "10002"]);
+    expect(later).toEqual([]);
+    expect(all.every((o) => !o.preorder && !o.receipt)).toBe(true);
+  });
+
+  it("an order whose receipt became due stands on top, like one that has just come", async () => {
+    place("2026-12-30T10:00+01:00", { [wished]: "2027-01-01T13:00:00+01:00", [print]: "2027-01-01T11:45:00+01:00" });
+    place("2027-01-01T11:30+01:00");
+    place("2026-12-30T10:00+01:00", { [wished]: "2027-01-01T19:00:00+01:00", [print]: "2027-01-01T17:30:00+01:00" });
+    place("2026-12-30T11:00+01:00", { [wished]: "2027-01-01T18:00:00+01:00", [print]: "2027-01-01T16:30:00+01:00" });
+    // then what still waits, by the moment it is wished for
+    expect((await heute()).today).toEqual(["10001", "10002", "10004", "10003"]);
+  });
+});
+
+/* Table 1 in server/utils/preorders.ts, at 12:00. */
+const NOW = "2027-01-01T12:00:00+01:00";
+const ahead = { [wished]: "2027-01-01T18:30:00+01:00", [print]: "2027-01-01T17:00:00+01:00" };
+const passed = (seconds: number) => ({ [print]: new Date(Date.parse(NOW) - seconds * 1000).toISOString() });
+const ago = (minutes: number) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
+const WAITS = { state: "waiting", text: "Bon druckt heute um 17:00 Uhr" };
+const MISSING = { state: "missing", text: "Kein Bon gedruckt" };
+const OVERDUE = { state: "overdue", text: "Drucker antwortet nicht" };
+
+describe("what is said of the receipt", () => {
+  it.each<[string, string, Fields, unknown]>([
+    ["open, no print time", "open", { [wished]: ahead[wished] }, null],
+    ["open, unreadable print time", "open", { ...ahead, [print]: "bald" }, null],
+    ["open, print time ahead", "open", ahead, WAITS],
+    ["open, this very second", "open", passed(0), { state: "due", text: "Bon druckt jetzt" }],
+    ["open, passed a minute ago", "open", passed(60), { state: "due", text: "Bon druckt jetzt" }],
+    ["open, passed longer ago", "open", passed(61), OVERDUE],
+    ["open, passed and printed since", "open", { ...passed(600), [printed]: ago(9) }, null],
+    ["open, print requested", "open", { ...ahead, [requested]: ago(1) }, null],
+    ["open and overdue, print requested", "open", { ...passed(600), [requested]: ago(1) }, null],
+    ["open, request answered", "open", { ...ahead, [requested]: ago(5), [printed]: ago(4) }, WAITS],
+    ["open, request the printer has forgotten", "open", { ...ahead, [requested]: ago(24 * 60 + 1) }, WAITS],
+    ["in progress before its time by hand", "in_progress", ahead, MISSING],
+    ["in progress before its time, printed", "in_progress", { ...ahead, [printed]: ago(4) }, null],
+    ["in progress before its time, print requested", "in_progress", { ...ahead, [requested]: ago(1) }, null],
+    ["in progress after its time", "in_progress", passed(600), null],
+    ["done", "completed", ahead, null],
+    ["cancelled", "cancelled", ahead, null],
+  ])("%s", async (_name, state, fields, receipt) => {
+    await at(NOW);
+    place(ago(120), fields, { state });
+    expect((await heute()).all[0]!.receipt).toEqual(receipt);
+  });
+
+  it("waits until the exact moment, also in the hour that comes twice", async () => {
+    place("2027-10-30T12:00+02:00", { [wished]: "2027-10-31T04:00:00+01:00", [print]: "2027-10-31T02:30:00+01:00" });
+    await at("2027-10-31T02:30:00+02:00");
+    expect((await heute()).all[0]!.receipt!.state).toBe("waiting");
+    await at("2027-10-31T02:30:00+01:00");
+    expect((await heute()).all[0]!.receipt!.state).toBe("due");
+  });
+});
+
+/* Table 2 in server/utils/preorders.ts: what is found when the tap arrives, whatever the tab still shows. */
+describe("a tap on an order that may have changed", () => {
+  const waiting = ["open", ahead] as const;
+  const due = ["open", passed(1)] as const;
+  const asked = ["open", { ...ahead, [requested]: ago(1) }] as const;
+  const working = ["in_progress", { ...ahead, [printed]: ago(1) }] as const;
+  const cancelled = ["cancelled", ahead] as const;
+  const done = ["completed", ahead] as const;
+  const plain = ["open", null] as const;
+  const plainCancelled = ["cancelled", null] as const;
+  const again = (message: string) => ({ message, askAgain: true });
+  const final = (message: string) => ({ message, askAgain: false });
+  const NOT_YET = "Für diese Bestellung ist noch kein Bon gedruckt. Bitte zuerst drucken.";
+  const DUE = "Der Bon ist inzwischen fällig und kann jeden Moment drucken.";
+  const REQUESTED = "Der Druck ist inzwischen angefordert.";
+  const WORKING = "Die Bestellung ist inzwischen in Arbeit.";
+  const CANCELLED = "Die Bestellung ist inzwischen storniert.";
+  const DONE = "Die Bestellung ist inzwischen fertig.";
+
+  type Tap = "storniert" | "fertig" | "drucken";
+  // null = carried out
+  it.each<[string, readonly [string, Fields], boolean, Tap, null | { message: string; askAgain: boolean }]>([
+    ["waiting", waiting, true, "storniert", null],
+    ["waiting", waiting, false, "storniert", again("Der Bon dieser Bestellung ist noch nicht gedruckt.")],
+    ["waiting", waiting, true, "fertig", final(NOT_YET)],
+    ["waiting", waiting, false, "fertig", final(NOT_YET)],
+    ["waiting", waiting, true, "drucken", null],
+    ["waiting", waiting, false, "drucken", null],
+    ["due", due, true, "storniert", again(DUE)],
+    ["due", due, true, "drucken", final(DUE)],
+    ["due", due, false, "storniert", null],
+    ["due", due, false, "drucken", null],
+    ["requested", asked, true, "storniert", again(REQUESTED)],
+    ["requested", asked, true, "drucken", final(REQUESTED)],
+    ["in progress", working, true, "storniert", again(WORKING)],
+    ["in progress", working, true, "drucken", final(WORKING)],
+    ["in progress", working, true, "fertig", null],
+    ["in progress", working, false, "fertig", null],
+    ["in progress", working, false, "storniert", null],
+    ["cancelled", cancelled, true, "storniert", final(CANCELLED)],
+    ["cancelled", cancelled, true, "drucken", final(CANCELLED)],
+    ["cancelled", cancelled, false, "drucken", final(CANCELLED)],
+    ["done", done, true, "storniert", final(DONE)],
+    ["done", done, true, "fertig", final(DONE)],
+    ["done", done, true, "drucken", final(DONE)],
+    ["done", done, false, "drucken", null],
+    ["without the fields", plain, false, "storniert", null],
+    ["without the fields", plain, false, "fertig", null],
+    ["without the fields", plain, false, "drucken", null],
+    ["without the fields, cancelled", plainCancelled, false, "drucken", null],
+  ])("found %s (%j), missing receipt named: %s, tap: %s", async (_name, [state, fields], waits, tap, refusal) => {
+    await at(NOW);
+    const { id } = place(ago(120), fields, { state });
+    const path = tap === "drucken" ? `/api/orders/${id}/print` : `/api/orders/${id}/status`;
+    const body = { ...(tap !== "drucken" && { status: tap }), ...(waits && { waiting: true }) };
+    const { status, json } = await call("POST", path, { body });
+    if (refusal) {
+      expect({ status, message: json.statusMessage, askAgain: json.data?.askAgain }).toEqual({
+        status: 409,
+        ...refusal,
+      });
+      expect(shopware.writes).toEqual([]);
+    } else {
+      expect(status).toBe(200);
+      const write = {
+        storniert: `POST /_action/order/${id}/state/cancel`,
+        fertig: `POST /_action/order/${id}/state/complete`,
+        drucken: `PATCH /order/${id}`,
+      };
+      expect(shopware.writes).toEqual([write[tap]]);
+    }
+  });
+
+  it("an order of another branch does not exist", async () => {
+    await asStaffOfSued(NOW);
+    const { id } = place(ago(120), ahead);
+    const cancel = await call("POST", `/api/orders/${id}/status`, { body: { status: "storniert", waiting: true } });
+    const print = await call("POST", `/api/orders/${id}/print`, { body: { waiting: true } });
+    expect([cancel.status, print.status]).toEqual([404, 404]);
+    expect(shopware.writes).toEqual([]);
+  });
+});
+
+describe("the orders of a holiday", () => {
+  const closed = (start: string, end = start) =>
+    (shopware.answers["/search/shopbite-holiday"] = () => ({
+      data: [{ id: ID, start: `${start}T12:00:00.000+00:00`, end: `${end}T12:00:00.000+00:00` }],
+    }));
+  async function holidays(branch = NORD) {
+    const { status, json } = await call("GET", "/api/holidays", { branch });
+    expect(status).toBe(200);
+    return json as HolidayWithOrders[];
+  }
+
+  it("are those still to be made on its days, with number, name, phone and time", async () => {
+    closed("2027-01-02", "2027-01-03");
+    const order = (day: string, change = {}) => place(ago(60), { [wished]: `${day}:00+01:00` }, change);
+    order("2027-01-01T23:59");
+    order("2027-01-03T23:59");
+    order("2027-01-02T00:00", { state: "in_progress" });
+    order("2027-01-04T00:00");
+    order("2027-01-02T18:00", { state: "cancelled" });
+    order("2027-01-02T18:00", { state: "completed" });
+    order("2027-01-02T18:00", { salesChannelId: SUED });
+    place(ago(60));
+    const [holiday] = await holidays();
+    expect(holiday!.orders).toEqual([
+      {
+        id: hex(3),
+        number: "10003",
+        customer: "Erika Muster",
+        phone: "0123 456",
+        when: "Samstag, 2. Januar um 00:00 Uhr",
+      },
+      {
+        id: hex(2),
+        number: "10002",
+        customer: "Erika Muster",
+        phone: "0123 456",
+        when: "Sonntag, 3. Januar um 23:59 Uhr",
+      },
+    ]);
+  });
+
+  it("are complete, however many there are", async () => {
+    closed("2027-01-02");
+    for (let i = 0; i < 230; i++) place(ago(60), { [wished]: "2027-01-02T18:30:00+01:00" });
+    expect((await holidays())[0]!.orders).toHaveLength(230);
+  });
+
+  it("are not asked for when no closed day is ahead", async () => {
+    closed("2026-12-31");
+    place("2026-12-30T12:00+01:00", { [wished]: "2026-12-31T18:30:00+01:00" });
+    expect((await holidays())[0]!.orders).toEqual([]);
+    expect(searches).toEqual([]);
+  });
+
+  it("are left out, without a word, for a person who may not read orders", async () => {
+    const data = {
+      username: "zeiten",
+      firstName: "",
+      lastName: "",
+      admin: false,
+      customFields: { shopbite_sales_channel_ids: [NORD] },
+      aclRoles: [{ privileges: ["shopbite_business_hour:create"] }],
+    };
+    shopware.profileAnswer = () => ({ data });
+    await at(NOW, "zeiten");
+    closed("2027-01-02");
+    place(ago(60), { [wished]: "2027-01-02T18:30:00+01:00" });
+    expect(await holidays()).toEqual([{ id: ID, start: "2027-01-02", end: "2027-01-02", orders: [] }]);
+    expect(searches).toEqual([]);
+    const saved = await call("POST", "/api/holidays", {
+      branch: NORD,
+      body: { start: "2027-01-05", end: "2027-01-05" },
+    });
+    expect(saved.status).toBe(200);
+  });
+
+  it.each([
+    [403, []],
+    [500, null],
+  ])("Shopware answers %i for them: the closed days are there all the same", async (statusCode, orders) => {
+    closed("2027-01-02");
+    shopware.answers["/search/order"] = () => {
+      throw Object.assign(new FetchError(`Shopware ${statusCode}`), { statusCode });
+    };
+    expect(await holidays()).toEqual([{ id: ID, start: "2027-01-02", end: "2027-01-02", orders }]);
+  });
+});

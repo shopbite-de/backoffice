@@ -6,22 +6,20 @@ import { z } from "zod";
  */
 const TRANSITIONS = { fertig: "complete", storniert: "cancel" } as const;
 
-const Body = z.object({ status: z.enum(["fertig", "storniert"]) });
+const Body = z.object({
+  status: z.enum(["fertig", "storniert"]),
+  /** the person was told that no receipt has printed yet */
+  waiting: z.boolean().default(false),
+});
 const Id = z.string().regex(/^[0-9a-f]{32}$/);
 
 export default defineEventHandler(async (event) => {
   const id = Id.parse(getRouterParam(event, "id"));
-  const { status } = await readValidBody(event, Body);
+  const { status, waiting } = await readValidBody(event, Body);
   // staff of one branch must not change another branch's orders
-  const channels = await restaurantChannels(event);
-  const found = await adminSearch<{ id: string }>(event, "order", {
-    ids: [id],
-    filter: [{ type: "equalsAny", field: "salesChannelId", value: channels.map((c) => c.id) }],
-    includes: { order: ["id"] },
-  });
-  if (!found.data.length) {
-    throw createError({ statusCode: 404, statusMessage: "Bestellung nicht gefunden" });
-  }
+  const order = await ownOrder(event, id);
+  // the printer or somebody else may have been faster than this person
+  assertAsAsked(status, order, waiting, Date.now());
   await adminApi(event, `/_action/order/${id}/state/${TRANSITIONS[status]}`, {
     method: "POST",
     body: {},
