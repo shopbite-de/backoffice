@@ -260,8 +260,8 @@ export const printFilter = (now: number) => sinceFilter(PRINT_AT, now);
 
 /**
  * All orders in the order they are shown (lists: shared/utils/orderLists.ts): new ones and those of today with the
- * newest on top, where an order is as new as its receipt, or as the moment the printer should have been on (`onAt`, for
- * the ones under "Neu"); then what stands by today, and the later days, the next first.
+ * newest on top, where an order is as new as its receipt, or, when that is overdue, as the moment the printer should have
+ * been on (`onAt`); then what stands by today, and the later days, the next first.
  */
 export function sortForDisplay(
   orders: { order: ShopwareOrder; summary: OrderSummary; onAt?: number | null }[],
@@ -272,7 +272,7 @@ export function sortForDisplay(
     Math.max(
       placed(entry),
       momentOf(entry.order.customFields?.[PRINT_AT]) ?? 0,
-      entry.summary.status === "neu" ? (entry.onAt ?? 0) : 0,
+      entry.summary.receipt?.state === "overdue" ? (entry.onAt ?? 0) : 0,
     );
   const wishedAt = (entry: (typeof orders)[number]) => dueMoment(entry.order.customFields) ?? 0;
   return [...orders]
