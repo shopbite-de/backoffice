@@ -13,7 +13,7 @@ const picked = computed(() => {
   const { tag } = route.query;
   return typeof tag === "string" && /^2\d{3}-\d{2}-\d{2}$/.test(tag) ? tag : undefined;
 });
-const { data, state, failure, off, read, step, isBlocked, note } = useReservationDay(picked);
+const { data, state, failure, off, read, step, hasMoved, isBlocked, note } = useReservationDay(picked);
 const go = (day: string | undefined) => navigateTo({ query: day ? { tag: day } : {} });
 
 const title = computed(() => (data.value?.isToday ? `Heute, ${data.value.label}` : data.value?.label));
@@ -41,6 +41,22 @@ watch(picked, (now) => {
 });
 const doneLine = useTemplateRef<HTMLElement>("doneLine");
 const cards = useTemplateRef<{ $props: { reservation: Reservation }; focus: () => void }[]>("cards");
+
+/** Lines come and go above the cards, and cards grow: what has moved must not be tapped by a finger on its way. */
+const page = useTemplateRef<HTMLElement>("page");
+let places = new Map<string, number>();
+function lookForMoved() {
+  const before = places;
+  places = new Map();
+  for (const row of page.value?.querySelectorAll<HTMLElement>("[data-reservation]") ?? []) {
+    const id = row.dataset.reservation!;
+    // on the page, not on the screen: scrolling is no reason
+    const place = Math.round(row.getBoundingClientRect().top + window.scrollY);
+    places.set(id, place);
+    if (before.has(id) && before.get(id) !== place) hasMoved(id);
+  }
+}
+onUpdated(lookForMoved);
 
 const DONE: Record<ReservationStep, (r: Reservation) => string> = {
   seat: (r) => `${r.name} sitzt an ${tablesLabel(r.tables)}.`,
@@ -121,7 +137,7 @@ async function confirmCancel() {
 </script>
 
 <template>
-  <div class="space-y-5">
+  <div ref="page" class="space-y-5">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-semibold">Reservierungen</h1>
       <Button v-if="state !== 'off'" size="lg" class="w-full sm:w-auto" as-child>
@@ -208,7 +224,7 @@ async function confirmCancel() {
             {{ finished.length ? "Alles erledigt." : "Noch keine Reservierung." }}
           </p>
           <ul v-else class="grid items-start gap-3 lg:grid-cols-2">
-            <li v-for="reservation in open" :key="reservation.id">
+            <li v-for="reservation in open" :key="reservation.id" :data-reservation="reservation.id">
               <ReservationCard
                 ref="cards"
                 :reservation="reservation"
@@ -229,6 +245,7 @@ async function confirmCancel() {
               <li
                 v-for="r in finished"
                 :key="r.id"
+                :data-reservation="r.id"
                 class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5 text-base"
               >
                 <div class="min-w-0">

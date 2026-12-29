@@ -68,8 +68,10 @@ export type StepResult =
  * | answered                             | → settled; the answer takes its place in the list, then the day is read      |
  * | a read shows another revision, phase | → settled: a finger on its way to "Gäste sind da" must not hit "Tisch ist     |
  * | or other steps than before           | frei", whoever has changed it                                                |
- * | a read shows other reservations, or  | all → settled: the cards have moved                                          |
- * | in another order                     |                                                                              |
+ * | a read or an answer shows others, in | all → settled: the cards have moved. A finished one stands in another list    |
+ * | another order, or one is finished    |                                                                              |
+ * | anything else moves a card: a line   | → settled, each one that stands elsewhere on the page (`hasMoved`)           |
+ * | above it, a message in another card  |                                                                              |
  * | the same step sent again             | the plugin answers with the present reservation: as answered                 |
  * | refused: somebody else was faster    | → settled; the present reservation takes its place, the message says so      |
  * | refused: a table is taken            | → idle; the page lets the person choose another one (`ReservationSheet`)      |
@@ -172,9 +174,12 @@ export function useReservationDay(day: Ref<string | undefined>) {
     );
   }
   const looks = (r: Reservation) => [r.id, r.revision, r.phase, r.steps].join();
+  /** as on the page: the finished ones have a list of their own */
+  const order = (list: Reservation[]) =>
+    [...list.filter((r) => !isFinished(r)).map((r) => r.id), "|", ...list.filter(isFinished).map((r) => r.id)].join();
   function settleChanged(before: Reservation[] | undefined, now: Reservation[]) {
     if (!before) return;
-    const haveMoved = before.map((r) => r.id).join() !== now.map((r) => r.id).join();
+    const haveMoved = order(before) !== order(now);
     const known = new Set(before.map(looks));
     for (const r of now) if (haveMoved || !known.has(looks(r))) settle(r.id);
   }
@@ -192,6 +197,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
           : r,
       ),
     };
+    settleChanged(list, data.value.reservations);
   }
 
   /** `sheet`: tapped in a sheet, which shows a refusal itself; `dialog`: in the question before it */
@@ -251,6 +257,8 @@ export function useReservationDay(day: Ref<string | undefined>) {
     off,
     read,
     step,
+    /** it stands elsewhere on the page, whatever the reason */
+    hasMoved: settle,
     isBlocked: (id: string) => sending.has(id) || unanswered.has(id) || settling.has(id),
     note: (id: string) => notes.get(id) ?? null,
   };

@@ -240,6 +240,67 @@ describe("a day", () => {
     expect(names.map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
   });
 
+  describe("a card goes to the finished ones and the next takes its place", () => {
+    const BEN = "b".repeat(32);
+    const ben = () => reservation({ id: BEN, name: "Ben Beispiel" });
+    const gone = () => reservation({ revision: 2, phase: "noShow", steps: ["seat"], said: "Nicht gekommen" });
+    beforeEach(async () => {
+      server.data[DAY] = () => dayOf([reservation(), ben()]);
+      await poll();
+      vi.advanceTimersByTime(800);
+      await settle();
+    });
+
+    it("after the own step: the second tap does nothing", async () => {
+      server.data[`${ENTRY}/${ID}/no-show`] = gone;
+      const release = hold(DAY);
+      await tap("Nicht gekommen");
+      expect(seen()).toContain("Erledigt (1)");
+      expect(deaf("Nicht gekommen")).toBe(true);
+      await tap("Nicht gekommen");
+      expect(sent(`${ENTRY}/${BEN}/no-show`)).toEqual([]);
+      server.data[DAY] = () => dayOf([gone(), ben()]);
+      await release();
+      vi.advanceTimersByTime(800);
+      await settle();
+      expect(deaf("Nicht gekommen")).toBe(false);
+    });
+
+    it("after the step of another device", async () => {
+      server.data[DAY] = () => dayOf([gone(), ben()]);
+      await poll();
+      expect(deaf("Nicht gekommen")).toBe(true);
+      await tap("Nicht gekommen");
+      expect(sent(`${ENTRY}/${BEN}/no-show`)).toEqual([]);
+    });
+  });
+
+  it("a line above moves the cards: deaf for a moment, but not after scrolling", async () => {
+    let top = 100;
+    const place = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockImplementation(() => ({ top: top - window.scrollY }) as DOMRect);
+    try {
+      await poll();
+      await poll();
+      vi.advanceTimersByTime(800);
+      await settle();
+      vi.stubGlobal("scrollY", 300);
+      await poll();
+      expect(deaf("Gäste sind da")).toBe(false);
+      top = 160;
+      await poll();
+      await settle();
+      expect(deaf("Gäste sind da")).toBe(true);
+      vi.advanceTimersByTime(800);
+      await settle();
+      expect(deaf("Gäste sind da")).toBe(false);
+    } finally {
+      place.mockRestore();
+      vi.stubGlobal("scrollY", 0);
+    }
+  });
+
   it("a question goes when somebody else has changed the reservation", async () => {
     server.data[DAY] = () => dayOf([seated()]);
     await poll();
@@ -759,6 +820,18 @@ describe("Ändern", () => {
     expect(seen()).toContain("Vergeben. Unten stehen die freien Tische.");
     expect(field("Name")!.value).toBe("Anna Beispiel");
     expect(tables()).toEqual([expect.stringContaining("T2")]);
+  });
+
+  it("without an answer and the change undone it says where to look", async () => {
+    await openSheet();
+    await type("Telefon", "0999");
+    server.data[CHANGE] = () => refusal(504, "Shopware ist gerade nicht erreichbar");
+    await tap("Speichern");
+    await type("Telefon", "0123 456");
+    expect(button("Speichern").getAttribute("aria-disabled")).toBe("false");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toHaveLength(1);
+    expect(seen()).toContain("Der erste Versuch ist vielleicht gespeichert.");
   });
 
   it("without an answer the same tap sends the same again", async () => {
