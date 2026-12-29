@@ -223,11 +223,11 @@ async function removeHoliday(h: Holiday) {
         </div>
         <Button type="submit"><Plus aria-hidden="true" />Eintragen</Button>
         <SaveStatus class="basis-full" :state="saves.state('holiday')" />
-        <!-- in the DOM from the start, so that screen readers announce the text -->
-        <div role="status" class="basis-full">
+        <!-- in the DOM from the start, so that screen readers announce the text; without a box, so without a gap -->
+        <div role="status" class="contents">
           <p
             v-if="unchecked"
-            class="rounded-lg border border-warning-border bg-warning px-3 py-2 font-medium text-warning-foreground"
+            class="basis-full rounded-lg border border-warning-border bg-warning px-3 py-2 font-medium text-warning-foreground"
           >
             {{ unchecked }}
           </p>

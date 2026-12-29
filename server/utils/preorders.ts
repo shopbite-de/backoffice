@@ -88,8 +88,8 @@ export function momentOf(value: unknown): number | null {
   // February 30 would become March 2
   if (new Date(wall).getUTCDate() !== day || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
     return null;
-  // like PHP, and so the printer: no more than 24 hours and 59 minutes
-  if (Number(match[9] ?? 0) > 24 || Number(match[10] ?? 0) > 59) return null;
+  // like PHP, and so the printer: up to 24:59 with minutes, any two digits without
+  if (match[10] !== undefined && (Number(match[9]) > 24 || Number(match[10]) > 59)) return null;
   const offset = (Number(match[9] ?? 0) * 60 + Number(match[10] ?? 0)) * MINUTE;
   return match[8] === "-" ? wall + offset : wall - offset;
 }
@@ -204,13 +204,13 @@ export function assertAsAsked(...tap: Parameters<typeof refusalOf>) {
 
 /**
  * A filter for Shopware that lets orders through that are wished today or later. Only to keep the answer small, never to
- * decide: three days of room cover every offset a moment can be written with, whether Shopware compares it as text or
+ * decide: six days of room cover every offset a moment can be written with, whether Shopware compares it as text or
  * (once the plugin defines the field) as a date. Unreadable values may come through or not.
  */
 export const wishedFilter = (now: number) => ({
   type: "range",
   field: `customFields.${WISHED_AT}`,
-  parameters: { gte: dateOf(now - 3 * DAY) },
+  parameters: { gte: dateOf(now - 6 * DAY) },
 });
 
 /**
