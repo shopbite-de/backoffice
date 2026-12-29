@@ -40,7 +40,8 @@ import type { SalesChannel } from "./salesChannel";
  * | cancelled |                                    | cancelled | "Storniert"                      |                               |
  * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names         |
  *
- * `**` or after the entry, for guests at the door: "Jetzt" starts on the quarter before (`toTimes`).
+ * `**` or after the entry, when that was later: "Jetzt" starts on the quarter it is in (`toTimes`), and guests at the door
+ * are not late. A reservation that is changed to "Jetzt" was entered before, so it can read as late at once; accepted.
  * `*` `seat` is left out more than 12 hours before the start: a wrong tap there takes the table until somebody takes it
  * back. The 3 hours are the plugin's own, after which it no longer says `stillSeated`.
  *
@@ -435,7 +436,7 @@ const REFUSALS: Record<string, [reason: ReservationRefusal["reason"], message: s
   TOO_FAR: ["time", "So weit im Voraus geht es nicht, höchstens ein Jahr."],
   NOT_FOUND: ["gone", "Diese Reservierung gibt es nicht mehr."],
   TABLE_TAKEN: ["taken", "Dieser Tisch ist zu dieser Zeit schon vergeben."],
-  NO_TABLE: ["taken", "Für so viele Personen ist zu dieser Zeit kein einzelner Tisch frei."],
+  NO_TABLE: ["taken", "Für diese Personenzahl ist zu dieser Zeit kein passender Tisch frei."],
   CHANGED: ["changed", "Jemand anderes war schneller. Hier steht jetzt der neue Stand, bitte noch einmal entscheiden."],
   STEP_NOT_POSSIBLE: ["changed", "Das geht nicht mehr. Hier steht jetzt der neue Stand."],
   NOT_STARTED: ["changed", "Das geht erst, wenn die Reservierung begonnen hat."],

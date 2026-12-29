@@ -39,6 +39,7 @@ watch(picked, (now) => {
   askCancel.value = false;
   refused.value = null;
 });
+/** Stays at the top while the page is scrolled; the scroll margin of the page keeps it off what gets the focus. */
 const doneLine = useTemplateRef<HTMLElement>("doneLine");
 const cards = useTemplateRef<{ $props: { reservation: Reservation }; focus: () => void }[]>("cards");
 
@@ -137,7 +138,7 @@ async function confirmCancel() {
 </script>
 
 <template>
-  <div ref="page" class="space-y-5">
+  <div ref="page" class="space-y-5 [&_:is(a,button,summary)]:scroll-mt-28">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-semibold">Reservierungen</h1>
       <Button v-if="state !== 'off'" size="lg" class="w-full sm:w-auto" as-child>

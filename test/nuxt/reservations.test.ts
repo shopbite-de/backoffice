@@ -517,6 +517,9 @@ describe("a new reservation", () => {
         .map(label)
         .filter((l) => /^T\d/.test(l));
       expect(offered).toEqual(["T7Gastraum5 bis 6 Personen", "T8Gastraum5 bis 10 Personen"]);
+      await tap("Eintragen");
+      expect(entries()).toEqual([]);
+      expect(document.activeElement?.textContent).toContain("Bitte einen Tisch wählen.");
       await tap("T7Gastraum5 bis 6 Personen");
       server.data[ENTRY] = () => ({ reservation: reservation(), asSent: true });
       await tap("Eintragen");
@@ -531,6 +534,24 @@ describe("a new reservation", () => {
       await tap("T2Gastraum2 bis 4 Personen");
       await tap("T3Gastraum2 bis 4 Personen");
       expect(seen()).toContain("2 Tische, 8 Plätze.");
+    });
+
+    it("larger ones are, and smaller ones that would do together: names both", async () => {
+      server.data[query(5)] = () => ({
+        suggested: [],
+        tables: [table("t8", 6, 10), table("t2", 2, 4), table("t3", 2, 4)],
+      });
+      await tap("5");
+      expect(seen()).toContain("Für 5 Personen ist zu dieser Zeit kein Tisch frei, nur größere oder mehrere zusammen:");
+    });
+
+    it("not enough seats, also together: says so and asks for nothing that does not help", async () => {
+      server.data[query(8)] = () => ({ suggested: [], tables: [table("t2", 2, 4), table("t3", 1, 2)] });
+      await tap("8");
+      expect(seen()).toContain(
+        "Für 8 Personen ist zu dieser Zeit nichts frei, alle freien Tische haben zusammen 6 Plätze.",
+      );
+      expect(seen()).not.toContain("Bitte mehrere");
     });
   });
 
@@ -981,6 +1002,24 @@ describe("rooms and tables", () => {
     server.data[PUT] = () => plan(4, "T1", "T2", "T3");
     await tap("Fertig");
     expect(saved()).toEqual([[3, "T1", "T2", "T3"]]);
+  });
+
+  it("Fertig saves also when only the switch was changed", async () => {
+    await tap("Tisch hinzufügen");
+    document.querySelector<HTMLElement>("#tisch-aktiv")!.click();
+    await settle();
+    server.data[PUT] = () => plan(4, "T1", "T2", "T3");
+    await tap("Fertig");
+    expect((sent(PUT) as Plan[])[0]!.rooms[0]!.tables[2]).toMatchObject({ name: "T3", active: false });
+  });
+
+  it("the room was deleted meanwhile: its name is left out", async () => {
+    await tap("Tisch hinzufügen");
+    const other = plan(9, "B1");
+    other.rooms[0]!.id = "r2";
+    server.data[PUT] = () => refusal(409, "Inzwischen geändert.", { reason: "tablesChanged", plan: other });
+    await tap("Speichern");
+    expect(document.querySelector("[role=dialog]")!.textContent).not.toMatch(/Im Raum|undefined/);
   });
 
   it("Fertig that cannot save keeps the sheet, says why, and lets the person give up", async () => {

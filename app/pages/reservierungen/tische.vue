@@ -179,7 +179,7 @@ const seatsLabel = (t: DiningTable) =>
 </script>
 
 <template>
-  <div class="max-w-2xl space-y-6">
+  <div class="max-w-2xl space-y-6 [&_:is(a,button)]:scroll-mt-28">
     <div class="space-y-1">
       <Button variant="ghost" class="-ml-2" as-child>
         <NuxtLink to="/reservierungen"><ArrowLeft aria-hidden="true" />Reservierungen</NuxtLink>
@@ -273,7 +273,7 @@ const seatsLabel = (t: DiningTable) =>
             >
             <SheetDescription class="text-base">{{
               form.kind === "table"
-                ? `Im Raum „${roomName}“.${upcoming ? ` ${upcoming === 1 ? "1 Reservierung kommt" : `${upcoming} Reservierungen kommen`} noch an diesen Tisch.` : ""}`
+                ? `${roomName ? `Im Raum „${roomName}“. ` : ""}${upcoming ? `${upcoming === 1 ? "1 Reservierung kommt" : `${upcoming} Reservierungen kommen`} noch an diesen Tisch.` : ""}`
                 : "Zum Beispiel Gastraum oder Nebenzimmer."
             }}</SheetDescription>
           </SheetHeader>
@@ -341,7 +341,7 @@ const seatsLabel = (t: DiningTable) =>
               <Label for="tisch-aktiv" class="text-base font-normal"
                 >Nimmt neue Reservierungen an{{ form.kind === "room" ? ", mit allen Tischen" : "" }}</Label
               >
-              <Switch id="tisch-aktiv" v-model="form.active" />
+              <Switch id="tisch-aktiv" v-model="form.active" @update:model-value="isTyped = true" />
             </div>
             <ErrorAlert :message="problem" />
             <Button v-if="inUse" size="lg" class="w-full" @click="switchOffInstead">Stattdessen ausschalten</Button>
