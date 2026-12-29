@@ -23,6 +23,7 @@ const row = (change: Partial<Row> = {}): Row => ({
   startsAt: "2027-01-02T19:00:00+01:00",
   endsAt: "2027-01-02T21:00:00+01:00",
   freedAt: null,
+  createdAt: "2026-12-29T12:00:00+01:00",
   people: 4,
   name: "Anna Muster",
   phone: "+49 123 456789",
@@ -57,6 +58,15 @@ describe("where a reservation stands, and its steps", () => {
     ["19:00", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
     ["19:09", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
     ["19:10", {}, "late", "Seit 10 Min. überfällig", "seat no-show change cancel"],
+    // entered as "Jetzt" at 19:12, on the quarter before
+    ["19:12", { createdAt: "2027-01-02T19:12:30+01:00" }, "due", "Jetzt erwartet", "seat change no-show cancel"],
+    [
+      "19:23",
+      { createdAt: "2027-01-02T19:12:30+01:00" },
+      "late",
+      "Seit 10 Min. überfällig",
+      "seat no-show change cancel",
+    ],
     ["20:05", {}, "late", "Seit 1 Std. 5 Min. überfällig", "seat no-show change cancel"],
     ["21:00", {}, "missed", "Zeit vorbei, nicht abgehakt", "no-show seat change cancel"],
     ["18:30", seated, "seated", "Am Tisch bis etwa 21:00", "free change no-show"],
@@ -187,6 +197,16 @@ it("guests of yesterday who still have their table come with today", () => {
   expect(before.tables).toEqual([]);
 });
 
+it("names the hours of a day in their order", () => {
+  const evening = service("2027-01-02T17:00:00+01:00", "2027-01-02T23:30:00+01:00");
+  const noon = service("2027-01-02T11:30:00+01:00", "2027-01-02T14:30:00+01:00");
+  const day = { day: "2027-01-02", holiday: false, services: [evening, noon] };
+  const answer = { days: [day], reservations: [] };
+  expect(toReservationDay(answer, day.day, day.day, null, at("10:00"), BERLIN).hours).toBe(
+    "11:30 bis 14:30 und 17:00 bis 23:30",
+  );
+});
+
 describe("the times to choose from", () => {
   const labels = (day: Day, now: number) => toTimes(day, "2027-01-02", now, BERLIN).times.map((t) => t.label);
   it("begin with the opening, go on every quarter of an hour, and end before the closing", () => {
@@ -196,11 +216,14 @@ describe("the times to choose from", () => {
   it("say which are after midnight, and leave out those that have passed", () => {
     expect(labels(night, at("01:20"))).toEqual(["01:30 (nach Mitternacht)", "01:45 (nach Mitternacht)"]);
   });
-  it("offer this moment while the restaurant is open", () => {
-    expect(toTimes(night, "2027-01-01", at("01:20"), BERLIN).now).toEqual({
-      startsAt: "2027-01-02T00:20:00.000Z",
-      label: "Jetzt (01:20)",
-    });
+  it("offer this moment while the restaurant is open, on the quarter it is in", () => {
+    const now = (time: string) => toTimes(night, "2027-01-01", at(time), BERLIN).now;
+    expect(now("01:20")).toEqual({ startsAt: "2027-01-02T00:15:00.000Z", label: "Jetzt (01:15)" });
+    expect(now("01:15")!.startsAt).toBe("2027-01-02T00:15:00.000Z");
+    expect(now("01:29")!.startsAt).toBe("2027-01-02T00:15:00.000Z");
+    // never before the opening, the plugin would refuse it
+    const odd = { ...night, services: [service("2027-01-01T17:20:00+01:00", "2027-01-01T18:00:00+01:00")] };
+    expect(toTimes(odd, "2027-01-01", at("17:25", "2027-01-01"), BERLIN).now!.label).toBe("Jetzt (17:20)");
     expect(toTimes(night, "2027-01-01", at("17:00", "2027-01-01"), BERLIN).now).toBeNull();
   });
   it("say why there are none", () => {
@@ -507,7 +530,7 @@ describe("the routes", () => {
       expect(past.reservations).toEqual([]);
       expect(first.reservations.map((r: { name: string }) => r.name)).toEqual(["Erste", "Zweite"]);
       expect(second.reservations).toEqual([
-        { id: ID, name: "Dritte", people: 4, phone: null, when: "Montag, 11. Januar um 00:30 Uhr" },
+        { id: ID, day: "2027-01-10", name: "Dritte", people: 4, phone: null, when: "Montag, 11. Januar um 00:30 Uhr" },
       ]);
       expect(asked()).toBe(1);
     });

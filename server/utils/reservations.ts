@@ -30,7 +30,7 @@ import type { SalesChannel } from "./salesChannel";
  * | confirmed | more than an hour before the start | expected  |                                  | seat*, change, cancel         |
  * | confirmed | less than an hour before           | expected  | "In 25 Min."                     | seat, change, cancel          |
  * | confirmed | from the start on                  | due       | "Jetzt erwartet"                 | seat, change, no-show, cancel |
- * | confirmed | 10 minutes after the start         | late      | "Seit 20 Min. überfällig"        | seat, no-show, change, cancel |
+ * | confirmed | 10 minutes after the start**       | late      | "Seit 20 Min. überfällig"        | seat, no-show, change, cancel |
  * | confirmed | after the planned end              | missed    | "Zeit vorbei, nicht abgehakt"    | no-show, seat, change, cancel |
  * | seated    | until the planned end              | seated    | "Am Tisch bis etwa 21:00"        | free, change, no-show         |
  * | seated    | up to 3 hours after it             | over      | "Länger als geplant (21:00)"     | free, change, no-show         |
@@ -40,6 +40,7 @@ import type { SalesChannel } from "./salesChannel";
  * | cancelled |                                    | cancelled | "Storniert"                      |                               |
  * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names         |
  *
+ * `**` or after the entry, for guests at the door: "Jetzt" starts on the quarter before (`toTimes`).
  * `*` `seat` is left out more than 12 hours before the start: a wrong tap there takes the table until somebody takes it
  * back. The 3 hours are the plugin's own, after which it no longer says `stillSeated`.
  *
@@ -89,6 +90,7 @@ export interface ReservationRow {
   startsAt: string;
   endsAt: string;
   freedAt: string | null;
+  createdAt: string;
   people: number;
   name: string;
   phone: string | null;
@@ -118,7 +120,14 @@ export interface SettingsAnswer {
   deletion: { lastRunAt: string | null; overdue: boolean };
 }
 
-export function phaseOf(row: Pick<ReservationRow, "state" | "startsAt" | "endsAt" | "freedAt">, now: number) {
+/** Since when guests are waited for: nobody is late who was entered at the door a minute ago. */
+const waitedSince = (row: Pick<ReservationRow, "startsAt" | "createdAt">) =>
+  Math.max(Date.parse(row.startsAt), Date.parse(row.createdAt));
+
+export function phaseOf(
+  row: Pick<ReservationRow, "state" | "startsAt" | "endsAt" | "freedAt" | "createdAt">,
+  now: number,
+) {
   const start = Date.parse(row.startsAt);
   const end = Date.parse(row.endsAt);
   const phase = (): ReservationPhase => {
@@ -126,7 +135,7 @@ export function phaseOf(row: Pick<ReservationRow, "state" | "startsAt" | "endsAt
       case "confirmed":
         if (now < start) return "expected";
         if (now >= end) return "missed";
-        return now < start + LATE_AFTER ? "due" : "late";
+        return now < waitedSince(row) + LATE_AFTER ? "due" : "late";
       case "seated":
         if (row.freedAt || now >= end + STILL_SEATED) return "gone";
         return now < end ? "seated" : "over";
@@ -158,7 +167,7 @@ function saidOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZ
     case "due":
       return "Jetzt erwartet";
     case "late":
-      return `Seit ${span(now - start)} überfällig`;
+      return `Seit ${span(now - waitedSince(row))} überfällig`;
     case "missed":
       return "Zeit vorbei, nicht abgehakt";
     case "seated":
@@ -279,7 +288,7 @@ export function toReservationDay(
   const isToday = day === today;
   const row = answer.days.find((d) => d.day === day);
   const all = answer.reservations.map((r) => toReservation(r, now, timeZone, today));
-  const hours = row && !row.holiday ? servicesOf(row) : [];
+  const hours = row && !row.holiday ? servicesOf(row).sort((a, b) => a.opens - b.opens) : [];
   return {
     day,
     label: dayLabel(Date.parse(day), "UTC"),
@@ -314,7 +323,9 @@ export function toTimes(row: DayRow, today: string, now: number, timeZone: strin
     const { time, note, clock } = clockOf(at, row.day, timeZone);
     return { startsAt: new Date(at).toISOString(), label: note ? `${time} (${note})` : time, clock };
   });
-  const isOpenNow = services.some((s) => s.opens <= now && now < s.closes);
+  const running = services.find((s) => s.opens <= now && now < s.closes);
+  // on the quarter like every other time, so that the table is free again on one; it is taken from now on all the same
+  const start = running && Math.max(running.opens, Math.floor(now / QUARTER) * QUARTER);
   return {
     day: row.day,
     label: dayLabel(Date.parse(row.day), "UTC"),
@@ -328,16 +339,11 @@ export function toTimes(row: DayRow, today: string, now: number, timeZone: strin
           ? "holiday"
           : !row.services.length
             ? "closed"
-            : times.length || isOpenNow
+            : times.length || running
               ? null
               : "over",
     times,
-    now: isOpenNow
-      ? {
-          startsAt: new Date(Math.floor(now / MINUTE) * MINUTE).toISOString(),
-          label: `Jetzt (${timeLabel(now, timeZone)})`,
-        }
-      : null,
+    now: start ? { startsAt: new Date(start).toISOString(), label: `Jetzt (${timeLabel(start, timeZone)})` } : null,
   };
 }
 
@@ -429,7 +435,7 @@ const REFUSALS: Record<string, [reason: ReservationRefusal["reason"], message: s
   TOO_FAR: ["time", "So weit im Voraus geht es nicht, höchstens ein Jahr."],
   NOT_FOUND: ["gone", "Diese Reservierung gibt es nicht mehr."],
   TABLE_TAKEN: ["taken", "Dieser Tisch ist zu dieser Zeit schon vergeben."],
-  NO_TABLE: ["taken", "Kein einzelner freier Tisch passt für so viele Personen."],
+  NO_TABLE: ["taken", "Für so viele Personen ist zu dieser Zeit kein einzelner Tisch frei."],
   CHANGED: ["changed", "Jemand anderes war schneller. Hier steht jetzt der neue Stand, bitte noch einmal entscheiden."],
   STEP_NOT_POSSIBLE: ["changed", "Das geht nicht mehr. Hier steht jetzt der neue Stand."],
   NOT_STARTED: ["changed", "Das geht erst, wenn die Reservierung begonnen hat."],

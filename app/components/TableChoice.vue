@@ -10,10 +10,21 @@ const FEW = 4;
 
 const tables = computed(() => props.choice.free.value?.tables ?? []);
 const chosen = computed(() => tables.value.filter((t) => props.choice.selected.value.includes(t.id)));
+// none for this number: a larger one still seats them
+const larger = computed(() =>
+  tables.value.filter((t) => t.maxPeople >= props.people).toSorted((a, b) => a.maxPeople - b.maxPeople),
+);
+const whyNone = computed(() => {
+  const none = `Für ${personsLabel(props.people)} ist zu dieser Zeit kein`;
+  if (larger.value.length) return `${none} Tisch frei, nur größere:`;
+  if (tables.value.length === 1) return `${none} Tisch frei, nur ein kleinerer:`;
+  return `${none} einzelner Tisch frei. Bitte mehrere zusammen wählen.`;
+});
 // a single table: those that fit, the best ones first; for a group every free one can be part of it
 const shown = computed(() => {
   if (props.choice.several.value || all.value) return tables.value;
-  const first = tables.value.filter((t) => t.fits).slice(0, FEW);
+  const fitting = tables.value.filter((t) => t.fits);
+  const first = (fitting.length ? fitting : larger.value).slice(0, FEW);
   const { own, selected } = props.choice;
   const present = (id: string) => own.value.some((t) => t.id === id) || selected.value.includes(id);
   return [...first, ...tables.value.filter((t) => present(t.id) && !first.includes(t))];
@@ -36,8 +47,8 @@ const several = props.choice.several;
     <p v-if="!choice.free.value && choice.reading.value" class="text-muted-foreground">Freie Tische werden gesucht…</p>
     <ErrorAlert :message="choice.error.value" />
     <p v-if="choice.free.value && !tables.length" class="font-medium">Zu dieser Zeit ist kein Tisch frei.</p>
-    <p v-else-if="choice.free.value && !tables.some((t) => t.fits)" class="font-medium">
-      Kein einzelner freier Tisch passt für {{ personsLabel(people) }}. Bitte mehrere wählen, oder einen anderen Tisch.
+    <p v-else-if="choice.free.value && !tables.some((t) => t.fits) && !choice.isOwn()" class="font-medium">
+      {{ whyNone }}
     </p>
     <template v-if="choice.free.value">
       <p v-if="tables.length && choice.ownState.value === 'taken'" class="font-medium">

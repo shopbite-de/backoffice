@@ -167,12 +167,15 @@ async function confirmCancel() {
     <template v-else>
       <DaySteps :day="data" :picked="picked" @pick="go" />
 
-      <!-- what the last tap did; always in the page, so that screen readers say it -->
+      <!-- what the last tap did, in sight also when the card far down is gone; always in the page, so that screen readers say it -->
       <p
         ref="doneLine"
         role="status"
         tabindex="-1"
-        :class="done && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'"
+        :class="
+          done &&
+          'sticky top-2 z-20 rounded-lg border border-success/50 bg-card px-4 py-2 text-base font-medium text-success'
+        "
       >
         {{ done?.message }}
       </p>

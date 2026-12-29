@@ -230,12 +230,16 @@ async function removeHoliday(h: Holiday) {
             >
               <p class="font-medium">{{ reservationsTitle(h) }}</p>
               <p class="text-sm pointer-coarse:text-base">
-                Nichts wird von selbst storniert. Bitte anrufen, stornieren oder ändern können Sie unter
-                „Reservierungen“.
+                Nichts wird von selbst storniert. Bitte anrufen. Ein Tipp auf die Zeit führt zur Reservierung, dort
+                können Sie stornieren oder ändern.
               </p>
               <ul class="divide-y divide-warning-border/40">
                 <li v-for="r in h.reservations" :key="r.id" class="py-1.5">
-                  <p class="font-medium">{{ r.when }}</p>
+                  <NuxtLink
+                    :to="{ path: '/reservierungen', query: { tag: r.day } }"
+                    class="inline-flex min-h-8 items-center font-medium underline underline-offset-4 pointer-coarse:min-h-11"
+                    >{{ r.when }}</NuxtLink
+                  >
                   <p class="flex flex-wrap items-center gap-x-2">
                     <span>{{ r.name }}, {{ personsLabel(r.people) }}</span>
                     <a

@@ -145,6 +145,7 @@ async function reservationsOf(event: H3Event, channel: SalesChannel, ahead: Holi
         day: row.day,
         reservation: {
           id: row.id,
+          day: row.day,
           when: momentLabel(Date.parse(row.startsAt), channel.timeZone),
           people: row.people,
           name: row.name,

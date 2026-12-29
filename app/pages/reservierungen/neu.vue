@@ -45,14 +45,17 @@ const query = computed(() => {
   if (mayChange.value) asked.set("change", "1");
   return String(asked);
 });
-const choice = useTableChoice(query, () =>
-  mayChange.value && people.value
-    ? {
-        tables: stored.value!.tables,
-        people: people.value,
-        needs: needsOf(stored.value!, people.value, startsAt.value),
-      }
-    : null,
+const choice = useTableChoice(
+  query,
+  () => people.value,
+  () =>
+    mayChange.value && people.value
+      ? {
+          tables: stored.value!.tables,
+          people: people.value,
+          needs: needsOf(stored.value!, people.value, startsAt.value),
+        }
+      : null,
 );
 /** Nothing is offered that would be refused at once: `noTable`. */
 const replaces = computed(() => mayChange.value || stored.value?.phase === "cancelled");

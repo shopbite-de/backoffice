@@ -46,14 +46,17 @@ const query = computed(() => {
   if (startsAt.value !== before.startsAt) asked.set("startsAt", startsAt.value);
   return String(asked);
 });
-const choice = useTableChoice(query, () =>
-  isChange
-    ? {
-        tables: before.tables,
-        people: people.value ?? before.people,
-        needs: needsOf(before, people.value ?? before.people, startsAt.value),
-      }
-    : null,
+const choice = useTableChoice(
+  query,
+  () => people.value,
+  () =>
+    isChange
+      ? {
+          tables: before.tables,
+          people: people.value ?? before.people,
+          needs: needsOf(before, people.value ?? before.people, startsAt.value),
+        }
+      : null,
 );
 if (props.free) choice.put(props.free);
 
