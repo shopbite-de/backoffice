@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { CalendarOff, Copy, Plus, X } from "@lucide/vue";
-import type { Holiday, OpeningInterval } from "#shared/types/backoffice";
+import { CalendarOff, Copy, Phone, Plus, X } from "@lucide/vue";
+import type { Holiday, HolidayWithOrders, OpeningInterval } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "hours" });
 useHead({ title: "Öffnungszeiten" });
@@ -58,7 +58,10 @@ async function save() {
 }
 
 // holidays and company vacations: saved at once, independent of the week
-const { data: holidays, refresh: refreshHolidays } = await useBranchData<Holiday[]>("holidays", "/api/holidays");
+const { data: holidays, refresh: refreshHolidays } = await useBranchData<HolidayWithOrders[]>(
+  "holidays",
+  "/api/holidays",
+);
 const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Berlin" }).format(new Date());
 const newStart = ref(today);
 const newEnd = ref("");
@@ -76,16 +79,24 @@ async function addHoliday() {
     saves.set("holiday", { kind: "error", message: "Das Ende liegt vor dem Anfang." });
     return;
   }
+  let added = "";
   const ok = await saves.run(
     "holiday",
-    () => api("/api/holidays", { method: "POST", body: { start, end } }),
+    async () => (added = (await api<Holiday>("/api/holidays", { method: "POST", body: { start, end } })).id),
     "Eingetragen, der Shop nimmt an diesen Tagen keine Bestellungen an",
   );
   if (ok) {
     newEnd.value = "";
     await refreshHolidays();
+    if (holidays.value?.find((h) => h.id === added)?.orders?.length)
+      saves.set("holiday", {
+        kind: "saved",
+        message: "Eingetragen. Es gibt schon Bestellungen, sie stehen in der Liste.",
+      });
   }
 }
+const ordersTitle = (h: HolidayWithOrders) =>
+  `Für ${h.start === h.end ? "diesen Tag" : "diese Tage"} gibt es schon ${h.orders!.length === 1 ? "1 Bestellung" : `${h.orders!.length} Bestellungen`}`;
 async function removeHoliday(h: Holiday) {
   await saves.run("holiday", () => api(`/api/holidays/${h.id}`, { method: "DELETE" }), "Schließtag entfernt");
   await refreshHolidays();
@@ -146,18 +157,44 @@ async function removeHoliday(h: Holiday) {
       </div>
       <Card class="py-0">
         <ul v-if="holidays?.length" class="divide-y">
-          <li
-            v-for="h in holidays"
-            :key="h.id"
-            class="flex items-center justify-between gap-3 px-4 py-2"
-            :class="{ 'text-muted-foreground': isPast(h) }"
-          >
-            <span class="flex items-center gap-2"
-              ><CalendarOff class="size-4" aria-hidden="true" />{{ period(h) }}</span
+          <li v-for="h in holidays" :key="h.id" class="px-4 py-2" :class="{ 'text-muted-foreground': isPast(h) }">
+            <div class="flex items-center justify-between gap-3">
+              <span class="flex items-center gap-2"
+                ><CalendarOff class="size-4" aria-hidden="true" />{{ period(h) }}</span
+              >
+              <Button type="button" variant="ghost" size="icon" @click="removeHoliday(h)">
+                <X aria-hidden="true" /><span class="sr-only">{{ period(h) }} entfernen</span>
+              </Button>
+            </div>
+            <div
+              v-if="h.orders?.length"
+              class="mt-1 mb-2 space-y-2 rounded-lg border border-warning-border bg-warning px-3 py-2 text-warning-foreground"
             >
-            <Button type="button" variant="ghost" size="icon" @click="removeHoliday(h)">
-              <X aria-hidden="true" /><span class="sr-only">{{ period(h) }} entfernen</span>
-            </Button>
+              <p class="font-medium">{{ ordersTitle(h) }}</p>
+              <p class="text-sm pointer-coarse:text-base">
+                Nichts wird von selbst storniert. Bitte anrufen, stornieren können Sie auf „Heute“.
+              </p>
+              <ul class="divide-y divide-warning-border/40">
+                <li v-for="order in h.orders" :key="order.id" class="py-1.5">
+                  <p class="font-medium">{{ order.when }}</p>
+                  <p class="flex flex-wrap items-center gap-x-2">
+                    <span>Nr. {{ order.number }} · {{ order.customer }}</span>
+                    <a
+                      v-if="order.phone"
+                      :href="telHref(order.phone)"
+                      class="inline-flex min-h-8 items-center gap-1.5 underline underline-offset-4 pointer-coarse:min-h-11"
+                      ><Phone class="size-4 shrink-0" aria-hidden="true" />{{ order.phone
+                      }}<span class="sr-only"> anrufen, {{ order.customer }}</span></a
+                    >
+                    <span v-else>keine Telefonnummer</span>
+                  </p>
+                </li>
+              </ul>
+            </div>
+            <p v-else-if="h.orders === null" class="pb-1 text-sm pointer-coarse:text-base">
+              Ob es für {{ h.start === h.end ? "diesen Tag" : "diese Tage" }} schon Bestellungen gibt, konnte gerade
+              nicht geprüft werden. Bitte die Seite neu laden.
+            </p>
           </li>
         </ul>
         <CardContent v-else class="py-4 text-muted-foreground">Keine Schließtage eingetragen.</CardContent>

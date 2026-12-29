@@ -57,6 +57,8 @@ export const server = {
   requests: [] as SettingsRequest[],
   /** everything but the settings, e.g. "PUT /api/hours for nord" */
   calls: [] as string[],
+  /** what was sent with them, by path */
+  sent: [] as { path: string; body: unknown }[],
   /** what other paths answer, by path */
   data: {} as Record<string, (branch: string) => unknown>,
   /** paths whose answers wait, after the server has done its part */
@@ -66,7 +68,14 @@ export const server = {
   last: () => server.requests.at(-1)!,
   reset() {
     server.branch = "nord";
-    Object.assign(server, { requests: [], calls: [], data: {}, hold: new Map(), failure: "Das hat nicht geklappt" });
+    Object.assign(server, {
+      requests: [],
+      calls: [],
+      sent: [],
+      data: {},
+      hold: new Map(),
+      failure: "Das hat nicht geklappt",
+    });
   },
 };
 
@@ -102,6 +111,7 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
   if (!url.endsWith("/api/settings")) {
     const path = url.slice(url.indexOf("/api"));
     server.calls.push(`${method} ${path}${named ? ` for ${named}` : ""}`);
+    if (method !== "GET") server.sent.push({ path, body: typeof body === "string" ? JSON.parse(body) : undefined });
     // a repeated read with a signal that has ended already
     if (signal?.aborted) throw signal.reason;
     if (path === "/api/channels/active") server.branch = JSON.parse(String(body)).id;

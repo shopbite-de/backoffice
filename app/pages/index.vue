@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { BellRing, Bike, Clock, MapPin, Phone, Printer, ShoppingBag, Volume2 } from "@lucide/vue";
+import { BellRing, CalendarClock, CalendarDays, Clock, Volume2 } from "@lucide/vue";
 import type { FetchError } from "ofetch";
 import type { VNode } from "vue";
 import { isPassing } from "#shared/utils/outage";
@@ -93,9 +93,8 @@ function saveLeadTime(method: ShippingMethodLeadTime, minutes: number) {
   );
 }
 
-const newOrders = computed(() => (orders.value ?? []).filter((o) => o.status === "neu").length);
-// chime, vibration and the count on the app icon when a new order comes in
-const { soundOn, needsTap } = useNewOrderAlert(newOrders);
+// chime, vibration and the count on the app icon when a new order comes in, or one for another day is due
+const { newOrders, soundOn, needsTap } = useNewOrderAlert(orders);
 useHead({ title: () => (newOrders.value ? `(${newOrders.value}) Heute` : "Heute") });
 // kitchen tablet: the screen stays on while "Heute" is open (per device, on by default on tablets)
 const { supported: canKeepAwake, enabled: keepAwake } = useScreenAwake();
@@ -110,40 +109,44 @@ const printing = ref(new Set<string>());
 async function printNow(order: OrderSummary) {
   printing.value.add(order.id);
   // the print state next to the button ("Druck angefordert") is the confirmation, only errors show
-  if (await saves.run(order.id, () => api(`/api/orders/${order.id}/print`, { method: "POST" }))) {
+  const waiting = isWaiting(order) ? { body: { waiting: true } } : {};
+  if (await saves.run(order.id, () => api(`/api/orders/${order.id}/print`, { method: "POST", ...waiting }))) {
     saves.set(order.id, null);
     await refreshOrders();
     for (const delay of [6_000, 13_000, 25_000]) setTimeout(pollOrders, delay);
+  } else if (isWaiting(order)) {
+    // refused, because its receipt does not wait any more: show what is so now
+    await refreshOrders();
   }
   printing.value.delete(order.id);
 }
 
-type PrintState = { label: string; warn: boolean } | null;
-function printState(order: OrderSummary): PrintState {
-  const requested = order.printRequestedAt ? Date.parse(order.printRequestedAt) : null;
-  const printed = order.printedAt ? Date.parse(order.printedAt) : null;
-  if (requested && (!printed || printed < requested)) {
-    return now.value - requested > 60_000
-      ? { label: "Drucker antwortet nicht", warn: true }
-      : { label: "Druck angefordert", warn: false };
-  }
-  return printed ? { label: `Gedruckt um ${time(order.printedAt!)}`, warn: false } : null;
-}
-
-async function setStatus(order: OrderSummary, status: "fertig" | "storniert") {
+/** The error when it was refused or failed, which also shows at the order. */
+async function setStatus(order: OrderSummary, status: "fertig" | "storniert"): Promise<unknown> {
+  let failure: unknown;
+  // what the question said: the server compares it with what is so now (table: server/utils/preorders.ts)
+  const body = { status, ...(isWaiting(order) && { waiting: true }) };
   await saves.run(
     order.id,
-    () => api(`/api/orders/${order.id}/status`, { method: "POST", body: { status } }),
+    () =>
+      api(`/api/orders/${order.id}/status`, { method: "POST", body }).catch((error) => {
+        failure = error;
+        throw error;
+      }),
     status === "fertig" ? "Als fertig gemeldet" : "Bestellung storniert",
   );
   await refreshOrders();
+  return failure;
 }
 
 // cancelling cannot be undone and the guest is waiting: always ask first
 const cancelling = ref<OrderSummary | null>(null);
 const askCancel = ref(false);
-function askToCancel(order: OrderSummary) {
+/** why the question comes again */
+const changed = ref<string | null>(null);
+function askToCancel(order: OrderSummary, why: string | null = null) {
   cancelling.value = order;
+  changed.value = why;
   askCancel.value = true;
 }
 // the list went away, after a 403: so does what was asked about it
@@ -153,19 +156,44 @@ watch(orders, (list) => {
   cancelling.value = null;
 });
 async function confirmCancel() {
-  if (cancelling.value) await setStatus(cancelling.value, "storniert");
+  const order = cancelling.value;
+  if (!order) return;
+  const failure = await setStatus(order, "storniert");
+  if (!asksAgain(failure) || askCancel.value) return;
+  // the printer or somebody else was faster: the question named a receipt that is not as it said
+  const fresh = orders.value?.find((o) => o.id === order.id);
+  if (!fresh) return;
+  saves.set(order.id, null);
+  askToCancel(fresh, errorMessage(failure));
 }
 
-const GROUPS: { status: OrderStatus; title: string; hint: string }[] = [
-  { status: "neu", title: "Neu", hint: "Noch nicht gedruckt" },
-  { status: "in_arbeit", title: "In Arbeit", hint: "Bon ist in der Küche" },
-  { status: "fertig", title: "Fertig", hint: "" },
-  { status: "storniert", title: "Storniert", hint: "" },
+// what is due today; an order that waits for its receipt is not new yet, and later days have a list of their own
+const today = computed(() => (orders.value ?? []).filter((o) => !o.preorder?.later));
+const waiting = computed(() => today.value.filter(isWaiting));
+const laterDays = computed(() => {
+  const days = new Map<string, { label: string; orders: OrderSummary[] }>();
+  // the server has sorted them, the next day first
+  for (const order of orders.value ?? []) {
+    if (!order.preorder?.later) continue;
+    const { day, dayLabel: label } = order.preorder;
+    if (!days.has(day)) days.set(day, { label, orders: [] });
+    days.get(day)!.orders.push(order);
+  }
+  return [...days].map(([day, rest]) => ({ day, ...rest }));
+});
+const isDone = (order: OrderSummary) => order.status === "fertig" || order.status === "storniert";
+
+const GROUPS: { status: OrderStatus; hint: string }[] = [
+  { status: "neu", hint: "Noch nicht gedruckt" },
+  { status: "in_arbeit", hint: "Bon ist in der Küche" },
+  { status: "fertig", hint: "" },
+  { status: "storniert", hint: "" },
 ];
 const grouped = computed(() =>
   GROUPS.map((g) => ({
     ...g,
-    orders: (orders.value ?? []).filter((o) => o.status === g.status),
+    title: ORDER_STATUS[g.status],
+    orders: today.value.filter((o) => o.status === g.status && !isWaiting(o)),
   })).filter((g) => g.orders.length || g.status === "neu"),
 );
 // the two active groups side by side on a wide tablet (kitchen board), the rest below
@@ -174,12 +202,8 @@ const done = computed(() => grouped.value.filter((g) => g.status === "fertig" ||
 
 const multiChannel = computed(() => session.value?.loggedIn && session.value.channels.length > 1);
 const revenue = computed(() =>
-  (orders.value ?? []).filter((o) => o.status !== "storniert").reduce((sum, o) => sum + o.total, 0),
+  today.value.filter((o) => o.status !== "storniert").reduce((sum, o) => sum + o.total, 0),
 );
-// the dialer wants digits only (and a leading +)
-const telHref = (phone: string) => `tel:${phone.replace(/[^\d+]/g, "")}`;
-// opens the maps app on phones and tablets
-const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 </script>
 
 <template>
@@ -187,7 +211,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h1 class="text-2xl font-semibold">Heute</h1>
       <p v-if="orders" class="text-muted-foreground">
-        {{ orders.length === 1 ? "1 Bestellung" : `${orders.length} Bestellungen` }} · {{ euro(revenue) }}
+        {{ today.length === 1 ? "1 Bestellung" : `${today.length} Bestellungen` }} · {{ euro(revenue) }}
       </p>
     </div>
 
@@ -347,104 +371,78 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
         </Card>
         <ul class="space-y-3">
           <li v-for="order in group.orders" :key="order.id">
-            <Card :class="{ 'border-primary/50': order.status === 'neu' }">
-              <CardContent class="space-y-3">
-                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4">
-                  <div class="min-w-0">
-                    <p class="text-sm text-muted-foreground pointer-coarse:text-base">
-                      {{ time(order.createdAt) }} · Nr. {{ order.number }}
-                      <Badge v-if="multiChannel" variant="secondary" class="ml-1">{{ order.channel }}</Badge>
-                    </p>
-                    <p class="text-lg font-semibold">{{ order.customer }}</p>
-                  </div>
-                  <div class="text-right">
-                    <p class="text-lg font-semibold tabular-nums">{{ euro(order.total) }}</p>
-                    <p
-                      v-if="order.payment"
-                      class="text-sm pointer-coarse:text-base"
-                      :class="order.payment.paid ? 'text-success' : ''"
-                    >
-                      {{
-                        order.payment.paid ? `Bezahlt (${order.payment.method})` : `Kassieren: ${order.payment.method}`
-                      }}
-                    </p>
-                  </div>
-                </div>
-
-                <p v-if="order.wishedTime" class="flex items-center gap-2 font-medium">
-                  <Clock class="size-4 shrink-0" aria-hidden="true" />{{
-                    order.mode === "abholung" ? "Abholung" : "Lieferung"
-                  }}
-                  um
-                  {{ order.wishedTime }}
-                </p>
-                <p class="flex items-center gap-2 pointer-coarse:text-base">
-                  <component
-                    :is="order.mode === 'abholung' ? ShoppingBag : Bike"
-                    class="size-4 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <template v-if="order.mode === 'abholung'">Abholung im Restaurant</template>
-                  <a
-                    v-else-if="order.address"
-                    :href="mapsUrl(order.address)"
-                    target="_blank"
-                    rel="noopener"
-                    class="inline-flex min-h-8 items-center gap-1 underline decoration-border underline-offset-4 hover:decoration-foreground pointer-coarse:min-h-11"
-                    >{{ order.address }}<MapPin class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /><span
-                      class="sr-only"
-                    >
-                      (Karte öffnen)</span
-                    ></a
-                  >
-                  <span v-else>Lieferung, keine Adresse</span>
-                </p>
-                <p v-if="order.phone" class="flex items-center gap-2 pointer-coarse:text-base">
-                  <Phone class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <a
-                    :href="telHref(order.phone)"
-                    class="inline-flex min-h-8 items-center underline decoration-border underline-offset-4 hover:decoration-foreground pointer-coarse:min-h-11"
-                    >{{ order.phone }}<span class="sr-only"> anrufen</span></a
-                  >
-                </p>
-
-                <ul class="space-y-1 pointer-coarse:text-base">
-                  <li v-for="(line, i) in order.lines" :key="i">
-                    <span class="font-medium tabular-nums">{{ line.quantity }}×</span> {{ line.label }}
-                    <span v-if="line.extras.length" class="text-sm text-muted-foreground"
-                      >(+ {{ line.extras.join(", ") }})</span
-                    >
-                  </li>
-                </ul>
-                <p v-if="order.comment" class="rounded-lg bg-muted px-3 py-2 pointer-coarse:text-base">
-                  <span class="font-medium">Hinweis des Gasts:</span> {{ order.comment }}
-                </p>
-
-                <div class="flex flex-wrap items-center gap-2 pt-1">
-                  <Button v-if="order.status === 'in_arbeit'" size="lg" @click="setStatus(order, 'fertig')">
-                    Fertig<span class="sr-only"> {{ order.number }}</span>
-                  </Button>
-                  <Button variant="outline" size="lg" :disabled="printing.has(order.id)" @click="printNow(order)">
-                    <Printer aria-hidden="true" />Jetzt drucken<span class="sr-only"> {{ order.number }}</span>
-                  </Button>
-                  <span
-                    v-if="printState(order)"
-                    class="text-sm pointer-coarse:text-base"
-                    :class="printState(order)!.warn ? 'font-medium text-destructive' : 'text-muted-foreground'"
-                    >{{ printState(order)!.label }}</span
-                  >
-                  <!-- kept apart from "Jetzt drucken" so a slip does not cancel -->
-                  <Button variant="destructive" class="ml-auto" @click="askToCancel(order)">
-                    Stornieren<span class="sr-only"> {{ order.number }}</span>
-                  </Button>
-                </div>
-                <SaveStatus :state="saves.state(order.id)" />
-              </CardContent>
-            </Card>
+            <OrderCard
+              :order="order"
+              :now="now"
+              :multi-channel="!!multiChannel"
+              :printing="printing.has(order.id)"
+              :save-state="saves.state(order.id)"
+              @print="printNow(order)"
+              @finish="setStatus(order, 'fertig')"
+              @cancel="askToCancel(order)"
+            />
           </li>
         </ul>
       </section>
     </div>
+
+    <section v-if="waiting.length" aria-labelledby="g-vorbestellt" class="space-y-3">
+      <h2 id="g-vorbestellt" class="flex flex-wrap items-center gap-x-2 text-lg font-semibold">
+        <CalendarClock class="size-5 text-muted-foreground" aria-hidden="true" />
+        Vorbestellt für heute <span class="font-normal text-muted-foreground">({{ waiting.length }})</span>
+        <span class="text-sm font-normal text-muted-foreground">Der Bon druckt von selbst</span>
+      </h2>
+      <ul class="grid items-start gap-3 lg:grid-cols-2">
+        <li v-for="order in waiting" :key="order.id">
+          <OrderCard
+            :order="order"
+            :now="now"
+            :multi-channel="!!multiChannel"
+            :printing="printing.has(order.id)"
+            :save-state="saves.state(order.id)"
+            @print="printNow(order)"
+            @finish="setStatus(order, 'fertig')"
+            @cancel="askToCancel(order)"
+          />
+        </li>
+      </ul>
+    </section>
+
+    <section v-if="laterDays.length" aria-labelledby="g-spaeter" class="space-y-4">
+      <h2 id="g-spaeter" class="flex flex-wrap items-center gap-x-2 text-lg font-semibold">
+        <CalendarDays class="size-5 text-muted-foreground" aria-hidden="true" />
+        Spätere Tage
+        <span class="text-sm font-normal text-muted-foreground">Der Bon druckt von selbst, wenn es so weit ist</span>
+      </h2>
+      <section v-for="day in laterDays" :key="day.day" :aria-labelledby="`t-${day.day}`" class="space-y-3">
+        <h3 :id="`t-${day.day}`" class="font-semibold">
+          {{ day.label }} <span class="font-normal text-muted-foreground">({{ day.orders.length }})</span>
+        </h3>
+        <ul class="grid items-start gap-3 lg:grid-cols-2">
+          <li v-for="order in day.orders" :key="order.id">
+            <OrderDoneCard
+              v-if="isDone(order)"
+              :order="order"
+              :now="now"
+              :printing="printing.has(order.id)"
+              :save-state="saves.state(order.id)"
+              @print="printNow(order)"
+            />
+            <OrderCard
+              v-else
+              :order="order"
+              :now="now"
+              :multi-channel="!!multiChannel"
+              :printing="printing.has(order.id)"
+              :save-state="saves.state(order.id)"
+              @print="printNow(order)"
+              @finish="setStatus(order, 'fertig')"
+              @cancel="askToCancel(order)"
+            />
+          </li>
+        </ul>
+      </section>
+    </section>
 
     <section v-for="group in done" :key="group.status" :aria-labelledby="`g-${group.status}`" class="space-y-3">
       <h2 :id="`g-${group.status}`" class="text-lg font-semibold">
@@ -452,24 +450,13 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
       </h2>
       <ul class="grid gap-3 sm:grid-cols-2">
         <li v-for="order in group.orders" :key="order.id">
-          <Card class="text-muted-foreground">
-            <CardContent class="space-y-1">
-              <div class="flex flex-wrap items-baseline justify-between gap-2">
-                <p class="font-medium text-foreground">{{ order.customer }}</p>
-                <p class="tabular-nums">{{ euro(order.total) }}</p>
-              </div>
-              <p class="text-sm">
-                {{ time(order.createdAt) }} · Nr. {{ order.number }} · {{ order.lines.length }} Positionen
-              </p>
-              <div v-if="order.status !== 'storniert'" class="flex flex-wrap items-center gap-2 pt-1">
-                <Button variant="outline" :disabled="printing.has(order.id)" @click="printNow(order)">
-                  <Printer aria-hidden="true" />Nochmal drucken<span class="sr-only"> {{ order.number }}</span>
-                </Button>
-                <span v-if="printState(order)" class="text-sm">{{ printState(order)!.label }}</span>
-              </div>
-              <SaveStatus :state="saves.state(order.id)" />
-            </CardContent>
-          </Card>
+          <OrderDoneCard
+            :order="order"
+            :now="now"
+            :printing="printing.has(order.id)"
+            :save-state="saves.state(order.id)"
+            @print="printNow(order)"
+          />
         </li>
       </ul>
     </section>
@@ -479,12 +466,21 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
         <AlertDialogHeader>
           <AlertDialogTitle>Bestellung {{ cancelling?.number }} stornieren?</AlertDialogTitle>
           <AlertDialogDescription>
-            {{ cancelling?.customer }} · {{ cancelling && euro(cancelling.total) }}. Das lässt sich nicht rückgängig
-            machen.
+            <template v-if="changed">{{ changed }} </template>{{ cancelling?.customer }} ·
+            {{ cancelling && euro(cancelling.total) }}. Das lässt sich nicht rückgängig machen.
+            <template v-if="cancelling && isWaiting(cancelling)">
+              Noch ist kein Bon gedruckt ({{ cancelling.receipt!.text }}). Nach dem Stornieren druckt auch keiner mehr.
+            </template>
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter>
+        <AlertDialogFooter :class="{ 'sm:flex-col-reverse': cancelling && isWaiting(cancelling) }">
           <AlertDialogCancel>Nicht stornieren</AlertDialogCancel>
+          <AlertDialogAction
+            v-if="cancelling && isWaiting(cancelling)"
+            variant="outline"
+            @click="cancelling && printNow(cancelling)"
+            >Nicht stornieren, jetzt drucken</AlertDialogAction
+          >
           <AlertDialogAction variant="destructive" @click="confirmCancel">Ja, stornieren</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

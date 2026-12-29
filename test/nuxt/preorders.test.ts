@@ -1,0 +1,321 @@
+import { mountSuspended } from "@nuxt/test-utils/runtime";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearNuxtData, clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
+import Heute from "../../app/pages/index.vue";
+import Oeffnungszeiten from "../../app/pages/oeffnungszeiten.vue";
+import type { HolidayWithOrders, OrderReceipt, OrderSummary, Preorder } from "../../shared/types/backoffice";
+import { firstRead, flush, loggedIn, server } from "./server";
+
+/* Orders for another day as the staff sees them: "Heute", the later days, the questions, the bell, the holidays. */
+const TODAY = "/api/orders/today";
+const saturday: Preorder = {
+  later: true,
+  day: "2027-01-02",
+  dayLabel: "Samstag, 2. Januar",
+  time: "18:30",
+  placed: "Donnerstag, 31. Dezember um 19:04 Uhr",
+};
+const dueToday: Preorder = { ...saturday, later: false };
+const waits: OrderReceipt = { state: "waiting", text: "Bon druckt am Samstag, 2. Januar um 17:00 Uhr" };
+const overdue: OrderReceipt = { state: "overdue", text: "Drucker antwortet nicht" };
+
+function order(customer: string, change: Partial<OrderSummary> = {}): OrderSummary {
+  return {
+    id: customer,
+    number: `Nr-${customer}`,
+    channel: "Nord",
+    createdAt: "2027-01-01T10:00:00.000Z",
+    status: "neu",
+    total: 10,
+    mode: "abholung",
+    customer,
+    address: null,
+    phone: null,
+    wishedTime: "18:30",
+    comment: null,
+    payment: null,
+    lines: [],
+    printRequestedAt: null,
+    printedAt: null,
+    preorder: null,
+    receipt: null,
+    ...change,
+  };
+}
+const answers = (...orders: OrderSummary[]) => (server.data[TODAY] = () => orders);
+const refuses = (path: string, message: string, askAgain: boolean) =>
+  (server.data[path] = () =>
+    new Response(JSON.stringify({ statusMessage: message, data: { askAgain } }), {
+      status: 409,
+      headers: { "content-type": "application/json" },
+    }));
+
+let page: Awaited<ReturnType<typeof mountSuspended<typeof Heute>>>;
+async function settle() {
+  await flush();
+  await nextTick();
+  await flush();
+}
+async function visit(...orders: OrderSummary[]) {
+  answers(...orders);
+  const mounting = mountSuspended(Heute, { attachTo: document.body });
+  await firstRead(mounting);
+  await server.last().answer({});
+  page = await mounting;
+  await settle();
+}
+/** The next poll. */
+async function read(...orders: OrderSummary[]) {
+  answers(...orders);
+  await refreshNuxtData("orders");
+  await settle();
+}
+const squash = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+/** The text of the section with this heading, null when there is none. */
+const section = (heading: string) => {
+  const title = page.findAll("h2, h3").find((h) => squash(h.text()).startsWith(heading));
+  return title ? squash(title.element.closest("section")!.textContent) : null;
+};
+const bare = (text: string | null) => (text ?? "").replace(/\s/g, "");
+const click = async (label: string, root: ParentNode = document) => {
+  const button = [...root.querySelectorAll("button")].find((b) => bare(b.textContent).startsWith(bare(label)));
+  if (!button) throw new Error(`no button ${label}`);
+  button.click();
+  await settle();
+};
+/** How many count as new, by the tab's title, which is written a moment later. */
+async function expectNew(count: number) {
+  await vi.waitFor(() => expect(document.title).toBe(count ? `(${count}) Heute` : "Heute"));
+}
+const dialog = () => document.querySelector("[role=alertdialog]");
+const question = () => squash(dialog()?.textContent);
+
+const vibrate = vi.fn();
+beforeEach(() => {
+  clearNuxtState();
+  clearNuxtData();
+  server.reset();
+  useAuthState().value = loggedIn("nord");
+  Object.defineProperty(navigator, "vibrate", { value: vibrate, configurable: true });
+  vibrate.mockClear();
+});
+afterEach(() => page.unmount());
+
+describe("Heute", () => {
+  it("counts and lists only what is due today; later days have their own list, by day", async () => {
+    await visit(
+      order("Anna"),
+      order("Berta", { preorder: dueToday, receipt: { state: "waiting", text: "Bon druckt heute um 17:00 Uhr" } }),
+      order("Clara", { preorder: saturday, receipt: waits }),
+      order("Dora", { preorder: { ...saturday, time: "19:00" }, receipt: waits }),
+      order("Emma", { preorder: { ...saturday, day: "2027-01-03", dayLabel: "Sonntag, 3. Januar" }, receipt: waits }),
+    );
+    expect(squash(page.text())).toContain("2 Bestellungen · 20,00");
+    expect(section("Neu")).toContain("Neu (1)");
+    expect(section("Neu")).toContain("Anna");
+    expect(section("Neu")).not.toContain("Berta");
+    expect(section("Vorbestellt für heute")).toContain("Berta");
+    expect(section("Vorbestellt für heute")).toContain("Abholung heute um 18:30 Uhr");
+    expect(section("Vorbestellt für heute")).toContain("Bon druckt heute um 17:00 Uhr");
+    expect(page.findAll("h3").map((h) => squash(h.text()))).toEqual([
+      "Samstag, 2. Januar (2)",
+      "Sonntag, 3. Januar (1)",
+    ]);
+    expect(section("Samstag, 2. Januar")).toContain("Abholung am Samstag, 2. Januar um 18:30 Uhr");
+    expect(section("Samstag, 2. Januar")).toContain("Bon druckt am Samstag, 2. Januar um 17:00 Uhr");
+    expect(section("Samstag, 2. Januar")).toContain("Bestellt am Donnerstag, 31. Dezember um 19:04 Uhr");
+    expect(section("Samstag, 2. Januar")).not.toContain("Emma");
+    await expectNew(1);
+  });
+
+  it("has no trace of all that without such orders", async () => {
+    await visit(order("Anna"), order("Berta", { status: "in_arbeit" }), order("Clara", { status: "fertig" }));
+    expect(page.findAll("h2").map((h) => squash(h.text()).replace(/ ?·.*/, ""))).toEqual([
+      "Shop ist offen",
+      "Neu (1)",
+      "In Arbeit (1)",
+      "Fertig (1)",
+    ]);
+    expect(page.findAll("h3")).toEqual([]);
+    expect(page.text()).not.toMatch(/[Vv]orbestell|Spätere/);
+  });
+
+  it("an overdue receipt looks like a printer that does not answer, under Neu", async () => {
+    await visit(order("Anna", { preorder: dueToday, receipt: overdue }));
+    expect(section("Neu")).toContain("Drucker antwortet nicht");
+    expect(section("Vorbestellt für heute")).toBeNull();
+    expect(page.get(".text-destructive.font-medium").text()).toBe("Drucker antwortet nicht");
+  });
+
+  it('"Jetzt drucken" on a waiting order says that it still waited, on others nothing', async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }), order("Berta"));
+    await click("Jetzt drucken Nr-Anna");
+    await click("Jetzt drucken Nr-Berta");
+    expect(server.sent).toEqual([
+      { path: "/api/orders/Anna/print", body: { waiting: true } },
+      { path: "/api/orders/Berta/print", body: undefined },
+    ]);
+  });
+
+  it("a print that was refused shows why, and what is so now", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    refuses("/api/orders/Anna/print", "Die Bestellung ist inzwischen in Arbeit.", false);
+    answers(order("Anna", { preorder: saturday, status: "in_arbeit", printedAt: "2027-01-01T10:00:00.000Z" }));
+    await click("Jetzt drucken Nr-Anna");
+    expect(section("Samstag, 2. Januar")).toContain("Die Bestellung ist inzwischen in Arbeit.");
+    expect(section("Samstag, 2. Januar")).toContain("Gedruckt um 11:00");
+  });
+});
+
+describe("cancelling", () => {
+  it("an order that waits: the question names the missing receipt", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    expect(question()).toContain("Bestellung Nr-Anna stornieren?");
+    expect(question()).toContain(
+      `Noch ist kein Bon gedruckt (${waits.text}). Nach dem Stornieren druckt auch keiner mehr.`,
+    );
+    expect(server.sent).toEqual([]);
+    await click("Ja, stornieren", dialog()!);
+    expect(server.sent).toEqual([{ path: "/api/orders/Anna/status", body: { status: "storniert", waiting: true } }]);
+    expect(dialog()).toBeNull();
+  });
+
+  it("offers to print it now instead", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    await click("Nicht stornieren, jetzt drucken", dialog()!);
+    expect(server.sent).toEqual([{ path: "/api/orders/Anna/print", body: { waiting: true } }]);
+  });
+
+  it("any other order: the question and the request are as before", async () => {
+    await visit(order("Anna"));
+    await click("Stornieren Nr-Anna");
+    expect(question()).not.toMatch(/Bon|drucken/);
+    await click("Ja, stornieren", dialog()!);
+    expect(server.sent).toEqual([{ path: "/api/orders/Anna/status", body: { status: "storniert" } }]);
+  });
+
+  it("asks anew when the receipt has printed while the question was open", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    refuses("/api/orders/Anna/status", "Die Bestellung ist inzwischen in Arbeit.", true);
+    answers(order("Anna", { preorder: saturday, status: "in_arbeit", printedAt: "2027-01-01T10:00:00.000Z" }));
+    await click("Ja, stornieren", dialog()!);
+    await vi.waitFor(() => expect(question()).toContain("Die Bestellung ist inzwischen in Arbeit."));
+    expect(question()).not.toContain("kein Bon");
+    delete server.data["/api/orders/Anna/status"];
+    await click("Ja, stornieren", dialog()!);
+    expect(server.sent.at(-1)).toEqual({ path: "/api/orders/Anna/status", body: { status: "storniert" } });
+  });
+
+  it("does not ask anew when somebody else has cancelled it", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    refuses("/api/orders/Anna/status", "Die Bestellung ist inzwischen storniert.", false);
+    answers(order("Anna", { preorder: saturday, status: "storniert" }));
+    await click("Ja, stornieren", dialog()!);
+    await vi.waitFor(() => expect(dialog()).toBeNull());
+    expect(section("Samstag, 2. Januar")).toContain("Die Bestellung ist inzwischen storniert.");
+    expect(section("Samstag, 2. Januar")).toContain("Storniert für 18:30 Uhr");
+  });
+});
+
+/* The table in app/composables/useNewOrderAlert.ts. */
+describe("the bell", () => {
+  const waiting = (change: Partial<OrderSummary> = {}) =>
+    order("Anna", { preorder: saturday, receipt: waits, ...change });
+  const free = (change: Partial<OrderSummary> = {}) => waiting({ receipt: null, ...change });
+  const rings = () => vibrate.mock.calls.length;
+
+  it.each([
+    ["is due", waiting({ receipt: { state: "due", text: "" } }), 1, 1],
+    ["has printed by itself", free({ status: "in_arbeit", printedAt: "2027-01-01T10:00:00.000Z" }), 1, 0],
+    ["is asked for by hand", free({ printRequestedAt: "2027-01-01T10:00:00.000Z" }), 0, 1],
+    ["was cancelled", free({ status: "storniert" }), 0, 0],
+    ["still waits", waiting(), 0, 0],
+  ])("a waiting order whose receipt %s", async (_name, then, count, isNew) => {
+    await visit(waiting());
+    await expectNew(0);
+    await read(then);
+    expect(rings()).toBe(count);
+    await expectNew(isNew);
+    // and never again
+    await read({ ...then });
+    await read({ ...then });
+    expect(rings()).toBe(count);
+    await expectNew(isNew);
+  });
+
+  it("does not ring when an order for another day arrives, but for one of now", async () => {
+    await visit();
+    await read(waiting());
+    await read(waiting(), order("Berta"));
+    await read(waiting(), order("Berta"), order("Clara"));
+    // the first one after opening the page is silent, see the count above
+    expect(rings()).toBe(1);
+    await expectNew(2);
+  });
+
+  it("does not ring for what was there when the page was opened", async () => {
+    await visit(waiting({ receipt: overdue }), order("Berta"));
+    await read(waiting({ receipt: overdue }), order("Berta"));
+    expect(rings()).toBe(0);
+  });
+});
+
+describe("holidays", () => {
+  const HOLIDAYS = "/api/holidays";
+  const closed = (id: string, orders: HolidayWithOrders["orders"]): HolidayWithOrders => ({
+    id,
+    start: "2027-01-02",
+    end: "2027-01-02",
+    orders,
+  });
+  const erika = {
+    id: "1",
+    number: "10001",
+    customer: "Erika Muster",
+    phone: "0123 456",
+    when: "Samstag, 2. Januar um 18:30 Uhr",
+  };
+  async function open(list: HolidayWithOrders[]) {
+    server.data[HOLIDAYS] = () => list;
+    page = (await mountSuspended(Oeffnungszeiten, { attachTo: document.body })) as unknown as typeof page;
+    await settle();
+  }
+  async function enter(list: HolidayWithOrders[]) {
+    // the answer to the save, then the list
+    let saved = false;
+    server.data[HOLIDAYS] = () => (saved ? list : ((saved = true), { id: "new", start: "", end: "" }));
+    await page.findAll("form").at(-1)!.trigger("submit");
+    await settle();
+  }
+
+  it("entering one lists the orders of that day, and says so", async () => {
+    await open([]);
+    await enter([closed("new", [erika])]);
+    const text = squash(page.text());
+    expect(text).toContain("Es gibt schon Bestellungen, sie stehen in der Liste.");
+    expect(text).toContain("Für diesen Tag gibt es schon 1 Bestellung");
+    expect(text).toContain("Nichts wird von selbst storniert.");
+    expect(text).toContain("Samstag, 2. Januar um 18:30 Uhr");
+    expect(text).toContain("Nr. 10001 · Erika Muster");
+    expect(page.get('a[href="tel:0123456"]').text()).toContain("0123 456");
+    // nothing but the holiday was written
+    expect(server.sent.map(({ path }) => path)).toEqual([HOLIDAYS]);
+  });
+
+  it("without orders nothing is said about them", async () => {
+    await open([]);
+    await enter([closed("new", [])]);
+    const text = squash(page.text());
+    expect(text).toContain("Eingetragen, der Shop nimmt an diesen Tagen keine Bestellungen an");
+    expect(text).not.toMatch(/gibt es schon|geprüft/);
+  });
+
+  it("says that it could not check, never that there are none", async () => {
+    await open([closed("new", null)]);
+    expect(squash(page.text())).toContain("schon Bestellungen gibt, konnte gerade nicht geprüft werden");
+  });
+});
