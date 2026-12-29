@@ -104,6 +104,25 @@ const wished = "shopbite_wished_at";
 const requested = "shopbite_print_requested_at";
 const printed = "shopbite_printed_at";
 
+type Hours = [dayOfWeek: number, openingTime: string, closingTime: string][];
+const EVERY_DAY = [1, 2, 3, 4, 5, 6, 7];
+const daily = (openingTime: string, closingTime: string): Hours =>
+  EVERY_DAY.map((day) => [day, openingTime, closingTime]);
+const hoursPath = (id: string) => `/_proxy/store-api/${id}/shopbite/business-hour`;
+const reads = () => shopware.requests.filter((r) => r === `GET ${hoursPath(NORD)}`).length;
+/** null = they cannot be read */
+function hours(list: Hours | null, holidays: string[] = [], id = NORD) {
+  shopware.answers[hoursPath(id)] = () => {
+    if (!list) throw Object.assign(new FetchError("Shopware 503"), { statusCode: 503 });
+    return {
+      businessHours: list.map(([dayOfWeek, openingTime, closingTime]) => ({ dayOfWeek, openingTime, closingTime })),
+    };
+  };
+  shopware.answers[`/_proxy/store-api/${id}/shopbite/holiday`] = () => ({
+    holidays: holidays.map((day) => ({ start: `${day}T12:00:00.000+00:00`, end: `${day}T12:00:00.000+00:00` })),
+  });
+}
+
 async function heute(): Promise<{ today: string[]; later: string[]; all: OrderSummary[] }> {
   const { status, json } = await call("GET", "/api/orders/today");
   expect(status).toBe(200);
@@ -281,24 +300,6 @@ describe("the day of an order", () => {
 
 /* The tables in server/utils/leftOrders.ts. January 1, 2027 is a Friday. */
 describe("an order that is not finished when the day changes", () => {
-  type Hours = [dayOfWeek: number, openingTime: string, closingTime: string][];
-  const EVERY_DAY = [1, 2, 3, 4, 5, 6, 7];
-  const daily = (openingTime: string, closingTime: string): Hours =>
-    EVERY_DAY.map((day) => [day, openingTime, closingTime]);
-  const hoursPath = (id: string) => `/_proxy/store-api/${id}/shopbite/business-hour`;
-  const reads = () => shopware.requests.filter((r) => r === `GET ${hoursPath(NORD)}`).length;
-  /** null = they cannot be read */
-  function hours(list: Hours | null, holidays: string[] = [], id = NORD) {
-    shopware.answers[hoursPath(id)] = () => {
-      if (!list) throw Object.assign(new FetchError("Shopware 503"), { statusCode: 503 });
-      return {
-        businessHours: list.map(([dayOfWeek, openingTime, closingTime]) => ({ dayOfWeek, openingTime, closingTime })),
-      };
-    };
-    shopware.answers[`/_proxy/store-api/${id}/shopbite/holiday`] = () => ({
-      holidays: holidays.map((day) => ({ start: `${day}T12:00:00.000+00:00`, end: `${day}T12:00:00.000+00:00` })),
-    });
-  }
   // hours of a test before
   beforeEach(restartServer);
 
@@ -623,6 +624,299 @@ describe("an order of a later day whose receipt is due", () => {
     expect((await heute()).all.map((o) => o.number)).toEqual(["10001", "10002", "10003"]);
     late.stateMachineState = { technicalName: "in_progress" };
     expect((await heute()).all.map((o) => o.number)).toEqual(["10002", "10003", "10001"]);
+  });
+});
+
+/* The tables in server/utils/printerOff.ts. January 1, 2027 is a Friday. */
+describe("a receipt that is due before the printer is switched on", () => {
+  const METHOD = "d".repeat(32);
+  const settings = (id: string) => `/_action/shopbite/settings/${id}`;
+  /** null = it cannot be read */
+  function lead(minutes: number | null, id = NORD) {
+    shopware.answers[settings(id)] = () => {
+      if (minutes === null) throw Object.assign(new FetchError("Shopware 503"), { statusCode: 503 });
+      return { orderingOpen: true, shippingMethods: [{ id: METHOD, leadTimeMinutes: minutes }] };
+    };
+  }
+  const by = (id: string) => [{ shippingMethod: { id, customFields: null }, shippingOrderAddress: null }];
+  const preorder = (wishedAt: string, printAt: string, change: Partial<Row> & { state?: string } = {}) =>
+    place("2026-12-31T19:00+01:00", { [wished]: wishedAt, [print]: printAt }, { deliveries: by(METHOD), ...change });
+  /** wished for Saturday evening, the kitchen starts at 18:30 */
+  const evening = (change: Partial<Row> & { state?: string } = {}) =>
+    preorder("2027-01-02T20:00:00+01:00", "2027-01-02T06:00:00+01:00", change);
+  const stateAt = async (time: string) => {
+    await at(time);
+    return (await heute()).all[0]!.receipt?.state ?? null;
+  };
+  const asked = () => shopware.requests.filter((r) => /business-hour|settings/.test(r)).length;
+  const OFF = { state: "off", text: "Bon druckt, sobald der Drucker an ist" };
+
+  // hours and lead times of a test before
+  beforeEach(async () => {
+    await restartServer();
+    hours(daily("17:00", "22:00"));
+    lead(30);
+  });
+
+  it("before 06:00 it waits, and the card names that time", async () => {
+    evening();
+    await at("2027-01-01T12:00:00+01:00");
+    expect((await heute()).all[0]!.receipt).toEqual({
+      state: "waiting",
+      text: "Bon druckt am Samstag, 2. Januar um 06:00 Uhr",
+    });
+    await at("2027-01-02T05:59:59+01:00");
+    expect((await heute()).all[0]!.receipt).toEqual({ state: "waiting", text: "Bon druckt heute um 06:00 Uhr" });
+  });
+
+  it("between 06:00 and the opening it says that the printer is still off, among the orders of today", async () => {
+    const { orderNumber } = evening();
+    for (const time of ["06:00:00", "06:01:01", "12:00:00", "16:59:59"]) {
+      await at(`2027-01-02T${time}+01:00`);
+      const { all, today } = await heute();
+      expect([time, today, all[0]!.status, all[0]!.receipt]).toEqual([time, [orderNumber], "neu", OFF]);
+    }
+  });
+
+  const EVENING = ["2027-01-02T20:00:00+01:00", "2027-01-02T06:00:00+01:00"] as const;
+  const NIGHT = ["2027-01-02T00:30:00+01:00", "2027-01-01T06:00:00+01:00"] as const;
+  // wished, print time, hours, holidays, lead time; the moment the printer should be on
+  it.each<[string, readonly [string, string], Hours, string[], number, string]>([
+    ["opens at 17:00", EVENING, daily("17:00", "22:00"), [], 30, "2027-01-02T17:00:00+01:00"],
+    [
+      "the kitchen has to start before the opening",
+      ["2027-01-02T17:15:00+01:00", EVENING[1]],
+      daily("17:00", "22:00"),
+      [],
+      45,
+      "2027-01-02T15:30:00+01:00",
+    ],
+    ["a closing day", EVENING, [[5, "17:00", "22:00"]], [], 30, "2027-01-02T18:30:00+01:00"],
+    ["a holiday entered later", EVENING, daily("17:00", "22:00"), ["2027-01-02"], 30, "2027-01-02T18:30:00+01:00"],
+    [
+      "two openings a day: the first one",
+      EVENING,
+      [...daily("17:00", "22:00"), ...daily("11:30", "14:00")],
+      [],
+      30,
+      "2027-01-02T11:30:00+01:00",
+    ],
+    [
+      "wished after midnight, in the service of the day before",
+      NIGHT,
+      daily("18:00", "02:00"),
+      [],
+      30,
+      "2027-01-01T18:00:00+01:00",
+    ],
+    [
+      "the service of the night before has ended",
+      EVENING,
+      daily("17:00", "02:00"),
+      [],
+      30,
+      "2027-01-02T17:00:00+01:00",
+    ],
+    [
+      "the same, entered as two rows",
+      EVENING,
+      [...daily("17:00", "24:00"), ...daily("00:00", "02:00")],
+      [],
+      30,
+      "2027-01-02T17:00:00+01:00",
+    ],
+    [
+      "the day summer time begins",
+      ["2027-03-28T20:00:00+02:00", "2027-03-28T06:00:00+02:00"],
+      daily("17:00", "22:00"),
+      [],
+      30,
+      "2027-03-28T17:00:00+02:00",
+    ],
+    [
+      "the kitchen's hours in the night summer time begins",
+      ["2027-03-28T03:30:00+02:00", "2027-03-27T06:00:00+01:00"],
+      daily("18:00", "04:00"),
+      [],
+      600,
+      "2027-03-27T15:30:00+01:00",
+    ],
+    [
+      "the day winter time begins",
+      ["2027-10-31T20:00:00+01:00", "2027-10-31T06:00:00+01:00"],
+      daily("17:00", "22:00"),
+      [],
+      30,
+      "2027-10-31T17:00:00+01:00",
+    ],
+    [
+      "the kitchen's hours in the night winter time begins",
+      ["2027-10-31T03:30:00+01:00", "2027-10-30T06:00:00+02:00"],
+      daily("18:00", "04:00"),
+      [],
+      600,
+      "2027-10-30T17:30:00+02:00",
+    ],
+  ])("warns a minute after the printer should be on: %s", async (_name, moments, list, holidays, minutes, onAt) => {
+    hours(list, holidays);
+    lead(minutes);
+    preorder(...moments);
+    const after = (seconds: number) => new Date(Date.parse(onAt) + seconds * 1000).toISOString();
+    expect(await stateAt(moments[1])).toBe("off");
+    expect(await stateAt(after(60))).toBe("off");
+    expect(await stateAt(after(61))).toBe("overdue");
+    expect(await stateAt(after(3600))).toBe("overdue");
+  });
+
+  it.each<[string, readonly [string, string], Hours]>([
+    ["serves at the print time, since the evening before", EVENING, daily("22:00", "07:00")],
+    ["is open around the clock", EVENING, daily("00:00", "24:00")],
+    [
+      "had a lunch before the print time",
+      ["2027-01-02T20:00:00+01:00", "2027-01-02T15:30:00+01:00"],
+      [...daily("11:00", "14:00"), ...daily("17:00", "22:00")],
+    ],
+    [
+      "the kitchen has to start at the print time",
+      ["2027-01-02T06:30:00+01:00", "2027-01-02T05:00:00+01:00"],
+      daily("06:30", "22:00"),
+    ],
+  ])("the printer should be on at the print time, so it is as before: %s", async (_name, moments, list) => {
+    hours(list);
+    preorder(...moments);
+    const after = (seconds: number) => new Date(Date.parse(moments[1]) + seconds * 1000).toISOString();
+    expect(await stateAt(after(60))).toBe("due");
+    expect(await stateAt(after(61))).toBe("overdue");
+  });
+
+  it.each<[string, () => void]>([
+    ["the hours", () => hours(null)],
+    ["a row of the hours", () => hours([[6, "17:00", "25:00"]])],
+    ["the lead time", () => lead(null)],
+    ["the settings", () => (shopware.answers[settings(NORD)] = () => "<html>")],
+    ["the lead time of this shipping method", () => (rows[0]!.deliveries = by("e".repeat(32)))],
+    ["the shipping method", () => (rows[0]!.deliveries = [])],
+    ["the wished moment", () => (rows[0]!.customFields![wished] = "bald")],
+  ])("%s cannot be read: it warns at the print time, too early rather than never", async (_name, breaks) => {
+    evening();
+    breaks();
+    expect(await stateAt("2027-01-02T06:01:00+01:00")).toBe("due");
+    expect(await stateAt("2027-01-02T06:01:01+01:00")).toBe("overdue");
+  });
+
+  it("the last hours and lead times count when the next ones cannot be read", async () => {
+    evening();
+    expect(await stateAt("2027-01-02T06:10+01:00")).toBe("off");
+    hours(null);
+    lead(null);
+    expect(await stateAt("2027-01-02T06:30+01:00")).toBe("off");
+    expect(await stateAt("2027-01-02T17:02+01:00")).toBe("overdue");
+  });
+
+  it("a person who may not read the lead times does not take them from the others", async () => {
+    evening();
+    const allowed = shopware.answers[settings(NORD)]!;
+    shopware.answers[settings(NORD)] = () => {
+      throw Object.assign(new FetchError("Shopware 403"), { statusCode: 403 });
+    };
+    expect(await stateAt("2027-01-02T08:00:00+01:00")).toBe("overdue");
+    shopware.answers[settings(NORD)] = allowed;
+    expect(await stateAt("2027-01-02T08:00:20+01:00")).toBe("off");
+  });
+
+  it("hours and lead times that never come do not hold up the list for longer than 3 seconds", async () => {
+    evening();
+    await at("2027-01-02T12:30+01:00");
+    for (const path of [hoursPath(NORD), settings(NORD)]) shopware.answers[path] = () => new Promise(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+    const reading = heute();
+    await idle();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await reading).all[0]!.receipt!.state).toBe("overdue");
+  });
+
+  it("each branch has its own opening, in its own time zone", async () => {
+    shopware.answers["/search/sales-channel"] = () => ({
+      data: [
+        { id: NORD, translated: { name: "Nord" }, businessTimeZone: "Europe/Berlin" },
+        { id: SUED, translated: { name: "Süd" }, businessTimeZone: "America/New_York" },
+      ],
+    });
+    hours(daily("11:00", "22:00"), [], SUED);
+    lead(30, SUED);
+    const nord = evening();
+    const sued = preorder("2027-01-02T20:00:00-05:00", "2027-01-02T06:00:00-05:00", { salesChannelId: SUED });
+    const seen = async (time: string) => {
+      await at(time);
+      const { all } = await heute();
+      return [nord, sued].map((row) => all.find((o) => o.number === row.orderNumber)!.receipt!.state);
+    };
+    expect(await seen("2027-01-02T11:59:59+01:00")).toEqual(["off", "waiting"]);
+    expect(await seen("2027-01-02T16:59:00+01:00")).toEqual(["off", "off"]);
+    // 11:01:01 in New York
+    expect(await seen("2027-01-02T17:01:01+01:00")).toEqual(["overdue", "overdue"]);
+  });
+
+  it("orders of the same day are as before, and nobody asks for hours", async () => {
+    place("2027-01-02T09:00:00+01:00", { [print]: "2027-01-02T09:00:00+01:00" }, { deliveries: by(METHOD) });
+    place("2027-01-02T09:00:00+01:00", null, { deliveries: by(METHOD) });
+    evening({ customFields: { [wished]: "2027-01-03T20:00:00+01:00", [print]: "2027-01-03T06:00:00+01:00" } });
+    await at("2027-01-02T12:01:00+01:00");
+    const before = asked();
+    const { all } = await heute();
+    expect(all.map((o) => o.receipt?.state ?? null)).toEqual(["overdue", null, "waiting"]);
+    expect(asked()).toBe(before);
+  });
+
+  it("a receipt requested by hand is as before", async () => {
+    evening({ customFields: { [wished]: EVENING[0], [print]: EVENING[1], [requested]: "2027-01-02T07:59:00.000Z" } });
+    await at("2027-01-02T09:01:01+01:00");
+    expect((await heute()).all).toMatchObject([{ status: "neu", receipt: null, printRequestedAt: expect.any(String) }]);
+  });
+
+  // [printed at, seen at]: whether the bell keeps quiet
+  it.each<[string, string | null, string, boolean]>([
+    ["printed at 06:00", "06:00:05", "06:00:10", true],
+    ["printed when the printer was switched on at 16:00", "16:00:05", "20:00:00", true],
+    ["printed within a minute after the opening", "17:00:50", "17:00:55", true],
+    ["printed after the warning", "17:01:30", "17:01:35", false],
+    ["its time is not stored yet", null, "06:00:10", true],
+    ["its time was never stored, after the warning", null, "17:01:30", false],
+  ])("in progress, %s: is told to the bell", async (_name, printedAt, seenAt, quiet) => {
+    const at2 = (time: string) => new Date(`2027-01-02T${time}+01:00`).toISOString();
+    const { customFields } = evening({ state: "in_progress" });
+    if (printedAt) customFields![printed] = at2(printedAt);
+    await at(at2(seenAt));
+    expect((await heute()).all).toMatchObject([{ status: "in_arbeit", receipt: null, quiet }]);
+  });
+
+  it("stands below what is new, and on top once it warns", async () => {
+    const early = evening();
+    const lunch = place("2027-01-02T12:00:00+01:00");
+    await at("2027-01-02T16:59:00+01:00");
+    expect((await heute()).today).toEqual([lunch.orderNumber, early.orderNumber]);
+    await at("2027-01-02T17:01:01+01:00");
+    expect((await heute()).today).toEqual([early.orderNumber, lunch.orderNumber]);
+  });
+
+  it.each<["storniert" | "drucken", boolean, number]>([
+    ["storniert", false, 200],
+    ["drucken", false, 200],
+    // a tab from before 06:00
+    ["storniert", true, 409],
+    ["drucken", true, 409],
+  ])("a tap (%s, missing receipt named: %s) is answered as for a due one: %i", async (tap, waiting, expected) => {
+    const { id } = evening();
+    await at("2027-01-02T08:00:00+01:00");
+    const before = asked();
+    const path = tap === "drucken" ? `/api/orders/${id}/print` : `/api/orders/${id}/status`;
+    const body = { ...(tap === "storniert" && { status: tap }), waiting };
+    const { status, json } = await call("POST", path, { body });
+    expect(status).toBe(expected);
+    if (expected === 409)
+      expect(json.statusMessage).toBe("Der Bon ist inzwischen fällig und kann jeden Moment drucken.");
+    expect(shopware.writes).toHaveLength(expected === 200 ? 1 : 0);
+    expect(asked()).toBe(before);
   });
 });
 

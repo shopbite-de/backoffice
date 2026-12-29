@@ -17,6 +17,7 @@ const saturday: Preorder = {
 };
 const dueToday: Preorder = { ...saturday, later: false };
 const waits: OrderReceipt = { state: "waiting", text: "Bon druckt am Samstag, 2. Januar um 17:00 Uhr" };
+const off: OrderReceipt = { state: "off", text: "Bon druckt, sobald der Drucker an ist" };
 const overdue: OrderReceipt = { state: "overdue", text: "Drucker antwortet nicht" };
 
 function order(customer: string, change: Partial<OrderSummary> = {}): OrderSummary {
@@ -40,6 +41,7 @@ function order(customer: string, change: Partial<OrderSummary> = {}): OrderSumma
     preorder: null,
     leftFrom: null,
     receipt: null,
+    quiet: false,
     ...change,
   };
 }
@@ -146,6 +148,38 @@ describe("Heute", () => {
     expect(section("Neu")).toContain("Drucker antwortet nicht");
     expect(section("Vorbestellt für heute")).toBeNull();
     expect(page.get(".text-destructive.font-medium").text()).toBe("Drucker antwortet nicht");
+  });
+
+  it("a receipt that is due before the printer is on: listed where it waited, without a warning", async () => {
+    await visit(
+      order("Anna", { preorder: dueToday, receipt: off }),
+      order("Berta", { preorder: saturday, receipt: off }),
+      order("Clara", { preorder: dueToday, receipt: off, printedAt: "2027-01-01T10:00:00.000Z" }),
+    );
+    expect(section("Neu")).toContain("Neu (0)");
+    expect(section("Vorbestellt für heute")).toContain("Vorbestellt für heute (2)");
+    expect(section("Vorbestellt für heute")).toContain("Anna");
+    expect(section("Vorbestellt für heute")).toContain("Bon druckt, sobald der Drucker an ist");
+    expect(section("Vorbestellt für heute")).toContain("Gedruckt um 11:00. Bon druckt, sobald der Drucker an ist");
+    expect(section("Samstag, 2. Januar")).toContain("Berta");
+    const lines = page.findAll("span").filter((s) => s.text() === off.text);
+    expect(lines.map((line) => line.classes("text-muted-foreground"))).toEqual([true, true]);
+    expect(page.text()).not.toContain("Drucker antwortet nicht");
+    expect(squash(page.text())).toContain("2 Bestellungen · 20,00");
+    await expectNew(0);
+  });
+
+  it("the buttons of such an order ask and send what they do for a due one", async () => {
+    await visit(order("Anna", { preorder: dueToday, receipt: off }));
+    expect(section("Vorbestellt für heute")).not.toContain("Fertig");
+    await click("Jetzt drucken Nr-Anna");
+    await click("Stornieren Nr-Anna");
+    expect(question()).not.toMatch(/Bon|drucken/);
+    await click("Ja, stornieren", dialog()!);
+    expect(server.sent).toEqual([
+      { path: "/api/orders/Anna/print", body: undefined },
+      { path: "/api/orders/Anna/status", body: { status: "storniert" } },
+    ]);
   });
 
   /** "Neu" and the tab title count the same orders. */
@@ -425,20 +459,26 @@ describe("the bell", () => {
   const AS: Record<string, Partial<OrderSummary> | null> = {
     gone: null,
     waiting: { receipt: waits },
+    "due, printer off": { receipt: off },
+    overdue: { receipt: overdue },
     new: {},
     requested: { printRequestedAt: "2027-01-01T10:00:00.000Z" },
     "in progress": { status: "in_arbeit" },
+    "printed before the opening": { status: "in_arbeit", quiet: true },
     done: { status: "fertig" },
     cancelled: { status: "storniert" },
   };
   const RINGS: Record<string, string[]> = {
-    gone: ["new", "requested", "in progress"],
-    waiting: ["new", "in progress"],
+    gone: ["overdue", "new", "requested", "in progress"],
+    waiting: ["overdue", "new", "in progress"],
+    "due, printer off": ["overdue", "new", "in progress"],
+    overdue: [],
     new: [],
     requested: [],
-    "in progress": ["new", "requested"],
-    done: ["new", "requested"],
-    cancelled: ["new", "requested"],
+    "in progress": ["overdue", "new", "requested"],
+    "printed before the opening": ["overdue", "new", "requested"],
+    done: ["overdue", "new", "requested"],
+    cancelled: ["overdue", "new", "requested"],
   };
   const pairs = Object.keys(AS).flatMap((was) =>
     Object.keys(AS).map((now) => [was, now, RINGS[was]!.includes(now) ? 1 : 0] as const),
@@ -451,6 +491,50 @@ describe("the bell", () => {
     expect(rings()).toBe(count);
     await read(...list(now));
     expect(rings()).toBe(count);
+  });
+
+  it("a tab that was open all night: silent until the shop has opened, then once for the missing receipt", async () => {
+    const today = { preorder: dueToday };
+    await visit(waiting());
+    for (const receipt of [waits, off, off]) await read(waiting({ ...today, receipt }));
+    expect(rings()).toBe(0);
+    await expectNew(0);
+    await read(waiting({ ...today, receipt: overdue }));
+    expect(rings()).toBe(1);
+    await expectNew(1);
+    await read(waiting({ ...today, receipt: overdue }));
+    await read(waiting({ ...today, receipt: null, status: "in_arbeit", printedAt: "2027-01-02T16:05:00.000Z" }));
+    expect(rings()).toBe(1);
+  });
+
+  it("the same when the printer was switched on in time: never", async () => {
+    await visit(waiting());
+    await read(waiting({ preorder: dueToday, receipt: off }));
+    const inProgress = { status: "in_arbeit", printedAt: "2027-01-02T15:00:00.000Z", quiet: true } as const;
+    await read(free({ preorder: dueToday, ...inProgress }));
+    await read(free({ preorder: dueToday, ...inProgress }));
+    expect(rings()).toBe(0);
+  });
+
+  it("a tab opened before the opening rings with the warning, one opened after it is silent", async () => {
+    await visit(waiting({ preorder: dueToday, receipt: off }));
+    await read(waiting({ preorder: dueToday, receipt: overdue }));
+    expect(rings()).toBe(1);
+    page.unmount();
+    vibrate.mockClear();
+    await visit(waiting({ preorder: dueToday, receipt: overdue }));
+    expect(section("Neu")).toContain("Drucker antwortet nicht");
+    await read(waiting({ preorder: dueToday, receipt: overdue }));
+    expect(rings()).toBe(0);
+  });
+
+  it("a warning that came too early, without the hours, comes again when it is time", async () => {
+    await visit(waiting());
+    await read(waiting({ receipt: overdue }));
+    await read(waiting({ receipt: off }));
+    expect(rings()).toBe(1);
+    await read(waiting({ receipt: overdue }));
+    expect(rings()).toBe(2);
   });
 
   it("the first order after an empty list rings, and each one after it", async () => {

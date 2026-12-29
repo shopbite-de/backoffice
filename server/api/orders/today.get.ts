@@ -1,8 +1,10 @@
 import type { OrderSummary } from "#shared/types/backoffice";
+import type { ShopwareOrder } from "../../utils/orders";
 
 /**
  * What "Heute" shows: the orders due today, those for later days, marked with `preorder.later` (preorders.ts), and for a
- * while after midnight the unfinished ones of yesterday, marked with `leftFrom` (leftOrders.ts).
+ * while after midnight the unfinished ones of yesterday, marked with `leftFrom` (leftOrders.ts). Before the branch opens
+ * a receipt that is due does not warn yet (printerOff.ts).
  */
 export default defineEventHandler(async (event): Promise<OrderSummary[]> => {
   // all channels of the restaurant: the kitchen sees every order
@@ -28,16 +30,20 @@ export default defineEventHandler(async (event): Promise<OrderSummary[]> => {
       ],
     },
   );
+  const zoneOf = (order: ShopwareOrder) => timeZone.get(order.salesChannelId)!;
+  const listed = orders.filter((order) =>
+    isListed(
+      order,
+      now,
+      zoneOf(order),
+      withYesterday.some((c) => c.id === order.salesChannelId),
+    ),
+  );
+  const printers = await printersOnAt(event, channels, listed, now);
   return sortForDisplay(
-    orders.flatMap((order) => {
-      const zone = timeZone.get(order.salesChannelId)!;
-      const listed = isListed(
-        order,
-        now,
-        zone,
-        withYesterday.some((c) => c.id === order.salesChannelId),
-      );
-      return listed ? [{ order, summary: toOrderSummary(order, channelName, now, zone) }] : [];
+    listed.map((order) => {
+      const onAt = printers.get(order.id) ?? null;
+      return { order, summary: toOrderSummary(order, channelName, now, zoneOf(order), onAt), onAt };
     }),
   );
 });
