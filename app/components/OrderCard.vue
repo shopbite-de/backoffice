@@ -103,16 +103,19 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
           <span v-if="line.extras.length" class="text-sm text-muted-foreground">(+ {{ line.extras.join(", ") }})</span>
         </li>
       </ul>
-      <p v-if="order.comment" class="rounded-lg bg-muted px-3 py-2 pointer-coarse:text-base">
+      <p
+        v-if="order.comment"
+        class="whitespace-pre-line wrap-anywhere rounded-lg bg-muted px-3 py-2 pointer-coarse:text-base"
+      >
         <span class="font-medium">Hinweis des Gasts:</span> {{ order.comment }}
       </p>
 
       <div class="flex flex-wrap items-center gap-2 pt-1">
         <Button v-if="order.status === 'in_arbeit'" size="lg" @click="emit('finish')">
-          Fertig<span class="sr-only"> {{ order.number }}</span>
+          Fertig<span class="sr-only">{{ ` ${order.number}` }}</span>
         </Button>
         <Button variant="outline" size="lg" :disabled="printing" @click="emit('print')">
-          <Printer aria-hidden="true" />Jetzt drucken<span class="sr-only"> {{ order.number }}</span>
+          <Printer aria-hidden="true" />Jetzt drucken<span class="sr-only">{{ ` ${order.number}` }}</span>
         </Button>
         <span
           v-if="printed"
@@ -122,7 +125,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
         >
         <!-- kept apart from "Jetzt drucken" so a slip does not cancel -->
         <Button variant="destructive" class="ml-auto" @click="emit('cancel')">
-          Stornieren<span class="sr-only"> {{ order.number }}</span>
+          Stornieren<span class="sr-only">{{ ` ${order.number}` }}</span>
         </Button>
       </div>
       <SaveStatus :state="saveState" />
