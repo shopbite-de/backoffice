@@ -280,12 +280,19 @@ describe("cancelling", () => {
   });
 });
 
-/* The table in app/composables/useNewOrderAlert.ts. */
+/* The tables in app/composables/useNewOrderAlert.ts. */
 describe("the bell", () => {
   const waiting = (change: Partial<OrderSummary> = {}) =>
     order("Anna", { preorder: saturday, receipt: waits, ...change });
   const free = (change: Partial<OrderSummary> = {}) => waiting({ receipt: null, ...change });
   const rings = () => vibrate.mock.calls.length;
+  const broken = (status: number) =>
+    (server.data[TODAY] = () => new Response("{}", { status, headers: { "content-type": "application/json" } }));
+  async function readBroken(status: number) {
+    broken(status);
+    await refreshNuxtData("orders");
+    await settle();
+  }
 
   it.each([
     ["is due", waiting({ receipt: { state: "due", text: "" } }), 1, 1],
@@ -309,10 +316,11 @@ describe("the bell", () => {
   it("does not ring when an order for another day arrives, but for one of now", async () => {
     await visit();
     await read(waiting());
+    expect(rings()).toBe(0);
     await read(waiting(), order("Berta"));
-    await read(waiting(), order("Berta"), order("Clara"));
-    // the first one after opening the page is silent, see the count above
     expect(rings()).toBe(1);
+    await read(waiting(), order("Berta"), order("Clara"));
+    expect(rings()).toBe(2);
     await expectNew(2);
   });
 
@@ -320,6 +328,268 @@ describe("the bell", () => {
     await visit(waiting({ receipt: overdue }), order("Berta"));
     await read(waiting({ receipt: overdue }), order("Berta"));
     expect(rings()).toBe(0);
+  });
+
+  // one order in two lists after another: every pair of the second table
+  const AS: Record<string, Partial<OrderSummary> | null> = {
+    gone: null,
+    waiting: { receipt: waits },
+    new: {},
+    requested: { printRequestedAt: "2027-01-01T10:00:00.000Z" },
+    "in progress": { status: "in_arbeit" },
+    done: { status: "fertig" },
+    cancelled: { status: "storniert" },
+  };
+  const RINGS: Record<string, string[]> = {
+    gone: ["new", "requested", "in progress"],
+    waiting: ["new", "in progress"],
+    new: [],
+    requested: [],
+    "in progress": ["new", "requested"],
+    done: ["new", "requested"],
+    cancelled: ["new", "requested"],
+  };
+  const pairs = Object.keys(AS).flatMap((was) =>
+    Object.keys(AS).map((now) => [was, now, RINGS[was]!.includes(now) ? 1 : 0] as const),
+  );
+  it.each(pairs)("an order that was %s and is %s now: rings %i times", async (was, now, count) => {
+    const list = (as: string) => (AS[as] ? [order("Anna", AS[as])] : []);
+    await visit(...list(was));
+    expect(rings()).toBe(0);
+    await read(...list(now));
+    expect(rings()).toBe(count);
+    await read(...list(now));
+    expect(rings()).toBe(count);
+  });
+
+  it("the first order after an empty list rings, and each one after it", async () => {
+    await visit();
+    await read();
+    await read(order("Anna"));
+    expect(rings()).toBe(1);
+    await read(order("Anna"), order("Berta"));
+    expect(rings()).toBe(2);
+  });
+
+  it("two that arrive together ring once", async () => {
+    await visit();
+    await read(order("Anna"), order("Berta"));
+    expect(rings()).toBe(1);
+  });
+
+  it("an order that comes rings, also when another one goes in the same list", async () => {
+    await visit(order("Anna"));
+    await read(order("Berta"));
+    expect(rings()).toBe(1);
+    await read(order("Berta", { status: "in_arbeit" }), order("Clara"));
+    expect(rings()).toBe(2);
+  });
+
+  it("an order that was missing in one list does not ring when it is back", async () => {
+    await visit(order("Anna"));
+    await read();
+    await read(order("Anna"));
+    expect(rings()).toBe(0);
+  });
+
+  it.each([403, 503])(
+    "a first read that fails (%i): what is in the first list is silent, the next rings",
+    async (is) => {
+      const mounting = mountSuspended(Heute, { attachTo: document.body });
+      broken(is);
+      await firstRead(mounting);
+      await server.last().answer({});
+      page = await mounting;
+      await settle();
+      await readBroken(is);
+      await read(order("Anna"));
+      expect(rings()).toBe(0);
+      await expectNew(1);
+      await read(order("Anna"), order("Berta"));
+      expect(rings()).toBe(1);
+    },
+  );
+
+  it("a first list that comes late is silent, the next order rings", async () => {
+    let release = () => {};
+    server.hold.set(TODAY, new Promise<void>((resolve) => (release = resolve)));
+    answers(order("Anna"));
+    const mounting = mountSuspended(Heute, { attachTo: document.body });
+    await firstRead(mounting);
+    await server.last().answer({});
+    await flush();
+    expect(document.title).not.toContain("(1)");
+    release();
+    server.hold.clear();
+    page = await mounting;
+    await settle();
+    expect(rings()).toBe(0);
+    await read(order("Anna"), order("Berta"));
+    expect(rings()).toBe(1);
+  });
+
+  it.each([403, 503])("reads that fail in between (%i): only what is new since then rings", async (is) => {
+    await visit(order("Anna"));
+    await readBroken(is);
+    await readBroken(is);
+    await read(order("Anna"));
+    expect(rings()).toBe(0);
+    await readBroken(is);
+    await read(order("Anna"), order("Berta"));
+    expect(rings()).toBe(1);
+  });
+
+  it("opened again, by a reload or from another page: silent, then as before", async () => {
+    await visit(order("Anna"));
+    page.unmount();
+    await visit(order("Anna"), order("Berta"));
+    expect(rings()).toBe(0);
+    page.unmount();
+    clearNuxtData();
+    await visit(order("Anna"), order("Berta"));
+    expect(rings()).toBe(0);
+    await read(order("Anna"), order("Berta"), order("Clara"));
+    expect(rings()).toBe(1);
+  });
+
+  it("a switch of the branch rings for nothing that was there, and the next order rings", async () => {
+    await visit(order("Anna"));
+    server.branch = "sued";
+    useAuthState().value = loggedIn("sued");
+    await settle();
+    await read(order("Anna"));
+    expect(rings()).toBe(0);
+    await read(order("Anna"), order("Berta", { channel: "Süd" }));
+    expect(rings()).toBe(1);
+  });
+
+  it("another login: its orders are silent, also with a late answer to the one before", async () => {
+    await visit(order("Anna"));
+    let release = () => {};
+    server.hold.set(TODAY, new Promise<void>((resolve) => (release = resolve)));
+    void refreshNuxtData("orders");
+    await flush();
+    useAuthState().value = { loggedIn: false };
+    page.unmount();
+    server.hold.clear();
+    useAuthState().value = loggedIn("sued");
+    await visit(order("Berta"), order("Clara"));
+    release();
+    await settle();
+    await read(order("Berta"), order("Clara"));
+    expect(rings()).toBe(0);
+    await expectNew(2);
+    await read(order("Berta"), order("Clara"), order("Dora"));
+    expect(rings()).toBe(1);
+  });
+
+  describe("sound", () => {
+    const notes = vi.fn();
+    const node = () => ({ connect: (next: unknown) => next, gain: param, frequency: param, start: notes, stop() {} });
+    const param = { setValueAtTime() {}, exponentialRampToValueAtTime() {} };
+    beforeEach(() => {
+      notes.mockClear();
+      localStorage.clear();
+      const Audio = class {
+        currentTime = 0;
+        resume = async () => {};
+        close = async () => {};
+        createOscillator = node;
+        createGain = node;
+      };
+      Object.defineProperty(window, "AudioContext", { value: Audio, configurable: true });
+    });
+    afterEach(() => {
+      Reflect.deleteProperty(window, "AudioContext");
+      localStorage.clear();
+    });
+    const tap = async () => {
+      document.dispatchEvent(new Event("pointerdown"));
+      await settle();
+    };
+    const HINT = "Einmal auf die Seite tippen, dann ist der Ton an.";
+
+    it("on, and the page was tapped: two notes for the first order", async () => {
+      await visit();
+      await tap();
+      expect(page.text()).not.toContain(HINT);
+      await read(order("Anna"));
+      expect(notes).toHaveBeenCalledTimes(2);
+      expect(rings()).toBe(1);
+    });
+
+    it("on, but not tapped yet: no sound, the page asks for the tap, which rings for nothing gone by", async () => {
+      await visit();
+      await read(order("Anna"));
+      expect(notes).not.toHaveBeenCalled();
+      expect(rings()).toBe(1);
+      expect(page.text()).toContain(HINT);
+      await tap();
+      expect(notes).not.toHaveBeenCalled();
+      expect(page.text()).not.toContain(HINT);
+      await read(order("Anna"), order("Berta"));
+      expect(notes).toHaveBeenCalledTimes(2);
+    });
+
+    it("off: no sound and no hint, only the vibration", async () => {
+      localStorage.setItem("sb-order-sound", "0");
+      await visit();
+      await tap();
+      await read(order("Anna"));
+      expect(notes).not.toHaveBeenCalled();
+      expect(rings()).toBe(1);
+      expect(page.text()).not.toContain(HINT);
+    });
+  });
+});
+
+describe("the count on the app icon", () => {
+  let icon: number | null;
+  beforeEach(() => {
+    // left over from an app that was killed
+    icon = 7;
+    const badge = {
+      setAppBadge: async (count: number) => void (icon = count),
+      clearAppBadge: async () => void (icon = null),
+    };
+    for (const [name, value] of Object.entries(badge))
+      Object.defineProperty(navigator, name, { value, configurable: true });
+  });
+  afterEach(() => {
+    for (const name of ["setAppBadge", "clearAppBadge"]) Reflect.deleteProperty(navigator, name);
+  });
+
+  it("is there as soon as the page opens with new orders, follows them, and goes with the page", async () => {
+    await visit(order("Anna"), order("Berta"), order("Clara", { preorder: saturday, receipt: waits }));
+    expect(icon).toBe(2);
+    await read(order("Anna"));
+    expect(icon).toBe(1);
+    page.unmount();
+    expect(icon).toBeNull();
+    await visit(order("Anna"));
+    expect(icon).toBe(1);
+  });
+
+  it("is cleared when the page opens without new orders", async () => {
+    await visit();
+    expect(icon).toBeNull();
+  });
+
+  it("is left alone until the first list is there, and cleared when the list is taken away", async () => {
+    const refused = () => new Response("{}", { status: 403, headers: { "content-type": "application/json" } });
+    server.data[TODAY] = refused;
+    const mounting = mountSuspended(Heute, { attachTo: document.body });
+    await firstRead(mounting);
+    await server.last().answer({});
+    page = await mounting;
+    await settle();
+    expect(icon).toBe(7);
+    await read(order("Anna"));
+    expect(icon).toBe(1);
+    server.data[TODAY] = refused;
+    await refreshNuxtData("orders");
+    await settle();
+    expect(icon).toBeNull();
   });
 });
 
