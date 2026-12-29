@@ -179,9 +179,31 @@ function saidOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZ
 /** Phases in which a reservation keeps its table from others at this moment, or should. */
 const AT_TABLE: ReservationPhase[] = ["seated", "over", "due", "late"];
 
+const HOUR = 60 * MINUTE;
+/**
+ * A moment of the day it belongs to. `note` says what the time alone does not: it is after midnight, or the clock change
+ * brings it twice. `clock` is the time of day on any day, "27:15" for 03:15 after midnight; the browser only compares it.
+ */
+function clockOf(at: number, day: string, timeZone: string) {
+  const time = timeLabel(at, timeZone);
+  const isAfter = dateOf(dayOf(at, timeZone)) > day;
+  const which =
+    timeLabel(at + HOUR, timeZone) === time
+      ? "Sommerzeit"
+      : timeLabel(at - HOUR, timeZone) === time
+        ? "Winterzeit"
+        : "";
+  return {
+    time,
+    note: [isAfter && "nach Mitternacht", which].filter(Boolean).join(", ") || null,
+    clock: isAfter ? `${Number(time.slice(0, 2)) + 24}${time.slice(2)}` : time,
+  };
+}
+
 export function toReservation(row: ReservationRow, now: number, timeZone: string, today?: string): Reservation {
   const phase = phaseOf(row, now);
   const start = Date.parse(row.startsAt);
+  const { time, note, clock } = clockOf(start, row.day, timeZone);
   const mayShow = (step: ReservationStep) =>
     row.steps.includes(step) && !(step === "seat" && phase === "expected" && start - now > SEAT_FROM);
   return {
@@ -189,8 +211,11 @@ export function toReservation(row: ReservationRow, now: number, timeZone: string
     revision: row.revision,
     phase,
     day: row.day,
+    dayLabel: dayLabel(Date.parse(row.day), "UTC"),
     startsAt: new Date(start).toISOString(),
-    time: timeLabel(start, timeZone),
+    time,
+    timeNote: note,
+    clock,
     until: timeLabel(Date.parse(row.endsAt), timeZone),
     people: row.people,
     name: row.name,
@@ -259,6 +284,7 @@ export function toReservationDay(
     day,
     label: dayLabel(Date.parse(day), "UTC"),
     isToday,
+    isPast: day < today,
     previous: addDays(day, -1),
     next: addDays(day, 1),
     holiday: !!row?.holiday,
@@ -272,8 +298,7 @@ const QUARTER = 15 * MINUTE;
 
 /**
  * The times of a day to choose from: the opening and every quarter of an hour until the closing, those ahead only. The
- * plugin takes any minute, and checks it again. A time after midnight says so, and one that the clock change brings
- * twice says which one it is.
+ * plugin takes any minute, and checks it again.
  */
 export function toTimes(row: DayRow, today: string, now: number, timeZone: string): ReservationTimes {
   const services = row.holiday ? [] : servicesOf(row);
@@ -285,14 +310,9 @@ export function toTimes(row: DayRow, today: string, now: number, timeZone: strin
     })
     .filter((at, i, all) => at >= now && all.indexOf(at) === i)
     .sort((a, b) => a - b);
-  const labels = starts.map((at) =>
-    dateOf(dayOf(at, timeZone)) === row.day ? timeLabel(at, timeZone) : `${timeLabel(at, timeZone)} (nach Mitternacht)`,
-  );
-  const times = starts.map((at, i) => {
-    const label = labels[i]!;
-    const twice = labels.indexOf(label) !== labels.lastIndexOf(label);
-    const which = labels.indexOf(label) === i ? "Sommerzeit" : "Winterzeit";
-    return { startsAt: new Date(at).toISOString(), label: twice ? `${label}, ${which}` : label };
+  const times = starts.map((at) => {
+    const { time, note, clock } = clockOf(at, row.day, timeZone);
+    return { startsAt: new Date(at).toISOString(), label: note ? `${time} (${note})` : time, clock };
   });
   const isOpenNow = services.some((s) => s.opens <= now && now < s.closes);
   return {
@@ -301,7 +321,16 @@ export function toTimes(row: DayRow, today: string, now: number, timeZone: strin
     isToday: row.day === today,
     today,
     tomorrow: addDays(today, 1),
-    closed: row.holiday ? "holiday" : !row.services.length ? "closed" : times.length || isOpenNow ? null : "over",
+    closed:
+      row.day < today
+        ? "past"
+        : row.holiday
+          ? "holiday"
+          : !row.services.length
+            ? "closed"
+            : times.length || isOpenNow
+              ? null
+              : "over",
     times,
     now: isOpenNow
       ? {

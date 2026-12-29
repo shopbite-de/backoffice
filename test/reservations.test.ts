@@ -95,6 +95,22 @@ describe("where a reservation stands, and its steps", () => {
     expect(toReservation(row(), at("06:59"), BERLIN).steps).toEqual(["move", "cancel"]);
     expect(toReservation(row(), at("07:00"), BERLIN).steps[0]).toBe("seat");
   });
+  it("says what the time alone does not: after midnight, and which of two hours of the clock change", () => {
+    const seen = (day: string, startsAt: string) => {
+      const { time, timeNote, clock, dayLabel } = toReservation(row({ day, startsAt }), at("12:00"), BERLIN);
+      return [time, timeNote, clock, dayLabel];
+    };
+    expect(seen("2027-01-02", "2027-01-02T19:00:00+01:00")).toEqual(["19:00", null, "19:00", "Samstag, 2. Januar"]);
+    expect(seen("2027-01-01", "2027-01-02T03:15:00+01:00")).toEqual([
+      "03:15",
+      "nach Mitternacht",
+      "27:15",
+      "Freitag, 1. Januar",
+    ]);
+    const night = (offset: string) => seen("2027-10-30", `2027-10-31T02:15:00${offset}`);
+    expect(night("+02:00")[1]).toBe("nach Mitternacht, Sommerzeit");
+    expect(night("+01:00")[1]).toBe("nach Mitternacht, Winterzeit");
+  });
   it("speaks in the restaurant's time zone and gives the start back as an instant", () => {
     const seen = toReservation(row(), at("12:00"), "Europe/London");
     expect([seen.time, seen.until, seen.startsAt]).toEqual(["18:00", "20:00", "2027-01-02T18:00:00.000Z"]);
@@ -194,7 +210,8 @@ describe("the times to choose from", () => {
       times: [],
     });
     expect(toTimes({ ...night, services: [] }, "2027-01-01", before, BERLIN).closed).toBe("closed");
-    expect(toTimes(night, "2027-01-02", at("03:00"), BERLIN).closed).toBe("over");
+    expect(toTimes(night, "2027-01-01", at("03:00"), BERLIN).closed).toBe("over");
+    expect(toTimes(night, "2027-01-02", at("03:00"), BERLIN).closed).toBe("past");
     expect(toTimes(night, "2027-01-01", before, BERLIN).closed).toBeNull();
   });
   it("tell the hour apart that the clock change brings twice, and leave out the one it takes", () => {
@@ -205,8 +222,8 @@ describe("the times to choose from", () => {
     };
     const autumn = toTimes(back, "2027-10-30", at("12:00", "2027-10-30"), BERLIN).times.map((t) => t.label);
     expect(autumn).toHaveLength(10);
-    expect(autumn[1]).toBe("02:00 (nach Mitternacht), Sommerzeit");
-    expect(autumn[5]).toBe("02:00 (nach Mitternacht), Winterzeit");
+    expect(autumn[1]).toBe("02:00 (nach Mitternacht, Sommerzeit)");
+    expect(autumn[5]).toBe("02:00 (nach Mitternacht, Winterzeit)");
     expect(new Set(autumn).size).toBe(10);
     const on = {
       day: "2027-03-27",

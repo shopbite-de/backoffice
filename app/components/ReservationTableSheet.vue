@@ -28,8 +28,8 @@ const emit = defineEmits<{ close: [result?: StepResult] }>();
 const before = props.reservation;
 // guests who are here only change the table
 const mayMoveTime = props.step === "move" && !["seated", "over"].includes(before.phase);
-const day = ref<string | undefined>(before.day);
-const startsAt = ref(before.startsAt);
+const visit = useVisitTime(undefined, before);
+const { startsAt } = visit;
 
 const query = computed(() => {
   if (!startsAt.value) return null;
@@ -42,7 +42,7 @@ const choice = useTableChoice(query, () => (props.step === "move" ? before.table
 if (props.free) choice.put(props.free);
 
 const timeProblem = ref<string | null>(null);
-watch(startsAt, () => (timeProblem.value = null));
+watch([startsAt, visit.day], () => (timeProblem.value = null));
 const error = ref<string | null>(props.why ?? null);
 const sending = ref(false);
 const box = useTemplateRef<HTMLElement>("box");
@@ -60,8 +60,7 @@ async function save() {
   if (sending.value) return;
   sending.value = true;
   error.value = null;
-  await nextTick();
-  await choice.settled();
+  await visitSettled(visit, choice);
   if (!choice.selected.value.length || !startsAt.value) {
     sending.value = false;
     error.value = startsAt.value ? "Bitte einen Tisch wählen." : "Bitte eine Uhrzeit wählen.";
@@ -103,7 +102,7 @@ async function focusError() {
       <SheetHeader>
         <SheetTitle class="text-xl font-semibold">{{ title }}</SheetTitle>
         <SheetDescription class="text-base">
-          {{ before.name }}, {{ personsLabel(before.people) }}, bisher {{ before.time }} Uhr an
+          {{ before.name }}, {{ personsLabel(before.people) }}, bisher {{ timeOf(before) }} an
           {{ tablesLabel(before.tables) }}.
         </SheetDescription>
       </SheetHeader>
@@ -111,9 +110,7 @@ async function focusError() {
         <div ref="box" tabindex="-1"><ErrorAlert :message="error" /></div>
         <VisitTimeFields
           v-if="mayMoveTime"
-          v-model:day="day"
-          v-model:starts-at="startsAt"
-          :present="before"
+          :visit="visit"
           :problem="timeProblem ?? (choice.impossible.value ? choice.error.value : null)"
         />
         <TableChoice v-if="query && !choice.impossible.value" :choice="choice" :people="before.people" />
