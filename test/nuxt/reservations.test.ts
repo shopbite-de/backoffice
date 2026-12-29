@@ -206,10 +206,10 @@ describe("a day", () => {
     await tap("Tisch ist frei");
     expect(sent(`${ENTRY}/${ID}/free`)).toEqual([]);
     expect(document.activeElement?.textContent).toContain("Das lässt sich nicht zurücknehmen.");
-    await tap("Nein, sie sind noch da");
+    await tap("Nein, noch da");
     expect(label(document.activeElement!)).toBe("Tisch ist frei");
     await tap("Tisch ist frei");
-    await tap("Ja, Tisch T2 ist frei");
+    await tap("Ja, frei");
     expect(sent(`${ENTRY}/${ID}/free`)).toEqual([{ revision: 2 }]);
   });
 
