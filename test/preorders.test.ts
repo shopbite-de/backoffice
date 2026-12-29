@@ -154,6 +154,13 @@ describe("the day of an order", () => {
       "2027-01-02T00:15+01:00",
     ],
     [
+      "written with the farthest offset there is",
+      "2027-01-01T12:00+01:00",
+      "2026-12-28T20:30:00-99",
+      "2027-01-01T23:30+01:00",
+      "2027-01-02T00:15+01:00",
+    ],
+    [
       "written with a far offset",
       "2027-01-01T12:00+01:00",
       "2027-01-01T11:30:00-12:00",
@@ -222,11 +229,13 @@ describe("the day of an order", () => {
     expect(await heute()).toMatchObject({ today: [], later: [] });
   });
 
-  // what PHP makes of these, and so the receipt printer (null = refuses it), checked with PHP 8.4
+  // what PHP makes of these, and so the receipt printer (null = refuses it), checked with PHP 8.4 and 8.5
   it.each([
     ["+14:00", "04:30"],
     ["+14", "04:30"],
-    ["+24:00", null],
+    ["+24:00", "18:30 the day before"],
+    ["+25", "17:30 the day before"],
+    ["+99", "15:30 four days before"],
     ["+25:00", null],
     ["-25:00", null],
     ["+99:99", null],
@@ -236,7 +245,7 @@ describe("the day of an order", () => {
     await at("2027-01-02T03:00:00Z");
     place("2027-01-02T02:00:00Z", { [print]: `2027-01-02T18:30:00${offset}` });
     const { receipt } = (await heute()).all[0]!;
-    if (offset === "+24:00") expect(receipt!.state).toBe("overdue");
+    if (["+24:00", "+25", "+99"].includes(offset)) expect(receipt!.state).toBe("overdue");
     else if (inUtc) expect(receipt!.text).toBe("Bon druckt heute um 05:30 Uhr");
     else expect(receipt).toBeNull();
   });

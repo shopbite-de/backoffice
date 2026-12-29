@@ -144,9 +144,12 @@ const cancelling = ref<OrderSummary | null>(null);
 const askCancel = ref(false);
 /** why the question comes again */
 const changed = ref<string | null>(null);
+/** why an order was not cancelled that is no longer in the list, where it would say so itself */
+const notCancelled = ref<string | null>(null);
 function askToCancel(order: OrderSummary, why: string | null = null) {
   cancelling.value = order;
   changed.value = why;
+  notCancelled.value = null;
   askCancel.value = true;
 }
 // the list went away, after a 403: so does what was asked about it
@@ -154,6 +157,7 @@ watch(orders, (list) => {
   if (list) return;
   askCancel.value = false;
   cancelling.value = null;
+  notCancelled.value = null;
 });
 async function confirmCancel() {
   const order = cancelling.value;
@@ -163,10 +167,12 @@ async function confirmCancel() {
   const why = errorMessage(failure);
   saves.set(order.id, { kind: "error", message: `Nicht storniert. ${why}` });
   // only with the order as it is now, else the question would say again what the server has just refused
-  if (ordersFailed.value || askCancel.value) return;
-  // the printer or somebody else was faster: the question named a receipt that is not as it said
+  if (ordersFailed.value) return;
   const fresh = orders.value?.find((o) => o.id === order.id);
-  if (!fresh) return;
+  if (!fresh) notCancelled.value = `Bestellung ${order.number} nicht storniert. ${why}`;
+  // done or cancelled by now: nothing left to ask, its card says why
+  if (!fresh || isDone(fresh) || askCancel.value) return;
+  // the printer or somebody else was faster: the question named a receipt that is not as it said
   saves.set(order.id, null);
   askToCancel(fresh, why);
 }
@@ -355,6 +361,7 @@ const revenue = computed(() =>
           : null
       "
     />
+    <ErrorAlert :message="notCancelled" />
     <div class="grid gap-6 lg:grid-cols-2">
       <section
         v-for="group in active"

@@ -278,6 +278,35 @@ describe("cancelling", () => {
     expect(section("Samstag, 2. Januar")).toContain("Die Bestellung ist inzwischen storniert.");
     expect(section("Samstag, 2. Januar")).toContain("Storniert für 18:30 Uhr");
   });
+
+  // the answer to the tap still knew it as open, the list read after it is newer
+  it.each<[string, OrderSummary["status"]]>([
+    ["cancelled", "storniert"],
+    ["done", "fertig"],
+  ])("does not ask anew when the order is %s by the time the list is read again", async (_name, status) => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    refuses("/api/orders/Anna/status", "Die Bestellung ist inzwischen in Arbeit.", true);
+    answers(order("Anna", { preorder: saturday, status }));
+    await click("Ja, stornieren", dialog()!);
+    await settle();
+    expect(dialog()).toBeNull();
+    expect(section("Samstag, 2. Januar")).toContain("Nicht storniert. Die Bestellung ist inzwischen in Arbeit.");
+  });
+
+  it("says at the top that nothing was cancelled when the order is gone from the list", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }), order("Berta"));
+    await click("Stornieren Nr-Anna");
+    refuses("/api/orders/Anna/status", "Die Bestellung ist inzwischen in Arbeit.", true);
+    answers(order("Berta"));
+    await click("Ja, stornieren", dialog()!);
+    const MESSAGE = "Bestellung Nr-Anna nicht storniert. Die Bestellung ist inzwischen in Arbeit.";
+    await vi.waitFor(() => expect(page.findAll("[role=alert]").map((a) => squash(a.text()))).toEqual([MESSAGE]));
+    expect(dialog()).toBeNull();
+    // gone with the next try
+    await click("Stornieren Nr-Berta");
+    expect(squash(page.text())).not.toContain(MESSAGE);
+  });
 });
 
 /* The tables in app/composables/useNewOrderAlert.ts. */
