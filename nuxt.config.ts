@@ -60,6 +60,8 @@ export default defineNuxtConfig({
         "Referrer-Policy": "same-origin",
       },
     },
+    // guest data: no cache in between and no browser keeps it
+    "/api/reservations/**": { headers: { "Cache-Control": "private, no-store" } },
   },
   // the SPA shell as a file, so the service worker can serve it offline
   nitro: { prerender: { routes: ["/"] } },

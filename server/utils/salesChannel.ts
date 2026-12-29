@@ -64,9 +64,14 @@ async function readMenuCategories(event: H3Event) {
     menuCache.set(id, { menuCategoryId: menuCategoryId || null, readAt, askAt: readAt + MENU_FRESH_MS });
 }
 
-/** Shopware says there is no such route. A 404 without Shopware's errors comes from a proxy, while Shopware restarts. */
-const isRouteMissing = (error: { statusCode?: number; cause?: unknown }) =>
-  error.statusCode === 404 && !!shopwareError(error.cause);
+/**
+ * Shopware says there is no such route. A 404 without Shopware's errors comes from a proxy, while Shopware restarts, and
+ * one of the plugin itself has a code of its own.
+ */
+export const isRouteMissing = (error: { statusCode?: number; cause?: unknown }) =>
+  error.statusCode === 404 &&
+  !!shopwareError(error.cause) &&
+  !shopwareError(error.cause)!.code?.startsWith("SHOPBITE__");
 
 /**
  * The category that holds the branch's menu. NUXT_SALES_CHANNELS wins and needs no answer; else the plugin

@@ -10,6 +10,8 @@
   "sales_channel:read",
   "shipping_method:read",
   "shopbite_business_hour:read",
+  "shopbite_reservation_desk:read",
+  "shopbite_reservation_desk:update",
   "shopbite_settings:read",
   "shopbite_settings:update",
   "state_machine:read",

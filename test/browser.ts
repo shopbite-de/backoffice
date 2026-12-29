@@ -45,6 +45,8 @@ export const shopware = {
   bound: null as string[] | null,
   /** Management, else a role that may only see orders */
   admin: true,
+  /** of that other role, null = to see orders */
+  privileges: null as string[] | null,
   /** each refresh token works once; one that comes again ends its whole family, as Shopware 6.7.17 does it */
   refreshTokens: new Map<string, { user: string; family: string; used: boolean }>(),
   /** false = a Shopware that only refuses the used token */
@@ -102,6 +104,14 @@ function issue(user: string, family: string = crypto.randomUUID()) {
 }
 const refusal = (status?: number) =>
   Object.assign(new FetchError(`Shopware ${status}`), { statusCode: status, status, data: {} });
+/** The plugin's answers for a branch that keeps a book in which nothing is entered. */
+function emptyBook(path: string) {
+  if (path.endsWith("/tables")) return { revision: 0, rooms: [] };
+  if (path.endsWith("/settings"))
+    return { reservations: "book", durations: [], deleteAfterDays: 30, deletion: { lastRunAt: null, overdue: false } };
+  const day = new Date().toISOString().slice(0, 10);
+  return { days: [day, day].map((d) => ({ day: d, holiday: false, services: [] })), reservations: [] };
+}
 function answer(path: string, method: string, body: Record<string, unknown>, user: string): unknown {
   if (path === "/oauth/token") {
     if (shopware.down) throw refusal(shopware.downStatus);
@@ -118,8 +128,9 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
     if (shopware.profileFails) throw refusal(shopware.profileFails);
     if (shopware.profileAnswer) return shopware.profileAnswer();
     const customFields = { shopbite_sales_channel_ids: shopware.bound };
-    const aclRoles = [{ privileges: ["order:read"] }];
-    return { data: { username: user, firstName: "", lastName: "", admin: shopware.admin, customFields, aclRoles } };
+    const aclRoles = [{ privileges: shopware.privileges ?? ["order:read"] }];
+    const admin = shopware.admin && !shopware.privileges;
+    return { data: { username: user, firstName: "", lastName: "", admin, customFields, aclRoles } };
   }
   if (path === "/search/sales-channel") {
     const filter = (body.filter as { field: string; value: string[] }[]).find((f) => f.field === "id");
@@ -136,6 +147,7 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
   }
   if (path.startsWith("/search/")) return { data: [] };
   if (method !== "GET") shopware.writes.push(`${method} ${path}`);
+  if (path.startsWith("/_action/shopbite/reservations/")) return emptyBook(path);
   if (/\/passkey\/(login|register)-options$/.test(path)) return { challenge: "abc" };
   return { orderingOpen: true, shippingMethods: [] };
 }
@@ -278,6 +290,7 @@ export function reset() {
   Object.assign(shopware, {
     bound: null,
     admin: true,
+    privileges: null,
     renewals: 0,
     writes: [],
     requests: [],

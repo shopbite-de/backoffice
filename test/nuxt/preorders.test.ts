@@ -771,6 +771,7 @@ describe("the count on the app icon", () => {
 describe("holidays", () => {
   const HOLIDAYS = "/api/holidays";
   const closed = (id: string, orders: HolidayWithOrders["orders"]): HolidayWithOrders => ({
+    reservations: [],
     id,
     start: "2027-01-02",
     end: "2027-01-02",

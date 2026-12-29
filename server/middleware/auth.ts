@@ -11,6 +11,9 @@ const AREAS: [prefix: string, capability: Capability][] = [
   ["/api/extra-groups", "menu"],
   ["/api/hours", "hours"],
   ["/api/holidays", "hours"],
+  // the first match counts
+  ["/api/reservations/setup", "reservationSetup"],
+  ["/api/reservations", "reservations"],
 ];
 
 /**

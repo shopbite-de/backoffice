@@ -11,6 +11,8 @@ const CAPABILITY_PRIVILEGE: Record<Capability, string> = {
   settings: "shopbite_settings:update",
   menu: "product:update",
   hours: "shopbite_business_hour:create",
+  reservations: "shopbite_reservation_desk:read",
+  reservationSetup: "shopbite_reservation_setup:update",
 };
 
 /** User custom field with the sales channels (branches) a person works for. */
