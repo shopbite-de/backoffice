@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CalendarOff, Copy, Phone, Plus, X } from "@lucide/vue";
-import type { Holiday, HolidayWithOrders, OpeningInterval } from "#shared/types/backoffice";
+import type { Capability, Holiday, HolidayWithOrders, OpeningInterval } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "hours" });
 useHead({ title: "Öffnungszeiten" });
@@ -72,9 +72,18 @@ const period = (h: Holiday) =>
   h.start === h.end ? fmt.format(day(h.start)) : `${fmtShort.format(day(h.start))} bis ${fmt.format(day(h.end))}`;
 const isPast = (h: Holiday) => h.end < today;
 
+const session = useAuthState();
+const may = (capability: Capability) => session.value?.loggedIn && session.value.capabilities.includes(capability);
+const { mode: reservationMode } = useReservationMode();
+/** "Bestellungen", or with a reservation book "Bestellungen oder Reservierungen" */
+const affected = computed(() =>
+  [may("orders") && "Bestellungen", may("reservations") && reservationMode.value === "book" && "Reservierungen"].filter(
+    Boolean,
+  ),
+);
+
 /** The holiday is entered, but the list with its orders did not come: stays until the next try. */
 const unchecked = ref<string | null>(null);
-const session = useAuthState();
 async function addHoliday() {
   unchecked.value = null;
   const start = newStart.value;
@@ -95,20 +104,27 @@ async function addHoliday() {
     const entered = holidays.value?.find((h) => h.id === added);
     // the list shows an entered day whose orders could not be read by itself
     if (!entered) {
-      const mayReadOrders = session.value?.loggedIn && session.value.capabilities.includes("orders");
       saves.set("holiday", null);
-      unchecked.value = mayReadOrders
-        ? "Eingetragen. Ob es schon Bestellungen gibt, konnte nicht geprüft werden. Bitte die Seite neu laden."
+      unchecked.value = affected.value.length
+        ? `Eingetragen. Ob es schon ${affected.value.join(" oder ")} gibt, konnte nicht geprüft werden. Bitte die Seite neu laden.`
         : "Eingetragen. Die Liste konnte nicht neu geladen werden. Bitte die Seite neu laden.";
-    } else if (entered.orders?.length)
-      saves.set("holiday", {
-        kind: "saved",
-        message: "Eingetragen. Es gibt schon Bestellungen, sie stehen in der Liste.",
-      });
+    } else {
+      const found = [entered.orders?.length && "Bestellungen", entered.reservations?.length && "Reservierungen"].filter(
+        Boolean,
+      );
+      if (found.length)
+        saves.set("holiday", {
+          kind: "saved",
+          message: `Eingetragen. Es gibt schon ${found.join(" und ")}, sie stehen in der Liste.`,
+        });
+    }
   }
 }
-const ordersTitle = (h: HolidayWithOrders) =>
-  `Für ${h.start === h.end ? "diesen Tag" : "diese Tage"} gibt es schon ${h.orders!.length === 1 ? "1 Bestellung" : `${h.orders!.length} Bestellungen`}`;
+const days = (h: Holiday) => (h.start === h.end ? "diesen Tag" : "diese Tage");
+const countOf = (n: number, what: string) => (n === 1 ? `1 ${what}` : `${n} ${what}en`);
+const ordersTitle = (h: HolidayWithOrders) => `Für ${days(h)} gibt es schon ${countOf(h.orders!.length, "Bestellung")}`;
+const reservationsTitle = (h: HolidayWithOrders) =>
+  `Für ${days(h)} gibt es schon ${countOf(h.reservations!.length, "Reservierung")}`;
 async function removeHoliday(h: Holiday) {
   unchecked.value = null;
   await saves.run("holiday", () => api(`/api/holidays/${h.id}`, { method: "DELETE" }), "Schließtag entfernt");
@@ -205,8 +221,38 @@ async function removeHoliday(h: Holiday) {
               </ul>
             </div>
             <p v-else-if="h.orders === null" class="pb-1 text-sm pointer-coarse:text-base">
-              Ob es für {{ h.start === h.end ? "diesen Tag" : "diese Tage" }} schon Bestellungen gibt, konnte gerade
-              nicht geprüft werden. Bitte die Seite neu laden.
+              Ob es für {{ days(h) }} schon Bestellungen gibt, konnte gerade nicht geprüft werden. Bitte die Seite neu
+              laden.
+            </p>
+            <div
+              v-if="h.reservations?.length"
+              class="mt-1 mb-2 space-y-2 rounded-lg border border-warning-border bg-warning px-3 py-2 text-warning-foreground"
+            >
+              <p class="font-medium">{{ reservationsTitle(h) }}</p>
+              <p class="text-sm pointer-coarse:text-base">
+                Nichts wird von selbst storniert. Bitte anrufen, stornieren oder verschieben können Sie unter
+                „Reservierungen“.
+              </p>
+              <ul class="divide-y divide-warning-border/40">
+                <li v-for="r in h.reservations" :key="r.id" class="py-1.5">
+                  <p class="font-medium">{{ r.when }}</p>
+                  <p class="flex flex-wrap items-center gap-x-2">
+                    <span>{{ r.name }}, {{ personsLabel(r.people) }}</span>
+                    <a
+                      v-if="r.phone"
+                      :href="telHref(r.phone)"
+                      class="inline-flex min-h-8 items-center gap-1.5 underline underline-offset-4 pointer-coarse:min-h-11"
+                      ><Phone class="size-4 shrink-0" aria-hidden="true" />{{ r.phone
+                      }}<span class="sr-only"> anrufen, {{ r.name }}</span></a
+                    >
+                    <span v-else>keine Telefonnummer</span>
+                  </p>
+                </li>
+              </ul>
+            </div>
+            <p v-else-if="h.reservations === null" class="pb-1 text-sm pointer-coarse:text-base">
+              Ob es für {{ days(h) }} schon Reservierungen gibt, konnte gerade nicht geprüft werden. Bitte die Seite neu
+              laden.
             </p>
           </li>
         </ul>
