@@ -17,37 +17,37 @@ import type { PluginSettings } from "./settings";
  * | any of them, but 401, and a read that was asked | the one that came meanwhile     | as that one says             |
  * | later has brought a readable one meanwhile      |                                 |                              |
  *
- * The list waits `LIST_WAIT_MS` for all of it together; what has no time left is not asked, and the last readable one
- * counts. A failure is in the log when it is remembered, so once a minute and not with every poll.
+ * The list waits `WAIT_MS` for all of it together, so all of it is asked for side by side: in the morning also the lead
+ * times, whether an order depends on them or not (`branchesWithYesterday`). A failure is in the log when it is remembered, so once a minute and not with every poll.
  */
 const FRESH_MS = 10 * 60_000;
 const RETRY_MS = 60_000;
 /** The new orders of now wait for it. */
-export const LIST_WAIT_MS = 3_000;
+const WAIT_MS = 3_000;
 
 /** `read` gives null for an answer that cannot be read. */
 function remembered<T extends object>(
   name: string,
-  read: (event: H3Event, channel: SalesChannel, waitMs: number) => Promise<T | null>,
+  read: (event: H3Event, channel: SalesChannel) => Promise<T | null>,
 ) {
   const recent = new Map<string, { value: T | null; readable: boolean; askedAt: number }>();
-  /** by branch and person, until when they are not asked again */
+  /** by branch and person, when they were asked */
   const refused = new Map<string, number>();
   const isRecent = (at: number, forMs: number) => Date.now() >= at && Date.now() < at + forMs;
 
-  return async (event: H3Event, channel: SalesChannel, waitMs = LIST_WAIT_MS): Promise<T | null> => {
+  return async (event: H3Event, channel: SalesChannel): Promise<T | null> => {
     const { id } = channel;
     const known = recent.get(id);
     if (known && isRecent(known.askedAt, known.readable ? FRESH_MS : RETRY_MS)) return known.value;
     const person = `${id} ${(await useShopwareSession(event)).data.username}`;
-    if (waitMs <= 0 || isRecent(refused.get(person) ?? Infinity, RETRY_MS)) return known?.value ?? null;
+    if (isRecent(refused.get(person) ?? Infinity, RETRY_MS)) return known?.value ?? null;
 
     const askedAt = Date.now();
     let value: T | null = null;
     let status: number | undefined;
     let failure: unknown = "the answer cannot be read";
     try {
-      value = await read(event, channel, waitMs);
+      value = await read(event, channel);
     } catch (error) {
       status = (error as { statusCode?: number }).statusCode;
       if (status === 401) throw error;
@@ -71,14 +71,14 @@ function remembered<T extends object>(
   };
 }
 
-export const recentSchedule = remembered("opening hours", async (event, channel, waitMs) => {
-  const schedule = await loadSchedule(event, channel, waitMs);
+export const recentSchedule = remembered("opening hours", async (event, channel) => {
+  const schedule = await loadSchedule(event, channel, WAIT_MS);
   return schedule.hours.every(isReadable) ? schedule : null;
 });
 
 /** Minutes by the id of the shipping method, from the settings route like the card of "Heute". */
-export const recentLeadTimes = remembered("lead times", async (event, channel, waitMs) => {
-  const { shippingMethods } = await inTime(waitMs, (signal) =>
+export const recentLeadTimes = remembered("lead times", async (event, channel) => {
+  const { shippingMethods } = await inTime(WAIT_MS, (signal) =>
     adminApi<PluginSettings>(event, `/_action/shopbite/settings/${channel.id}`, { signal }),
   );
   if (!Array.isArray(shippingMethods)) return null;

@@ -84,7 +84,6 @@ export async function printersOnAt(
   channels: SalesChannel[],
   orders: ShopwareOrder[],
   now: number,
-  waitMs: number,
 ): Promise<Map<string, number | null>> {
   const found = await Promise.all(
     channels.map(async (channel) => {
@@ -92,8 +91,8 @@ export async function printersOnAt(
       const due = orders.filter((order) => order.salesChannelId === id && matters(order, now, timeZone));
       if (!due.length) return [];
       const [schedule, leadTimes] = await Promise.all([
-        recentSchedule(event, channel, waitMs),
-        recentLeadTimes(event, channel, waitMs),
+        recentSchedule(event, channel),
+        recentLeadTimes(event, channel),
       ]);
       return due.map((order) => {
         const method = order.deliveries[0]?.shippingMethod?.id;
