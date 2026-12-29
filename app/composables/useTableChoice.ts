@@ -1,4 +1,4 @@
-import type { FreeTables } from "#shared/types/backoffice";
+import type { FreeTables, Reservation } from "#shared/types/backoffice";
 import type { VisitTime } from "./useVisitTime";
 import { isPassing } from "#shared/utils/outage";
 
@@ -11,15 +11,31 @@ export type TableQuery = string | null;
  * | event                              | the choice                                                                    |
  * | ---------------------------------- | ----------------------------------------------------------------------------- |
  * | free tables read, or named by a    | made by hand: stays as far as it is still free, else as below                 |
- * | refusal (409)                      | else the tables the reservation has (`own`) when all are free, else the       |
+ * | refusal (409)                      | else the tables the reservation has (`own`), when they do; else the           |
  * |                                    | suggestion, else nothing                                                      |
  * | tap on a table                     | this one; with "Mehrere Tische" on it is added or taken away                  |
  * | no single table fits               | "Mehrere Tische" is on                                                        |
  * | people, day or time change         | what is chosen stays until the new answer; an answer for before is dropped    |
  * | the read fails                     | nothing is chosen, `error` says why. A new entry goes without a table then:   |
- * |                                    | the plugin takes the best one                                                 |
+ * |                                    | the plugin takes the best one; one that needs nothing new keeps its own       |
+ *
+ * | what the visit needs (`needsOf`)   | its own tables do                                  | `ownState` when not      |
+ * | ---------------------------------- | -------------------------------------------------- | ------------------------ |
+ * | nothing new: a name, fewer people  | always, also when others have them after the       | hidden: not in the list  |
+ * |                                    | planned end                                        |                          |
+ * | time                               | when they are free                                 | taken                    |
+ * | seats: more people                 | when they are free and have as many seats. Else    | taken, small             |
+ * |                                    | the person can keep them on purpose                |                          |
+ *
+ * `toSend`: the chosen tables; none when they are the ones it has, except those kept on purpose with too few seats:
+ * naming them tells the plugin not to count.
  */
-export function useTableChoice(query: Ref<TableQuery>, own: () => string[] = () => []) {
+export interface OwnTables {
+  tables: Reservation["tables"];
+  people: number;
+  needs: "nothing" | "time" | "seats";
+}
+export function useTableChoice(query: Ref<TableQuery>, own: () => OwnTables | null = () => null) {
   const api = useBranchApi();
   const free = shallowRef<FreeTables | null>(null);
   const selected = ref<string[]>([]);
@@ -32,16 +48,32 @@ export function useTableChoice(query: Ref<TableQuery>, own: () => string[] = () 
   let last: Promise<void> = Promise.resolve();
   let asked = 0;
 
+  const isFree = (id: string) => !!free.value?.tables.some((t) => t.id === id);
+  const seatsOf = (ids: string[]) =>
+    (free.value?.tables ?? []).reduce((sum, t) => sum + (ids.includes(t.id) ? t.maxPeople : 0), 0);
+  const ownIds = () => own()?.tables.map((t) => t.id) ?? [];
+  const ownState = computed(() => {
+    const ids = ownIds();
+    const { needs, people } = own() ?? { needs: "nothing", people: 0 };
+    if (!ids.length || !free.value) return null;
+    if (!ids.every(isFree)) return needs === "nothing" ? "hidden" : "taken";
+    return needs === "seats" && seatsOf(ids) < people ? "small" : null;
+  });
+  const isOwn = () => {
+    const ids = ownIds();
+    return ids.length > 0 && ids.length === selected.value.length && ids.every((id) => selected.value.includes(id));
+  };
+
   function put(next: FreeTables) {
     free.value = next;
-    const isFree = (id: string) => next.tables.some((t) => t.id === id);
     const kept = selected.value.filter(isFree);
-    const before = own();
+    const before = ownIds();
     if (!next.tables.some((t) => t.fits)) several.value = true;
     else if (!byHand) several.value = before.length > 1;
     if (byHand && kept.length && kept.length === selected.value.length) return;
     byHand = false;
-    selected.value = before.length && before.every(isFree) ? [...before] : [...next.suggested];
+    const keeps = before.length && (!ownState.value || ownState.value === "hidden");
+    selected.value = keeps ? before : [...next.suggested];
   }
 
   async function ask(now: string, number: number) {
@@ -55,7 +87,7 @@ export function useTableChoice(query: Ref<TableQuery>, own: () => string[] = () 
     } catch (e) {
       if (number !== asked) return;
       free.value = null;
-      selected.value = [];
+      selected.value = own()?.needs === "nothing" ? ownIds() : [];
       byHand = false;
       impossible.value = refusalOf(e)?.reason === "time";
       error.value =
@@ -88,6 +120,16 @@ export function useTableChoice(query: Ref<TableQuery>, own: () => string[] = () 
     error,
     impossible,
     reading,
+    own: computed(() => own()?.tables ?? []),
+    ownState,
+    isOwn,
+    toSend: () => (!selected.value.length || (isOwn() && ownState.value !== "small") ? undefined : [...selected.value]),
+    /** although they have too few seats */
+    keepOwn() {
+      byHand = true;
+      several.value = ownIds().length > 1;
+      selected.value = ownIds();
+    },
     put,
     read,
     /** when the tables for what is entered now are there */

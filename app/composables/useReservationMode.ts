@@ -31,6 +31,12 @@ export function useReservationMode() {
   return { mode, isOverdue, put, isFresh: () => !!mode.value && Date.now() - known.value!.at < FRESH_MS };
 }
 
+/** A refusal for a table, with where to go on. */
+export const takenMessage = (error: unknown) =>
+  refusalOf(error)?.free?.tables.length
+    ? `${errorMessage(error)} Unten stehen die freien Tische.`
+    : errorMessage(error);
+
 /** Keeps the mode of the shown branch up to date; for the layout. */
 export function useReservationModeReads() {
   const api = useBackofficeApi();

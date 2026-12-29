@@ -22,9 +22,9 @@ defineExpose({ focus: () => document.getElementById(`${id}-1`)?.focus() });
 </script>
 
 <template>
-  <div role="group" :aria-labelledby="id" class="space-y-2">
+  <div role="group" :aria-labelledby="id" class="@container space-y-2">
     <p :id="id" class="text-base font-medium">Personen</p>
-    <div class="grid grid-cols-4 gap-2 sm:grid-cols-8">
+    <div class="grid grid-cols-4 gap-2 @md:grid-cols-8">
       <Button
         v-for="n in COMMON"
         :id="`${id}-${n}`"

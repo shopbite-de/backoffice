@@ -39,7 +39,7 @@ const reservation = (change: Partial<Reservation> = {}): Reservation => ({
   phone: "0123 456",
   note: null,
   tables: [{ id: "t2", name: "T2", room: "Gastraum" }],
-  steps: ["seat", "no-show", "move", "cancel"],
+  steps: ["seat", "no-show", "change", "cancel"],
   said: "Seit 20 Min. überfällig",
   fromYesterday: false,
   ...change,
@@ -49,7 +49,7 @@ const seated = (change: Partial<Reservation> = {}) =>
     revision: 2,
     phase: "seated",
     said: "Am Tisch bis etwa 21:00",
-    steps: ["free", "move", "no-show"],
+    steps: ["free", "change", "no-show"],
     ...change,
   });
 const dayOf = (reservations: Reservation[], change: Partial<ReservationDay> = {}): ReservationDay => ({
@@ -143,6 +143,23 @@ afterEach(() => {
   page?.unmount();
   document.body.innerHTML = "";
   vi.useRealTimers();
+});
+
+describe("the tables of now", () => {
+  const { matchMedia } = window;
+  afterEach(() => void (window.matchMedia = matchMedia));
+
+  it.each([
+    ["phone", false],
+    ["tablet", true],
+  ])("on a %s they are open: %s, and their line says how it stands", async (_, isWide) => {
+    window.matchMedia = (query) =>
+      query === "(min-width: 640px)" ? ({ matches: isWide } as MediaQueryList) : matchMedia.call(window, query);
+    server.data[DAY] = () => dayOf([reservation()]);
+    await open(Tag);
+    expect(document.querySelector("details")!.open).toBe(isWide);
+    expect(document.querySelector("summary")!.textContent).toMatch(/\d von \d+ besetzt, 1 überfällig/);
+  });
 });
 
 describe("a day", () => {
@@ -444,22 +461,52 @@ describe("a new reservation", () => {
     expect(entries()[1]).toEqual(entries()[0]);
   });
 
-  it("does not say it is entered when the first try was stored with other details", async () => {
-    server.data[ENTRY] = () => refusal(504, "Shopware ist gerade nicht erreichbar");
-    await tap("Eintragen");
-    server.data[query(5)] = () => free("t5");
-    await tap("5");
-    server.data[ENTRY] = () => ({ reservation: reservation(), asSent: false });
-    await tap("Eintragen");
-    expect(seen()).toContain("Der erste Versuch war schon gespeichert, mit anderen Angaben:");
-    const cancelled: object[] = [];
-    server.data[`${ENTRY}/${ID}/cancel`] = () => (cancelled.push({}), reservation({ phase: "cancelled" }));
-    server.data[ENTRY] = () => ({ reservation: reservation({ people: 5 }), asSent: true });
-    await tap("Stornieren und neu eintragen, wie es jetzt hier steht");
-    expect(cancelled).toHaveLength(1);
-    expect(entries()).toHaveLength(3);
-    expect(entries()[2]!.people).toBe(5);
-    expect(entries()[2]!.attemptId).not.toBe(entries()[0]!.attemptId);
+  describe("when the first try was stored with other details", () => {
+    const CHANGE = `${ENTRY}/${ID}/change`;
+    const other = `${FREE}?people=5&startsAt=2027-01-02T18%3A00%3A00.000Z`;
+    const forChange = `${other}&reservation=${ID}&change=1`;
+    async function again(tables: FreeTables, stored: Partial<Reservation> = {}) {
+      server.data[ENTRY] = () => refusal(504, "Shopware ist gerade nicht erreichbar");
+      await tap("Eintragen");
+      server.data[other] = () => free("t5");
+      server.data[forChange] = () => tables;
+      await tap("5");
+      server.data[ENTRY] = () => ({ reservation: reservation(stored), asSent: false });
+      await tap("Eintragen");
+      expect(seen()).toContain("Der erste Versuch war schon gespeichert, mit anderen Angaben:");
+    }
+
+    it("changes it in one step to what is in the form", async () => {
+      await again(free("t5"));
+      server.data[CHANGE] = () => reservation({ people: 5 });
+      await tap("Auf diese Angaben ändern");
+      expect(sent(CHANGE)).toEqual([{ revision: 1, people: 5, tableIds: ["t5"] }]);
+      expect(sent(`${ENTRY}/${ID}/cancel`)).toEqual([]);
+      expect(entries()).toHaveLength(2);
+    });
+
+    it("a refusal loses neither: the stored one is still named", async () => {
+      await again(free("t5"));
+      server.data[CHANGE] = () => refusal(409, "Vergeben.", { reason: "taken", free: free("t6") });
+      await tap("Auf diese Angaben ändern");
+      expect(seen()).toContain("Vergeben. Unten stehen die freien Tische.");
+      expect(seen()).toContain("Der erste Versuch war schon gespeichert");
+      expect(pressed()).toEqual([expect.stringContaining("T6")]);
+    });
+
+    it("does not offer it while no table is free for it", async () => {
+      await again(free());
+      expect(seen()).toContain("Für das, was jetzt hier steht, ist kein Tisch frei.");
+      expect(() => button("Auf diese Angaben ändern")).toThrow();
+      expect(button("So lassen")).toBeTruthy();
+    });
+
+    it("somebody has cancelled it meanwhile: a new entry", async () => {
+      await again(free("t5"), { phase: "cancelled", steps: [] });
+      server.data[ENTRY] = () => ({ reservation: reservation({ people: 5 }), asSent: true });
+      await tap("Neu eintragen");
+      expect(entries()[2]!.attemptId).not.toBe(entries()[0]!.attemptId);
+    });
   });
 
   it("goes without a table when the free ones could not be read, the plugin takes the best", async () => {
@@ -564,6 +611,168 @@ describe("a new reservation", () => {
 
   it("keeps the browser from remembering guests", () => {
     for (const name of ["Name", "Telefon", "Notiz (freiwillig)"]) expect(field(name).autocomplete).toBe("off");
+  });
+});
+
+describe("Ändern", () => {
+  const CHANGE = `${ENTRY}/${ID}/change`;
+  const TIMES = `/api/reservations/times?day=${TODAY}`;
+  const query = (more = "") => `${FREE}?reservation=${ID}&change=1${more}`;
+  const large: FreeTables = {
+    suggested: ["t6"],
+    tables: ["t6", "t2"].map((id) => ({ ...free(id).tables[0]!, maxPeople: id === "t6" ? 6 : 4, fits: id === "t6" })),
+  };
+  const field = (name: string) =>
+    [...document.querySelectorAll<HTMLLabelElement>("[role=dialog] label")].find((l) => l.textContent === name)
+      ?.control as HTMLInputElement | undefined;
+  async function type(name: string, value: string) {
+    const input = field(name)!;
+    input.value = value;
+    input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    await settle();
+  }
+  const tables = () =>
+    [...document.querySelectorAll("[role=dialog] [aria-pressed=true]")]
+      .map((b) => label(b))
+      .filter((l) => /^T\d/.test(l));
+  const times = (day: string, ...hours: number[]): ReservationTimes => ({
+    day,
+    label: day,
+    isToday: day === TODAY,
+    today: TODAY,
+    tomorrow: "2027-01-03",
+    closed: null,
+    times: hours.map((h) => ({ startsAt: `${day}T${h}:00:00.000Z`, label: `${h + 1}:00`, clock: `${h + 1}:00` })),
+    now: null,
+  });
+  async function openSheet(change: Partial<Reservation> = {}) {
+    server.data[DAY] = () => dayOf([reservation(change)]);
+    await open(Tag);
+    await tap("Mehr");
+    await tap("Ändern");
+  }
+  beforeEach(() => {
+    server.data[TIMES] = () => times(TODAY, 18, 19);
+    server.data[query()] = () => free("t3", "t2");
+    server.data[CHANGE] = () => reservation({ revision: 2 });
+  });
+
+  it("is not there when the plugin does not name it", async () => {
+    server.data[DAY] = () => dayOf([reservation({ steps: ["seat", "cancel"] })]);
+    await open(Tag);
+    expect(seen()).not.toContain("Ändern");
+  });
+
+  it("has what is stored, and sends only what was changed", async () => {
+    await openSheet({ note: "Fenster" });
+    expect([field("Name")!.value, field("Telefon")!.value, field("Notiz (freiwillig)")!.value]).toEqual([
+      "Anna Muster",
+      "0123 456",
+      "Fenster",
+    ]);
+    expect(tables()).toEqual([expect.stringContaining("T2")]);
+    expect(button("Speichern").getAttribute("aria-disabled")).toBe("true");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([]);
+    await type("Telefon", "0999");
+    await type("Notiz (freiwillig)", "");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, phone: "0999", note: null }]);
+    expect(seen()).toContain("Geändert: Anna Muster, 4 Personen, Samstag, 2. Januar, 19:00 Uhr, Tisch T2.");
+  });
+
+  it("more people than the table has seats: the suggestion, unless the staff keeps the table on purpose", async () => {
+    server.data[query("&people=6")] = () => large;
+    await openSheet();
+    await tap("6");
+    expect(tables()).toEqual([expect.stringContaining("T6")]);
+    expect(seen()).toContain("Bisher Tisch T2, dort sind zu wenige Plätze.");
+    await tap("Trotzdem dort lassen");
+    expect(tables()).toEqual([expect.stringContaining("T2")]);
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, people: 6, tableIds: ["t2"] }]);
+  });
+
+  it("more people at a table that is large enough: the table is not named", async () => {
+    server.data[query("&people=5")] = () => ({
+      suggested: ["t6"],
+      tables: large.tables.map((t) => ({ ...t, maxPeople: 6, fits: true })),
+    });
+    await openSheet();
+    await tap("5");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, people: 5 }]);
+  });
+
+  it("a new name never moves guests whose table is promised to others by now", async () => {
+    server.data[query()] = () => free("t3");
+    await openSheet({ phase: "over", steps: ["free", "change"] });
+    expect(field("Uhrzeit")).toBeUndefined();
+    expect(seen()).toContain("Bleibt: Tisch T2.");
+    await type("Name", "Anna Beispiel");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, name: "Anna Beispiel" }]);
+  });
+
+  it("another table for guests who are there: one tap and save", async () => {
+    await openSheet({ phase: "seated", steps: ["free", "change"] });
+    await tap("T3Gastraum2 bis 4 PersonenVorschlag");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, tableIds: ["t3"] }]);
+  });
+
+  it("on another day it waits for its times and keeps the time of day", async () => {
+    const path = "/api/reservations/times?day=2027-01-09";
+    server.data[path] = () => times("2027-01-09", 18);
+    server.data[query("&startsAt=2027-01-09T18%3A00%3A00.000Z")] = () => free("t2");
+    await openSheet();
+    const release = hold(path);
+    await type("Tag", "2027-01-09");
+    expect(tables()).toEqual([]);
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([]);
+    await release();
+    expect(sent(CHANGE)).toEqual([{ revision: 1, startsAt: "2027-01-09T18:00:00.000Z" }]);
+  });
+
+  it("times that cannot be read: another day is not saved, a new phone number is", async () => {
+    server.data["/api/reservations/times?day=2027-01-09"] = () => refusal(403, "Nicht erreichbar.");
+    server.data[TIMES] = () => refusal(403, "Nicht erreichbar.");
+    await openSheet();
+    await type("Tag", "2027-01-09");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([]);
+    expect(button("Erneut versuchen")).toBeTruthy();
+    await tap("Abbrechen");
+    await tap("Ändern");
+    await type("Telefon", "0999");
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([{ revision: 1, phone: "0999" }]);
+  });
+
+  it("refused for the table: everything stays, the free ones are shown", async () => {
+    await openSheet();
+    await type("Name", "Anna Beispiel");
+    await tap("T3Gastraum2 bis 4 PersonenVorschlag");
+    server.data[CHANGE] = () => refusal(409, "Vergeben.", { reason: "taken", free: free("t4", "t2") });
+    await tap("Speichern");
+    expect(seen()).toContain("Vergeben. Unten stehen die freien Tische.");
+    expect(field("Name")!.value).toBe("Anna Beispiel");
+    expect(tables()).toEqual([expect.stringContaining("T2")]);
+  });
+
+  it("without an answer the same tap sends the same again", async () => {
+    await openSheet();
+    await type("Telefon", "0999");
+    server.data[CHANGE] = () => refusal(504, "Shopware ist gerade nicht erreichbar");
+    await tap("Speichern");
+    expect(seen()).toContain("Vielleicht ist es trotzdem gespeichert");
+    server.data[CHANGE] = () => reservation({ revision: 2, phone: "0999" });
+    await tap("Speichern");
+    expect(sent(CHANGE)).toEqual([
+      { revision: 1, phone: "0999" },
+      { revision: 1, phone: "0999" },
+    ]);
   });
 });
 

@@ -54,7 +54,7 @@ Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein,
 2. Danach kommen Räume und Tische, jeder Tisch mit „von … bis … Personen“.
 3. Unter „Einstellungen“ stehen, wie lange Gäste je nach Personenzahl bleiben und nach wie vielen Tagen ihre Daten gelöscht werden.
 
-Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute: welche Tische gerade besetzt sind, wer überfällig ist und bei jeder Reservierung die Schritte, die jetzt möglich sind („Gäste sind da“, „Tisch ist frei“, „Nicht gekommen“, „Verschieben“, „Stornieren“). Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
+Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute: welche Tische gerade besetzt sind, wer überfällig ist und bei jeder Reservierung die Schritte, die jetzt möglich sind („Gäste sind da“, „Tisch ist frei“, „Nicht gekommen“, „Ändern“, „Stornieren“). „Ändern“ öffnet die Reservierung mit allen Angaben: Personen, Tag, Uhrzeit, Tisch, Name, Telefon und Notiz. Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
 
 ## Anmeldung mit Fingerabdruck oder Face ID
 

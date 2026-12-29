@@ -14,7 +14,7 @@ const BERLIN = "Europe/Berlin";
 const at = (time: string, day = "2027-01-02") => Date.parse(`${day}T${time}:00+01:00`);
 const T1 = "1".repeat(32);
 const T2 = "2".repeat(32);
-const STEPS = ["cancel", "seat", "no-show", "free", "move"];
+const STEPS = ["cancel", "seat", "no-show", "free", "change"];
 const row = (change: Partial<Row> = {}): Row => ({
   id: ID,
   revision: 1,
@@ -51,18 +51,18 @@ const plan: RoomPlan = {
 
 describe("where a reservation stands, and its steps", () => {
   it.each<[string, Partial<Row>, string, string, string]>([
-    ["17:59", {}, "expected", "", "seat move cancel"],
-    ["18:01", {}, "expected", "In 59 Min.", "seat move cancel"],
-    ["18:59", {}, "expected", "In 1 Min.", "seat move cancel"],
-    ["19:00", {}, "due", "Jetzt erwartet", "seat move no-show cancel"],
-    ["19:09", {}, "due", "Jetzt erwartet", "seat move no-show cancel"],
-    ["19:10", {}, "late", "Seit 10 Min. überfällig", "seat no-show move cancel"],
-    ["20:05", {}, "late", "Seit 1 Std. 5 Min. überfällig", "seat no-show move cancel"],
-    ["21:00", {}, "missed", "Zeit vorbei, nicht abgehakt", "no-show seat move cancel"],
-    ["18:30", seated, "seated", "Am Tisch bis etwa 21:00", "free move no-show"],
-    ["20:59", seated, "seated", "Am Tisch bis etwa 21:00", "free move no-show"],
-    ["21:00", seated, "over", "Länger als geplant (21:00)", "free move no-show"],
-    ["23:59", seated, "over", "Länger als geplant (21:00)", "free move no-show"],
+    ["17:59", {}, "expected", "", "seat change cancel"],
+    ["18:01", {}, "expected", "In 59 Min.", "seat change cancel"],
+    ["18:59", {}, "expected", "In 1 Min.", "seat change cancel"],
+    ["19:00", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
+    ["19:09", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
+    ["19:10", {}, "late", "Seit 10 Min. überfällig", "seat no-show change cancel"],
+    ["20:05", {}, "late", "Seit 1 Std. 5 Min. überfällig", "seat no-show change cancel"],
+    ["21:00", {}, "missed", "Zeit vorbei, nicht abgehakt", "no-show seat change cancel"],
+    ["18:30", seated, "seated", "Am Tisch bis etwa 21:00", "free change no-show"],
+    ["20:59", seated, "seated", "Am Tisch bis etwa 21:00", "free change no-show"],
+    ["21:00", seated, "over", "Länger als geplant (21:00)", "free change no-show"],
+    ["23:59", seated, "over", "Länger als geplant (21:00)", "free change no-show"],
     ["20:55", { ...seated, freedAt: "2027-01-02T20:50:00+01:00" }, "gone", "Gegangen um 20:50", ""],
     ["19:30", { state: "no_show", stateChangedBy: "Tom Theke" }, "noShow", "Nicht gekommen (Tom Theke)", "seat"],
     [
@@ -77,7 +77,7 @@ describe("where a reservation stands, and its steps", () => {
       { state: "requested" },
       "other",
       "Unbekannter Stand, bitte das Backoffice aktualisieren",
-      "seat free move no-show cancel",
+      "seat free change no-show cancel",
     ],
   ])("%s %j: %s", (time, change, phase, said, steps) => {
     const seen = toReservation(row(change), at(time), BERLIN);
@@ -92,7 +92,7 @@ describe("where a reservation stands, and its steps", () => {
     expect(toReservation(row({ steps: ["confirm"] }), at("19:20"), BERLIN).steps).toEqual([]);
   });
   it("seats nobody more than twelve hours ahead", () => {
-    expect(toReservation(row(), at("06:59"), BERLIN).steps).toEqual(["move", "cancel"]);
+    expect(toReservation(row(), at("06:59"), BERLIN).steps).toEqual(["change", "cancel"]);
     expect(toReservation(row(), at("07:00"), BERLIN).steps[0]).toBe("seat");
   });
   it("says what the time alone does not: after midnight, and which of two hours of the clock change", () => {
@@ -366,13 +366,42 @@ describe("the routes", () => {
   it.each([
     ["a step that does not exist", "confirm", { revision: 1 }, 404],
     ["no revision", "seat", {}, 400],
-    ["a move without a target", "move", { revision: 1 }, 400],
-    ["a time without an offset", "move", { revision: 1, startsAt: "2027-01-02T19:00:00" }, 400],
+    ["a change of nothing", "change", { revision: 1 }, 400],
+    ["a time without an offset", "change", { revision: 1, startsAt: "2027-01-02T19:00:00" }, 400],
     ["a field that is not for this step", "cancel", { revision: 1, tableIds: [T1] }, 400],
   ])("asks the plugin nothing for %s", async (_name, name, body, status) => {
     shopware.requests = [];
     expect((await step(name, body)).status).toBe(status);
     expect(shopware.requests.filter((r) => r.includes("reservations"))).toEqual([]);
+  });
+
+  it("a change hands on what is changed only, and null for what is emptied", async () => {
+    let got: object = {};
+    shopware.answers[`${PLUGIN}/${ID}/change`] = (body) => ((got = body), row({ revision: 2, people: 5 }));
+    const body = { revision: 1, people: 5, name: " Anna  Muster ", phone: "", note: null };
+    expect((await step("change", body)).status).toBe(200);
+    expect(got).toEqual({ revision: 1, people: 5, name: "Anna  Muster", phone: null, note: null });
+  });
+
+  it.each([
+    ["NO_TABLE", { people: 5 }, "Am bisherigen Tisch sind zu wenige Plätze für so viele Personen."],
+    [
+      "TABLE_TAKEN",
+      { people: 5 },
+      "Mit so vielen Personen dauert der Besuch länger, und danach ist der Tisch schon vergeben.",
+    ],
+    ["TABLE_TAKEN", { startsAt: "2027-01-02T19:00:00Z" }, "Zu dieser Zeit ist der bisherige Tisch schon vergeben."],
+    ["TABLE_TAKEN", { tableIds: [T1] }, "Dieser Tisch ist zu dieser Zeit schon vergeben."],
+  ])("a change refused with %s for %j says why", async (code, change, message) => {
+    shopware.answers[`${PLUGIN}/${ID}/change`] = refuse(409, `SHOPBITE__RESERVATION_${code}`);
+    const { json } = await step("change", { revision: 1, ...change });
+    expect([json.data.reason, json.statusMessage]).toEqual(["taken", message]);
+  });
+
+  it("the free tables for a change are those for its own length", async () => {
+    shopware.answers[`${PLUGIN}/free-tables`] = () => ({ suggestedTableIds: [], freeTables: [] });
+    await call("GET", `/api/reservations/free-tables?reservation=${ID}&people=5&change=1`, { branch: NORD });
+    expect(shopware.search).toBe(`?people=5&reservationId=${ID}&step=change`);
   });
 
   it("the settings say when the plugin has no book, or it is off", async () => {

@@ -45,7 +45,8 @@ const cards = useTemplateRef<{ $props: { reservation: Reservation }; focus: () =
 const DONE: Record<ReservationStep, (r: Reservation) => string> = {
   seat: (r) => `${r.name} sitzt an ${tablesLabel(r.tables)}.`,
   free: (r) => `${tablesLabel(r.tables)} ist wieder frei (${r.name}).`,
-  move: (r) => `${r.name}: jetzt ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}.`,
+  change: (r) =>
+    `Geändert: ${r.name}, ${personsLabel(r.people)}, ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}.`,
   "no-show": (r) =>
     r.phase === "noShow"
       ? `${r.name} ist nicht gekommen, der Tisch ist wieder frei.`
@@ -77,7 +78,7 @@ async function run(
 }
 
 /** The sheet with another table or time. */
-const sheet = shallowRef<{ reservation: Reservation; step: "move" | "seat"; free?: FreeTables; why?: string } | null>(
+const sheet = shallowRef<{ reservation: Reservation; step: "change" | "seat"; free?: FreeTables; why?: string } | null>(
   null,
 );
 const cancelling = shallowRef<Reservation | null>(null);
@@ -89,9 +90,9 @@ async function tap(reservation: Reservation, name: ReservationStep) {
     askCancel.value = true;
     return;
   }
-  if (name === "move") {
+  if (name === "change") {
     done.value = null;
-    sheet.value = { reservation, step: "move" };
+    sheet.value = { reservation, step: "change" };
     return;
   }
   const result = await run(reservation, name);
@@ -155,7 +156,7 @@ async function confirmCancel() {
         ref="doneLine"
         role="status"
         tabindex="-1"
-        :class="done && 'rounded-lg bg-success/10 px-4 py-2 text-base font-medium text-success'"
+        :class="done && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'"
       >
         {{ done?.message }}
       </p>
@@ -273,7 +274,7 @@ async function confirmCancel() {
       </nav>
     </template>
 
-    <ReservationTableSheet
+    <ReservationSheet
       v-if="sheet"
       :key="sheet.reservation.id"
       v-bind="sheet"

@@ -159,7 +159,7 @@ export interface RoomPlan {
 }
 
 /** What the staff does with a reservation; the plugin names the ones that are possible. */
-export type ReservationStep = "seat" | "free" | "move" | "no-show" | "cancel";
+export type ReservationStep = "seat" | "free" | "change" | "no-show" | "cancel";
 
 /** Where a reservation stands at this moment (table: server/utils/reservations.ts). */
 export type ReservationPhase =

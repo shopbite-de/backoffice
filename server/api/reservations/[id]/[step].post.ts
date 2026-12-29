@@ -1,23 +1,34 @@
 import { z } from "zod";
 import type { Reservation } from "#shared/types/backoffice";
-import type { ReservationRow } from "../../../utils/reservations";
+import type { RefusalWords, ReservationRow } from "../../../utils/reservations";
 
-const Step = z.enum(["seat", "free", "move", "no-show", "cancel"]);
+const Step = z.enum(["seat", "free", "change", "no-show", "cancel"]);
 const Revision = z.number().int().min(1);
-const TableIds = z.array(ReservationId).min(1).max(20, "Höchstens 20 Tische.");
+const { tableIds, ...details } = ReservationFields;
 const BODIES = {
-  seat: z.strictObject({ revision: Revision, tableIds: TableIds.optional() }),
-  move: z
-    .strictObject({
-      revision: Revision,
-      startsAt: z.iso.datetime({ offset: true }).optional(),
-      tableIds: TableIds.optional(),
-    })
-    .refine((b) => b.startsAt || b.tableIds, "Bitte eine andere Zeit oder einen anderen Tisch wählen."),
+  seat: z.strictObject({ revision: Revision, tableIds: tableIds.optional() }),
+  // what is left out stays as it is
+  change: z
+    .strictObject({ revision: Revision, ...details, tableIds })
+    .partial()
+    .required({ revision: true })
+    .refine((b) => Object.keys(b).length > 1, "Es ist noch nichts geändert."),
   free: z.strictObject({ revision: Revision }),
   "no-show": z.strictObject({ revision: Revision }),
   cancel: z.strictObject({ revision: Revision }),
 };
+
+/** Why a change is refused for its table; without `tableIds` it is the one the reservation has. */
+function changeWords(body: { startsAt?: string; tableIds?: string[] }): RefusalWords {
+  const NO_TABLE = "Am bisherigen Tisch sind zu wenige Plätze für so viele Personen.";
+  if (body.tableIds) return { NO_TABLE };
+  return {
+    NO_TABLE,
+    TABLE_TAKEN: body.startsAt
+      ? "Zu dieser Zeit ist der bisherige Tisch schon vergeben."
+      : "Mit so vielen Personen dauert der Besuch länger, und danach ist der Tisch schon vergeben.",
+  };
+}
 
 /**
  * One step of a reservation. `revision` is the one the person saw: the plugin answers a repeated step with the present
@@ -29,7 +40,8 @@ export default defineEventHandler(async (event): Promise<Reservation> => {
   if (!id.success || !step.success) throw createError({ statusCode: 404, statusMessage: "Das gibt es nicht." });
   const body = await readValidBody(event, BODIES[step.data]);
   const channel = await currentSalesChannel(event);
+  const words = step.data === "change" ? changeWords(body as Parameters<typeof changeWords>[0]) : undefined;
   const path = `/${id.data}/${step.data}`;
-  const row = await reservationApi<ReservationRow>(event, channel, path, { method: "POST", body });
+  const row = await reservationApi<ReservationRow>(event, channel, path, { method: "POST", body }, words);
   return toReservation(row, Date.now(), channel.timeZone);
 });

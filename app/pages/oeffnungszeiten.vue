@@ -230,7 +230,7 @@ async function removeHoliday(h: Holiday) {
             >
               <p class="font-medium">{{ reservationsTitle(h) }}</p>
               <p class="text-sm pointer-coarse:text-base">
-                Nichts wird von selbst storniert. Bitte anrufen, stornieren oder verschieben können Sie unter
+                Nichts wird von selbst storniert. Bitte anrufen, stornieren oder ändern können Sie unter
                 „Reservierungen“.
               </p>
               <ul class="divide-y divide-warning-border/40">

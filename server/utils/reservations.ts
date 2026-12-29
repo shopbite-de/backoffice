@@ -25,20 +25,20 @@ import type { SalesChannel } from "./salesChannel";
  * Where a reservation stands (`phaseOf`), first match, and the steps in the order of the buttons. A step shows only when
  * the plugin names it too; `main` of them are always visible (`shared/utils/reservations.ts`), the others behind "Mehr":
  *
- * | state     | and now                            | phase     | said                            | steps, the likely one first |
- * | --------- | ---------------------------------- | --------- | ------------------------------- | --------------------------- |
- * | confirmed | more than an hour before the start | expected  |                                 | seat*, move, cancel         |
- * | confirmed | less than an hour before           | expected  | "In 25 Min."                    | seat, move, cancel          |
- * | confirmed | from the start on                  | due       | "Jetzt erwartet"                | seat, move, no-show, cancel |
- * | confirmed | 10 minutes after the start         | late      | "Seit 20 Min. überfällig"       | seat, no-show, move, cancel |
- * | confirmed | after the planned end              | missed    | "Zeit vorbei, nicht abgehakt"   | no-show, seat, move, cancel |
- * | seated    | until the planned end              | seated    | "Am Tisch bis etwa 21:00"       | free, move, no-show         |
- * | seated    | up to 3 hours after it             | over      | "Länger als geplant (21:00)"    | free, move, no-show         |
- * | seated    | later, nobody has said they left   | gone      | "War da"                        |                             |
- * | seated    | freed                              | gone      | "Gegangen um 20:50"             |                             |
- * | no_show   |                                    | noShow    | "Nicht gekommen"                | seat                        |
- * | cancelled |                                    | cancelled | "Storniert"                     |                             |
- * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names      |
+ * | state     | and now                            | phase     | said                             | steps, the likely one first   |
+ * | --------- | ---------------------------------- | --------- | -------------------------------- | ----------------------------- |
+ * | confirmed | more than an hour before the start | expected  |                                  | seat*, change, cancel         |
+ * | confirmed | less than an hour before           | expected  | "In 25 Min."                     | seat, change, cancel          |
+ * | confirmed | from the start on                  | due       | "Jetzt erwartet"                 | seat, change, no-show, cancel |
+ * | confirmed | 10 minutes after the start         | late      | "Seit 20 Min. überfällig"        | seat, no-show, change, cancel |
+ * | confirmed | after the planned end              | missed    | "Zeit vorbei, nicht abgehakt"    | no-show, seat, change, cancel |
+ * | seated    | until the planned end              | seated    | "Am Tisch bis etwa 21:00"        | free, change, no-show         |
+ * | seated    | up to 3 hours after it             | over      | "Länger als geplant (21:00)"     | free, change, no-show         |
+ * | seated    | later, nobody has said they left   | gone      | "War da"                         |                               |
+ * | seated    | freed                              | gone      | "Gegangen um 20:50"              |                               |
+ * | no_show   |                                    | noShow    | "Nicht gekommen"                 | seat                          |
+ * | cancelled |                                    | cancelled | "Storniert"                      |                               |
+ * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names         |
  *
  * `*` `seat` is left out more than 12 hours before the start: a wrong tap there takes the table until somebody takes it
  * back. The 3 hours are the plugin's own, after which it no longer says `stillSeated`.
@@ -63,16 +63,16 @@ const SEAT_FROM = 12 * 60 * MINUTE;
 const STILL_SEATED = 3 * 60 * MINUTE;
 
 const STEPS: Record<ReservationPhase, ReservationStep[]> = {
-  expected: ["seat", "move", "cancel"],
-  due: ["seat", "move", "no-show", "cancel"],
-  late: ["seat", "no-show", "move", "cancel"],
-  missed: ["no-show", "seat", "move", "cancel"],
-  seated: ["free", "move", "no-show"],
-  over: ["free", "move", "no-show"],
+  expected: ["seat", "change", "cancel"],
+  due: ["seat", "change", "no-show", "cancel"],
+  late: ["seat", "no-show", "change", "cancel"],
+  missed: ["no-show", "seat", "change", "cancel"],
+  seated: ["free", "change", "no-show"],
+  over: ["free", "change", "no-show"],
   gone: [],
   noShow: ["seat"],
   cancelled: [],
-  other: ["seat", "free", "move", "no-show", "cancel"],
+  other: ["seat", "free", "change", "no-show", "cancel"],
 };
 
 /** Of the plugin's answers only what is used here. Moments are ISO 8601 with an offset. */
@@ -456,7 +456,10 @@ interface PluginMeta extends Partial<FreeAnswer> {
   present?: RoomPlan;
 }
 
-export function reservationProblem(error: unknown, now: number, timeZone: string) {
+/** Other words for a refusal, by the plugin's code, where the usual ones are wrong. */
+export type RefusalWords = Partial<Record<keyof typeof REFUSALS, string>>;
+
+export function reservationProblem(error: unknown, now: number, timeZone: string, words: RefusalWords = {}) {
   const { statusCode, cause } = error as { statusCode?: number; cause?: unknown };
   const refuse = (
     reason: ReservationRefusal["reason"],
@@ -468,9 +471,11 @@ export function reservationProblem(error: unknown, now: number, timeZone: string
   }
   const { code = "", meta } = (shopwareError(cause) ?? {}) as { code?: string; meta?: PluginMeta };
   if (code === "SHOPBITE__RESERVATIONS_OFF") return refuse("off", "Reservierungen sind ausgeschaltet.");
-  const known = REFUSALS[code.replace("SHOPBITE__RESERVATION_", "")];
+  const name = code.replace("SHOPBITE__RESERVATION_", "");
+  const known = REFUSALS[name];
   if (!known || !code.startsWith("SHOPBITE__RESERVATION_")) return error;
-  const [reason, message] = known;
+  const [reason, usual] = known;
+  const message = words[name] ?? usual;
   const reservation = meta?.reservation && toReservation(meta.reservation, now, timeZone);
   switch (reason) {
     case "invalid":
@@ -505,16 +510,33 @@ export async function reservationApi<T>(
   channel: SalesChannel,
   path: string,
   options: Parameters<typeof adminApi>[2] = {},
+  words?: RefusalWords,
 ): Promise<T> {
   try {
     return await adminApi<T>(event, `/_action/shopbite/reservations/${channel.id}${path}`, options);
   } catch (error) {
-    throw reservationProblem(error, Date.now(), channel.timeZone);
+    throw reservationProblem(error, Date.now(), channel.timeZone, words);
   }
 }
 
 /** Of reservations, rooms and tables. */
 export const ReservationId = z.string().regex(/^[0-9a-f]{32}$/);
+const optionalText = (max: number, message: string) =>
+  z
+    .string()
+    .trim()
+    .max(max, message)
+    .nullable()
+    .transform((text) => text || null);
+/** What a reservation is made of, for a new entry and a change. */
+export const ReservationFields = {
+  people: z.number("Bitte die Personenzahl wählen.").int().min(1).max(500, "Höchstens 500 Personen."),
+  startsAt: z.iso.datetime({ offset: true, message: "Bitte eine Uhrzeit wählen." }),
+  name: z.string().trim().min(1, "Bitte einen Namen eintragen.").max(100, "Der Name ist zu lang."),
+  phone: optionalText(40, "Die Telefonnummer ist zu lang, höchstens 40 Zeichen."),
+  note: optionalText(200, "Die Notiz ist zu lang, höchstens 200 Zeichen."),
+  tableIds: z.array(ReservationId).min(1).max(20, "Höchstens 20 Tische."),
+};
 /** Anything but a day is no day: then it is today's. */
 export const ReservationDayQuery = z.object({
   day: z.iso
