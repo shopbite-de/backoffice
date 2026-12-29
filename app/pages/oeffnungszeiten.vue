@@ -72,7 +72,11 @@ const period = (h: Holiday) =>
   h.start === h.end ? fmt.format(day(h.start)) : `${fmtShort.format(day(h.start))} bis ${fmt.format(day(h.end))}`;
 const isPast = (h: Holiday) => h.end < today;
 
+/** The holiday is entered, but the list with its orders did not come: stays until the next try. */
+const unchecked = ref<string | null>(null);
+const session = useAuthState();
 async function addHoliday() {
+  unchecked.value = null;
   const start = newStart.value;
   const end = newEnd.value || start;
   if (end < start) {
@@ -88,7 +92,15 @@ async function addHoliday() {
   if (ok) {
     newEnd.value = "";
     await refreshHolidays();
-    if (holidays.value?.find((h) => h.id === added)?.orders?.length)
+    const entered = holidays.value?.find((h) => h.id === added);
+    // the list shows an entered day whose orders could not be read by itself
+    if (!entered) {
+      const mayReadOrders = session.value?.loggedIn && session.value.capabilities.includes("orders");
+      saves.set("holiday", null);
+      unchecked.value = mayReadOrders
+        ? "Eingetragen. Ob es schon Bestellungen gibt, konnte nicht geprüft werden. Bitte die Seite neu laden."
+        : "Eingetragen. Die Liste konnte nicht neu geladen werden. Bitte die Seite neu laden.";
+    } else if (entered.orders?.length)
       saves.set("holiday", {
         kind: "saved",
         message: "Eingetragen. Es gibt schon Bestellungen, sie stehen in der Liste.",
@@ -98,6 +110,7 @@ async function addHoliday() {
 const ordersTitle = (h: HolidayWithOrders) =>
   `Für ${h.start === h.end ? "diesen Tag" : "diese Tage"} gibt es schon ${h.orders!.length === 1 ? "1 Bestellung" : `${h.orders!.length} Bestellungen`}`;
 async function removeHoliday(h: Holiday) {
+  unchecked.value = null;
   await saves.run("holiday", () => api(`/api/holidays/${h.id}`, { method: "DELETE" }), "Schließtag entfernt");
   await refreshHolidays();
 }
@@ -210,6 +223,15 @@ async function removeHoliday(h: Holiday) {
         </div>
         <Button type="submit"><Plus aria-hidden="true" />Eintragen</Button>
         <SaveStatus class="basis-full" :state="saves.state('holiday')" />
+        <!-- in the DOM from the start, so that screen readers announce the text -->
+        <div role="status" class="basis-full">
+          <p
+            v-if="unchecked"
+            class="rounded-lg border border-warning-border bg-warning px-3 py-2 font-medium text-warning-foreground"
+          >
+            {{ unchecked }}
+          </p>
+        </div>
       </form>
     </section>
   </div>
