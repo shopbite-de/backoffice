@@ -178,8 +178,10 @@ async function confirmCancel() {
 }
 
 // what is due today is counted above; which list an order is in: table in shared/utils/orderLists.ts
-const today = computed(() => (orders.value ?? []).filter((o) => !o.preorder?.later));
-const waiting = computed(() => today.value.filter(isWaiting));
+const today = computed(() => (orders.value ?? []).filter(countsToday));
+// with what is left from yesterday
+const current = computed(() => (orders.value ?? []).filter((o) => !o.preorder?.later));
+const waiting = computed(() => current.value.filter(isWaiting));
 const laterDays = computed(() => {
   const days = new Map<string, { label: string; orders: OrderSummary[] }>();
   // the server has sorted them, the next day first
@@ -208,7 +210,8 @@ const grouped = computed(() =>
   GROUPS.map((g) => ({
     ...g,
     title: ORDER_STATUS[g.status],
-    orders: g.status === "neu" ? (orders.value ?? []).filter(isNew) : today.value.filter((o) => o.status === g.status),
+    orders:
+      g.status === "neu" ? (orders.value ?? []).filter(isNew) : current.value.filter((o) => o.status === g.status),
   })).filter((g) => g.orders.length || g.status === "neu"),
 );
 // the two active groups side by side on a wide tablet (kitchen board), the rest below

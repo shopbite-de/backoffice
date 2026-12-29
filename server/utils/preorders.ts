@@ -14,8 +14,14 @@ import type { ShopwareOrder } from "./orders";
  * A receipt that has printed before (somebody opened the order again) and is due again counts as waiting: the printer
  * prints it once more. The page then says "Gedruckt um …" as well, and never that no receipt has printed.
  *
- * The day an order is due is that of the wished moment, or the day it was placed on when that is missing, unreadable or
- * earlier. "Heute" shows the orders due today, later ones are in the list of later days, earlier ones are gone.
+ * The day an order is due (`dueDay`). "Heute" shows the orders due today, later ones are in the list of later days;
+ * what stays of yesterday's: table in leftOrders.ts.
+ *
+ * | wished moment         | print time            | due                                                    |
+ * | --------------------- | --------------------- | ------------------------------------------------------ |
+ * | readable              | any                   | its day, the day it was placed on when that is later   |
+ * | missing or unreadable | readable              | the day the receipt prints, or was placed on, likewise |
+ * | missing or unreadable | missing or unreadable | the day it was placed on                               |
  *
  * What is said of the receipt (`receiptOf`), by what the printer does. "Requested" is a "Jetzt drucken" of the last 24
  * hours without a print since; older ones the printer forgets.
@@ -110,11 +116,25 @@ export const midnightOf = (now: number, timeZone: string) => instantOf(dayOf(now
 /** "2027-01-02" of `dayOf` */
 const dateOf = (day: number) => new Date(day).toISOString().slice(0, 10);
 
+export const UNFINISHED = ["open", "in_progress"];
+export const isUnfinished = (order: Pick<OrderFacts, "stateMachineState">) =>
+  UNFINISHED.includes(order.stateMachineState.technicalName);
+
+/** The moment that says the day an order is due, null = the one it was placed at. */
+const dueMoment = (fields: OrderFacts["customFields"]) => momentOf(fields?.[WISHED_AT]) ?? momentOf(fields?.[PRINT_AT]);
+
 /** The day an order is due, as `dayOf` gives it, to compare with that of now. */
 export function dueDay(order: { orderDateTime: string; customFields: OrderFacts["customFields"] }, timeZone: string) {
   const placed = dayOf(Date.parse(order.orderDateTime), timeZone);
-  const wishedAt = momentOf(order.customFields?.[WISHED_AT]);
-  return wishedAt === null ? placed : Math.max(placed, dayOf(wishedAt, timeZone));
+  const dueAt = dueMoment(order.customFields);
+  return dueAt === null ? placed : Math.max(placed, dayOf(dueAt, timeZone));
+}
+
+/** The day an unfinished order was due when that is over, null for every other one. */
+export function leftFrom(order: { orderDateTime: string } & OrderFacts, now: number, timeZone: string): string | null {
+  const day = dueDay(order, timeZone);
+  // `day` is a wall clock already
+  return isUnfinished(order) && day < dayOf(now, timeZone) ? dayLabel(day, "UTC") : null;
 }
 
 /** What the browser shows of an order that was placed on an earlier day than it is due; null for every other one. */
@@ -125,13 +145,13 @@ export function preorderOf(
 ): Preorder | null {
   const placedAt = Date.parse(order.orderDateTime);
   const wishedAt = momentOf(order.customFields?.[WISHED_AT]);
-  if (wishedAt === null || dayOf(wishedAt, timeZone) <= dayOf(placedAt, timeZone)) return null;
-  const day = dayOf(wishedAt, timeZone);
+  const day = dueDay(order, timeZone);
+  if (day <= dayOf(placedAt, timeZone)) return null;
   return {
     later: day > dayOf(now, timeZone),
     day: dateOf(day),
-    dayLabel: dayLabel(wishedAt, timeZone),
-    time: timeLabel(wishedAt, timeZone),
+    dayLabel: dayLabel(day, "UTC"),
+    time: wishedAt === null ? null : timeLabel(wishedAt, timeZone),
     placed: momentLabel(placedAt, timeZone),
   };
 }
@@ -202,16 +222,19 @@ export function assertAsAsked(...tap: Parameters<typeof refusalOf>) {
   throw createError({ statusCode: 409, statusMessage: refusal.message, data: { askAgain: refusal.askAgain } });
 }
 
+const sinceFilter = (field: string, now: number) => ({
+  type: "range",
+  field: `customFields.${field}`,
+  parameters: { gte: dateOf(now - 6 * DAY) },
+});
 /**
  * A filter for Shopware that lets orders through that are wished today or later. Only to keep the answer small, never to
  * decide: six days of room cover every offset a moment can be written with, whether Shopware compares it as text or
  * (once the plugin defines the field) as a date. Unreadable values may come through or not.
  */
-export const wishedFilter = (now: number) => ({
-  type: "range",
-  field: `customFields.${WISHED_AT}`,
-  parameters: { gte: dateOf(now - 6 * DAY) },
-});
+export const wishedFilter = (now: number) => sinceFilter(WISHED_AT, now);
+/** The same for orders whose receipt prints today or later: an unreadable wished moment may not come through above. */
+export const printFilter = (now: number) => sinceFilter(PRINT_AT, now);
 
 /**
  * All orders in the order they are shown (lists: shared/utils/orderLists.ts): new ones and those of today with the
@@ -223,7 +246,7 @@ export function sortForDisplay(orders: { order: ShopwareOrder; summary: OrderSum
   const placed = ({ order }: (typeof orders)[number]) => Date.parse(order.orderDateTime);
   const dueAt = (entry: (typeof orders)[number]) =>
     Math.max(placed(entry), momentOf(entry.order.customFields?.[PRINT_AT]) ?? 0);
-  const wishedAt = (entry: (typeof orders)[number]) => momentOf(entry.order.customFields?.[WISHED_AT]) ?? 0;
+  const wishedAt = (entry: (typeof orders)[number]) => dueMoment(entry.order.customFields) ?? 0;
   return [...orders]
     .sort(
       (a, b) =>

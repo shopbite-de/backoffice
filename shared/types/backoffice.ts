@@ -31,6 +31,8 @@ export interface OrderSummary {
   printedAt: string | null;
   /** null = an order for the day it was placed on */
   preorder: Preorder | null;
+  /** due on an earlier day and not finished: that day, "Freitag, 1. Januar"; not counted in today */
+  leftFrom: string | null;
   /** null = nothing to say but the two times above */
   receipt: OrderReceipt | null;
 }
@@ -43,8 +45,8 @@ export interface Preorder {
   day: string;
   /** "Samstag, 2. Januar" */
   dayLabel: string;
-  /** "18:30" */
-  time: string;
+  /** "18:30", null = the wished moment cannot be read, and the day is that of the receipt */
+  time: string | null;
   /** when it was placed, "Donnerstag, 31. Dezember um 19:04 Uhr" */
   placed: string;
 }

@@ -38,6 +38,7 @@ function order(customer: string, change: Partial<OrderSummary> = {}): OrderSumma
     printRequestedAt: null,
     printedAt: null,
     preorder: null,
+    leftFrom: null,
     receipt: null,
     ...change,
   };
@@ -186,6 +187,40 @@ describe("Heute", () => {
     await click("Stornieren Nr-Anna");
     expect(question()).toContain("Der Bon ist schon einmal gedruckt und druckt noch einmal");
     expect(question()).not.toContain("kein Bon");
+  });
+
+  it("an order left from yesterday is in one list, named with its day, and not counted as one of today", async () => {
+    const leftFrom = "Freitag, 1. Januar";
+    const preorder = { ...dueToday, day: "2027-01-01", dayLabel: leftFrom };
+    await visit(
+      order("Anna", { leftFrom }),
+      order("Berta", { leftFrom, status: "in_arbeit", preorder }),
+      order("Clara", { status: "in_arbeit" }),
+      order("Dora", { leftFrom, receipt: { state: "waiting", text: "Bon druckt heute um 17:00 Uhr" } }),
+    );
+    expect(section("Neu")).toContain("Neu (1)");
+    expect(section("Neu")).toMatch(/Von gestern, Freitag, 1\. Januar ?Anna/);
+    expect(section("In Arbeit")).toContain("In Arbeit (2)");
+    expect(section("In Arbeit")).toContain("Abholung am Freitag, 1. Januar um 18:30 Uhr");
+    expect(section("Vorbestellt für heute")).toContain("Dora");
+    for (const customer of ["Anna", "Berta", "Clara", "Dora"])
+      expect(page.findAll("li p").filter((p) => p.text() === customer)).toHaveLength(1);
+    expect(page.text().match(/Von gestern/g)).toHaveLength(3);
+    expect(squash(page.text())).toContain("1 Bestellung · 10,00");
+    await expectNew(1);
+    await click("Fertig Nr-Berta");
+    expect(server.sent).toEqual([{ path: "/api/orders/Berta/status", body: { status: "fertig" } }]);
+  });
+
+  it("a later order whose wished moment cannot be read claims no time", async () => {
+    const preorder = { ...saturday, time: null };
+    await visit(
+      order("Anna", { preorder, receipt: waits, wishedTime: null }),
+      order("Berta", { preorder, status: "storniert" }),
+    );
+    expect(section("Samstag, 2. Januar")).toContain("Wunschzeit nicht lesbar");
+    expect(section("Samstag, 2. Januar")).toContain("Storniert · Nr. Nr-Berta");
+    expect(section("Samstag, 2. Januar")).not.toContain("null");
   });
 
   it('"Jetzt drucken" on a waiting order says that it still waited, on others nothing', async () => {
@@ -357,6 +392,25 @@ describe("the bell", () => {
     await visit(waiting({ receipt: overdue }), order("Berta"));
     await read(waiting({ receipt: overdue }), order("Berta"));
     expect(rings()).toBe(0);
+  });
+
+  it("does not ring when the day changes, but for an order that came right before", async () => {
+    const list = (leftFrom: string | null, later: boolean) => [
+      order("Anna", { leftFrom }),
+      order("Berta", { leftFrom, status: "in_arbeit" }),
+      order("Clara", { preorder: { ...saturday, later }, receipt: waits }),
+      order("Dora", { preorder: { ...saturday, later }, status: "in_arbeit" }),
+    ];
+    await visit(...list(null, true));
+    const leftFrom = "Freitag, 1. Januar";
+    await read(...list(leftFrom, false));
+    // the limit has passed
+    await read(...list(null, false).slice(2));
+    // the hours were read anew, and it has not
+    await read(...list(leftFrom, false));
+    expect(rings()).toBe(0);
+    await read(...list(leftFrom, false), order("Emma", { leftFrom }));
+    expect(rings()).toBe(1);
   });
 
   // one order in two lists after another: every pair of the second table

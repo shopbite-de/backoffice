@@ -29,6 +29,7 @@ import type { OrderSummary } from "#shared/types/backoffice";
  * | waiting              | still waits, done, cancelled                         | no    |
  * | in progress, done, cancelled | "Neu": somebody opened it again              | yes   |
  * | "Neu"                | anything                                             | no    |
+ * | anything             | the same on the next day, then left from yesterday   | no    |
  * | anything             | gone; back again it is compared with what it was     | no    |
  *
  * What ringing does. Sound is per device (localStorage), and browsers allow it only after a tap or key on the page:
