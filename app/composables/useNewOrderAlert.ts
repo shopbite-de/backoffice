@@ -34,7 +34,8 @@ import type { OrderSummary } from "#shared/types/backoffice";
  * | anything             | gone; back again it is compared with what it was     | no    |
  *
  * "Standing by" (`standsBy`): it waits for its print time, or that has passed and the printer is probably still off. A
- * printer that is switched on before the shop opens prints then, and nobody has to hear that.
+ * printer that is switched on before the shop opens, or within ten minutes after it, prints then, and nobody has to hear
+ * that.
  *
  * An order that rang too early, because the hours could not be read, stands by again once they can, and rings a second
  * time with its warning: the first one was heard by nobody.

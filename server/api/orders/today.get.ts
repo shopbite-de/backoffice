@@ -16,8 +16,6 @@ export default defineEventHandler(async (event): Promise<OrderSummary[]> => {
   // placed today, on the clock of the branch where today began first, or wished for today or later
   const midnight = Math.min(...channels.map((c) => midnightOf(now, c.timeZone)));
   const withYesterday = await branchesWithYesterday(event, channels, now);
-  // what is left of the time the list waits for hours and lead times
-  const waitMs = LIST_WAIT_MS - (Date.now() - now);
   const orders = await searchOrders(
     event,
     channels.map((c) => c.id),
@@ -41,7 +39,7 @@ export default defineEventHandler(async (event): Promise<OrderSummary[]> => {
       withYesterday.some((c) => c.id === order.salesChannelId),
     ),
   );
-  const printers = await printersOnAt(event, channels, listed, now, waitMs);
+  const printers = await printersOnAt(event, channels, listed, now);
   return sortForDisplay(
     listed.map((order) => {
       const onAt = printers.get(order.id) ?? null;

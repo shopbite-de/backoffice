@@ -1,5 +1,5 @@
 import type { H3Event } from "h3";
-import { recentSchedule } from "./branchHours";
+import { recentLeadTimes, recentSchedule } from "./branchHours";
 import { DAY, dayOf, instantOf, MINUTE, servicesFrom, type Schedule } from "./orderingPause";
 import { dueDay, isUnfinished, UNFINISHED } from "./preorders";
 import type { ShopwareOrder } from "./orders";
@@ -61,15 +61,17 @@ export function limitOf(day: number, schedule: Schedule | null, timeZone: string
 
 /** The branches whose unfinished orders of yesterday are still shown, by the first table. */
 export async function branchesWithYesterday(event: H3Event, channels: SalesChannel[], now: number) {
-  const open = await Promise.all(
-    channels.map(async (channel) => {
-      const { timeZone } = channel;
-      const yesterday = dayOf(now, timeZone) - DAY;
-      if (now >= instantOf(yesterday + DAY + LATEST, timeZone)) return false;
-      return now < limitOf(yesterday, await recentSchedule(event, channel), timeZone);
-    }),
-  );
-  return channels.filter((_, i) => open[i]);
+  const isMorning = ({ timeZone }: SalesChannel) => now < instantOf(dayOf(now, timeZone) + LATEST, timeZone);
+  if (!channels.some(isMorning)) return [];
+  // for all branches and with the lead times, which the receipts may need next: one after the other they take twice as long
+  const [schedules] = await Promise.all([
+    Promise.all(channels.map((channel) => recentSchedule(event, channel))),
+    Promise.all(channels.map((channel) => recentLeadTimes(event, channel))),
+  ]);
+  return channels.filter((channel, i) => {
+    const { timeZone } = channel;
+    return isMorning(channel) && now < limitOf(dayOf(now, timeZone) - DAY, schedules[i]!, timeZone);
+  });
 }
 
 /** Lets through what was placed yesterday and is not finished: a day's orders at most, however many old ones are open. */

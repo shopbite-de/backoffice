@@ -987,7 +987,39 @@ describe("a receipt that is due before the printer is switched on", () => {
     warn.mockRestore();
   });
 
-  it("in the morning the hours and then the lead times hold up the list for 3 seconds together", async () => {
+  // "waiting" and "off" never ring (the bell in test/nuxt/preorders.test.ts), "overdue" does
+  it.each([
+    [2_900, 300],
+    [1_600, 1_500],
+    [300, 2_900],
+  ])("hours after %i ms and lead times after %i ms are both in time: never overdue", async (hoursMs, leadMs) => {
+    evening();
+    await at("2027-01-02T08:00+01:00");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+    for (const [path, ms] of [
+      [hoursPath(NORD), hoursMs],
+      [settings(NORD), leadMs],
+    ] as const) {
+      const answer = shopware.answers[path]!;
+      shopware.answers[path] = (body) => new Promise((resolve) => setTimeout(() => resolve(answer(body)), ms));
+    }
+    const states: unknown[] = [];
+    for (let poll = 0; poll < 5; poll++) {
+      const started = Date.now();
+      let waited: number | null = null;
+      const reading = heute().then((list) => ((waited = Date.now() - started), list));
+      for (let i = 0; i < 70 && waited === null; i++) {
+        await idle();
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      states.push((await reading).all[0]!.receipt!.state);
+      expect(waited).toBeLessThanOrEqual(3_100);
+      vi.setSystemTime(started + 20_000);
+    }
+    expect(states).toEqual(["off", "off", "off", "off", "off"]);
+  });
+
+  it("in the morning the hours and the lead times hold up the list for 3 seconds together", async () => {
     evening();
     await at("2027-01-02T08:00+01:00");
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
