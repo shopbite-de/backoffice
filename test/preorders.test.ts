@@ -682,7 +682,14 @@ describe("a receipt that is due before the printer is switched on", () => {
   const NIGHT = ["2027-01-02T00:30:00+01:00", "2027-01-01T06:00:00+01:00"] as const;
   // wished, print time, hours, holidays, lead time; the moment the printer should be on
   it.each<[string, readonly [string, string], Hours, string[], number, string]>([
-    ["opens at 17:00", EVENING, daily("17:00", "22:00"), [], 30, "2027-01-02T17:00:00+01:00"],
+    [
+      "opens at 17:00: ten minutes to switch it on",
+      EVENING,
+      daily("17:00", "22:00"),
+      [],
+      30,
+      "2027-01-02T17:10:00+01:00",
+    ],
     [
       "the kitchen has to start before the opening",
       ["2027-01-02T17:15:00+01:00", EVENING[1]],
@@ -691,6 +698,15 @@ describe("a receipt that is due before the printer is switched on", () => {
       45,
       "2027-01-02T15:30:00+01:00",
     ],
+    [
+      "the kitchen has to start within ten minutes after the opening",
+      ["2027-01-02T18:35:00+01:00", EVENING[1]],
+      daily("17:00", "22:00"),
+      [],
+      30,
+      "2027-01-02T17:05:00+01:00",
+    ],
+    ["opens at the print time", EVENING, daily("06:00", "22:00"), [], 30, "2027-01-02T06:10:00+01:00"],
     ["a closing day", EVENING, [[5, "17:00", "22:00"]], [], 30, "2027-01-02T18:30:00+01:00"],
     ["a holiday entered later", EVENING, daily("17:00", "22:00"), ["2027-01-02"], 30, "2027-01-02T18:30:00+01:00"],
     [
@@ -699,7 +715,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       [...daily("17:00", "22:00"), ...daily("11:30", "14:00")],
       [],
       30,
-      "2027-01-02T11:30:00+01:00",
+      "2027-01-02T11:40:00+01:00",
     ],
     [
       "wished after midnight, in the service of the day before",
@@ -707,7 +723,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       daily("18:00", "02:00"),
       [],
       30,
-      "2027-01-01T18:00:00+01:00",
+      "2027-01-01T18:10:00+01:00",
     ],
     [
       "the service of the night before has ended",
@@ -715,7 +731,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       daily("17:00", "02:00"),
       [],
       30,
-      "2027-01-02T17:00:00+01:00",
+      "2027-01-02T17:10:00+01:00",
     ],
     [
       "the same, entered as two rows",
@@ -723,7 +739,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       [...daily("17:00", "24:00"), ...daily("00:00", "02:00")],
       [],
       30,
-      "2027-01-02T17:00:00+01:00",
+      "2027-01-02T17:10:00+01:00",
     ],
     [
       "the day summer time begins",
@@ -731,7 +747,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       daily("17:00", "22:00"),
       [],
       30,
-      "2027-03-28T17:00:00+02:00",
+      "2027-03-28T17:10:00+02:00",
     ],
     [
       "the kitchen's hours in the night summer time begins",
@@ -747,7 +763,7 @@ describe("a receipt that is due before the printer is switched on", () => {
       daily("17:00", "22:00"),
       [],
       30,
-      "2027-10-31T17:00:00+01:00",
+      "2027-10-31T17:10:00+01:00",
     ],
     [
       "the kitchen's hours in the night winter time begins",
@@ -810,7 +826,7 @@ describe("a receipt that is due before the printer is switched on", () => {
     hours(null);
     lead(null);
     expect(await stateAt("2027-01-02T06:30+01:00")).toBe("off");
-    expect(await stateAt("2027-01-02T17:02+01:00")).toBe("overdue");
+    expect(await stateAt("2027-01-02T17:12+01:00")).toBe("overdue");
   });
 
   it("a person who may not read the lead times does not take them from the others", async () => {
@@ -821,7 +837,8 @@ describe("a receipt that is due before the printer is switched on", () => {
     };
     expect(await stateAt("2027-01-02T08:00:00+01:00")).toBe("overdue");
     shopware.answers[settings(NORD)] = allowed;
-    expect(await stateAt("2027-01-02T08:00:20+01:00")).toBe("off");
+    await at("2027-01-02T08:00:20+01:00", "theke");
+    expect((await heute()).all[0]!.receipt!.state).toBe("off");
   });
 
   it("hours and lead times that never come do not hold up the list for longer than 3 seconds", async () => {
@@ -853,8 +870,8 @@ describe("a receipt that is due before the printer is switched on", () => {
     };
     expect(await seen("2027-01-02T11:59:59+01:00")).toEqual(["off", "waiting"]);
     expect(await seen("2027-01-02T16:59:00+01:00")).toEqual(["off", "off"]);
-    // 11:01:01 in New York
-    expect(await seen("2027-01-02T17:01:01+01:00")).toEqual(["overdue", "overdue"]);
+    // 11:11:01 in New York
+    expect(await seen("2027-01-02T17:11:01+01:00")).toEqual(["overdue", "overdue"]);
   });
 
   it("orders of the same day are as before, and nobody asks for hours", async () => {
@@ -878,10 +895,10 @@ describe("a receipt that is due before the printer is switched on", () => {
   it.each<[string, string | null, string, boolean]>([
     ["printed at 06:00", "06:00:05", "06:00:10", true],
     ["printed when the printer was switched on at 16:00", "16:00:05", "20:00:00", true],
-    ["printed within a minute after the opening", "17:00:50", "17:00:55", true],
-    ["printed after the warning", "17:01:30", "17:01:35", false],
+    ["printed ten minutes after the opening", "17:10:50", "17:10:55", true],
+    ["printed after the warning", "17:11:30", "17:11:35", false],
     ["its time is not stored yet", null, "06:00:10", true],
-    ["its time was never stored, after the warning", null, "17:01:30", false],
+    ["its time was never stored, after the warning", null, "17:11:30", false],
   ])("in progress, %s: is told to the bell", async (_name, printedAt, seenAt, quiet) => {
     const at2 = (time: string) => new Date(`2027-01-02T${time}+01:00`).toISOString();
     const { customFields } = evening({ state: "in_progress" });
@@ -895,8 +912,99 @@ describe("a receipt that is due before the printer is switched on", () => {
     const lunch = place("2027-01-02T12:00:00+01:00");
     await at("2027-01-02T16:59:00+01:00");
     expect((await heute()).today).toEqual([lunch.orderNumber, early.orderNumber]);
-    await at("2027-01-02T17:01:01+01:00");
+    await at("2027-01-02T17:11:01+01:00");
     expect((await heute()).today).toEqual([early.orderNumber, lunch.orderNumber]);
+  });
+
+  it.each<[string, Fields]>([
+    ["is requested by hand", { [requested]: "2027-01-02T07:59:00.000Z" }],
+    ["has printed and was opened again", { [printed]: "2027-01-02T05:00:05.000Z" }],
+  ])("one that %s before the opening does not stand above newer orders", async (_name, fields) => {
+    const early = evening({ customFields: { [wished]: EVENING[0], [print]: EVENING[1], ...fields } });
+    const noon = place("2027-01-02T12:00:00+01:00");
+    await at("2027-01-02T12:05:00+01:00");
+    expect((await heute()).today).toEqual([noon.orderNumber, early.orderNumber]);
+  });
+
+  it.each<[string, () => string]>([
+    ["hours", () => hoursPath(NORD)],
+    ["lead times", () => settings(NORD)],
+  ])("a slow read of the %s that fails does not take away what a later one brought", async (_name, pathOf) => {
+    evening();
+    await at("2027-01-02T12:30+01:00");
+    const path = pathOf();
+    const good = shopware.answers[path]!;
+    let fail = () => {};
+    shopware.answers[path] = () => new Promise((_, reject) => (fail = () => reject(new FetchError("Shopware 503"))));
+    const slow = heute();
+    await idle();
+    shopware.answers[path] = good;
+    expect((await heute()).all[0]!.receipt!.state).toBe("off");
+    fail();
+    expect((await slow).all[0]!.receipt!.state).toBe("off");
+    expect((await heute()).all[0]!.receipt!.state).toBe("off");
+  });
+
+  it("a slow read that succeeds late does not bring back older hours", async () => {
+    evening();
+    await at("2027-01-02T12:30+01:00");
+    const old = shopware.answers[hoursPath(NORD)]!;
+    let deliver = () => {};
+    shopware.answers[hoursPath(NORD)] = (body) => new Promise((resolve) => (deliver = () => resolve(old(body))));
+    const slow = heute();
+    await idle();
+    // changed meanwhile: open since 11:00
+    hours(daily("11:00", "22:00"));
+    expect((await heute()).all[0]!.receipt!.state).toBe("overdue");
+    deliver();
+    expect((await slow).all[0]!.receipt!.state).toBe("overdue");
+    expect((await heute()).all[0]!.receipt!.state).toBe("overdue");
+  });
+
+  it.each<[string, number]>([
+    ["503", 503],
+    ["403", 403],
+  ])("a read that fails (%s) is in the log once a minute, not with every poll", async (_name, statusCode) => {
+    evening();
+    await at("2027-01-02T12:30:00+01:00");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    shopware.answers[settings(NORD)] = () => {
+      throw Object.assign(new FetchError(`Shopware ${statusCode}`), { statusCode });
+    };
+    const lines = () => warn.mock.calls.filter(([line]) => String(line).startsWith("[lead times]")).length;
+    for (const [time, count] of [
+      ["12:30:00", 1],
+      ["12:30:20", 1],
+      ["12:30:59", 1],
+      ["12:31:00", 2],
+    ] as const) {
+      vi.setSystemTime(new Date(`2027-01-02T${time}+01:00`));
+      const before = asked();
+      await heute();
+      expect([time, lines()]).toEqual([time, count]);
+      if (["12:30:20", "12:30:59"].includes(time)) expect(asked()).toBe(before);
+    }
+    warn.mockRestore();
+  });
+
+  it("in the morning the hours and then the lead times hold up the list for 3 seconds together", async () => {
+    evening();
+    await at("2027-01-02T08:00+01:00");
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+    const list = shopware.answers[hoursPath(NORD)]!;
+    shopware.answers[hoursPath(NORD)] = (body) =>
+      new Promise((resolve) => setTimeout(() => resolve(list(body)), 2_000));
+    shopware.answers[settings(NORD)] = () => new Promise(() => {});
+    let done = false;
+    const reading = heute().then((result) => ((done = true), result));
+    await idle();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await idle();
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await idle();
+    expect(done).toBe(true);
+    expect((await reading).all).toHaveLength(1);
   });
 
   it.each<["storniert" | "drucken", boolean, number]>([

@@ -9,12 +9,13 @@ import type { SalesChannel } from "./salesChannel";
  * The receipt of an order for another day is due early on that day (06:00), hours before most kitchens switch their
  * printer on. That is no fault, so nothing warns and nothing rings until the printer should be on (`printerOnAt`): when
  * the branch opens on the day the receipt is due, or when the kitchen has to start with the order, whichever is earlier,
- * and never before the print time.
+ * and never before the print time. The opening counts `SWITCHING_ON` later, the start of the kitchen does not: by then the
+ * receipt has to be there.
  *
  * | the branch on the day the receipt is due                      | it opens                          |
  * | ------------------------------------------------------------- | --------------------------------- |
- * | serves at the print time, also in a service of the day before | has opened                        |
- * | had a service on that day already, a lunch                    | has opened                        |
+ * | serves at the print time, also in a service of the day before | when that service began           |
+ * | had a service on that day already, a lunch                    | when that one began               |
  * | the same, but from 00:00: the end of the night before         | does not count, the next one does |
  * | serves later on that day                                      | at the first opening              |
  * | closing day, holiday, or only a night that is over            | not at all: the kitchen counts    |
@@ -35,6 +36,9 @@ import type { SalesChannel } from "./salesChannel";
 /** As long before the lead time as the plugin's `Preorder::PRINT_AHEAD_MINUTES`. */
 const KITCHEN = 60 * MINUTE;
 
+/** Many kitchens switch the printer on when they open, and it then needs up to 5 minutes until its first receipt. */
+const SWITCHING_ON = 10 * MINUTE;
+
 type Placed = Pick<ShopwareOrder, "orderDateTime" | "customFields" | "stateMachineState">;
 
 /** `leadMinutes`, `schedule`: null = could not be read. */
@@ -53,7 +57,7 @@ export function printerOnAt(
   const midnight = instantOf(day, timeZone);
   const openings = servicesOn(schedule, day)
     .filter(({ start, end }) => start > midnight || end > printAt)
-    .map(({ start }) => start);
+    .map(({ start }) => start + SWITCHING_ON);
   return Math.max(printAt, Math.min(wishedAt - leadMinutes * MINUTE - KITCHEN, ...openings));
 }
 
@@ -80,6 +84,7 @@ export async function printersOnAt(
   channels: SalesChannel[],
   orders: ShopwareOrder[],
   now: number,
+  waitMs: number,
 ): Promise<Map<string, number | null>> {
   const found = await Promise.all(
     channels.map(async (channel) => {
@@ -87,8 +92,8 @@ export async function printersOnAt(
       const due = orders.filter((order) => order.salesChannelId === id && matters(order, now, timeZone));
       if (!due.length) return [];
       const [schedule, leadTimes] = await Promise.all([
-        recentSchedule(event, channel),
-        recentLeadTimes(event, channel),
+        recentSchedule(event, channel, waitMs),
+        recentLeadTimes(event, channel, waitMs),
       ]);
       return due.map((order) => {
         const method = order.deliveries[0]?.shippingMethod?.id;
