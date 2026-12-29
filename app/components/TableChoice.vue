@@ -22,7 +22,7 @@ const several = props.choice.several;
 </script>
 
 <template>
-  <div role="group" :aria-labelledby="id" class="space-y-3" :aria-busy="choice.reading.value">
+  <div role="group" :aria-labelledby="id" class="@container space-y-3" :aria-busy="choice.reading.value">
     <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
       <p :id="id" class="text-base font-medium">Tisch</p>
       <div v-if="tables.length > 1" class="flex items-center gap-2">
@@ -36,7 +36,7 @@ const several = props.choice.several;
     <p v-else-if="choice.free.value && !tables.some((t) => t.fits)" class="font-medium">
       Kein einzelner freier Tisch passt für {{ personsLabel(people) }}. Bitte mehrere wählen, oder einen anderen Tisch.
     </p>
-    <div v-if="shown.length" class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+    <div v-if="shown.length" class="grid grid-cols-2 gap-2 @md:grid-cols-3">
       <Button
         v-for="table in shown"
         :key="table.id"
