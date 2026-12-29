@@ -199,7 +199,11 @@ describe("Heute", () => {
       order("Dora", { leftFrom, receipt: { state: "waiting", text: "Bon druckt heute um 17:00 Uhr" } }),
     );
     expect(section("Neu")).toContain("Neu (1)");
-    expect(section("Neu")).toMatch(/Von gestern, Freitag, 1\. Januar ?Anna/);
+    const label = page.findAll("p").find((p) => p.text().startsWith("Von gestern"))!;
+    expect(label.text()).toBe("Von gestern, Freitag, 1. Januar");
+    // across both columns of the head, not next to the payment
+    expect(label.classes()).toContain("col-span-2");
+    expect(squash(label.element.parentElement!.textContent)).toContain("10,00");
     expect(section("In Arbeit")).toContain("In Arbeit (2)");
     expect(section("In Arbeit")).toContain("Abholung am Freitag, 1. Januar um 18:30 Uhr");
     expect(section("Vorbestellt für heute")).toContain("Dora");
@@ -218,9 +222,13 @@ describe("Heute", () => {
       order("Anna", { preorder, receipt: waits, wishedTime: null }),
       order("Berta", { preorder, status: "storniert" }),
     );
-    expect(section("Samstag, 2. Januar")).toContain("Wunschzeit nicht lesbar");
+    expect(section("Samstag, 2. Januar")).toContain("Wunschtermin nicht lesbar, Bon geplant für Samstag, 2. Januar");
     expect(section("Samstag, 2. Januar")).toContain("Storniert · Nr. Nr-Berta");
     expect(section("Samstag, 2. Januar")).not.toContain("null");
+    // after "Jetzt drucken" it is under "Neu", with the time from the comment but no heading of a day
+    await read(order("Anna", { preorder, printRequestedAt: "2027-01-01T10:00:00.000Z" }));
+    expect(section("Neu")).toContain("Abholung um 18:30");
+    expect(section("Neu")).toContain("Wunschtermin nicht lesbar, Bon geplant für Samstag, 2. Januar");
   });
 
   it('"Jetzt drucken" on a waiting order says that it still waited, on others nothing', async () => {

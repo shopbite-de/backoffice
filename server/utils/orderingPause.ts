@@ -76,6 +76,10 @@ function minutesOf(time: string): number | null {
   return Number(match[2]) > 59 || minutes > 24 * 60 ? null : minutes;
 }
 
+/** A row that `servicesFrom` would leave out in silence says neither open nor closed. */
+export const isReadable = ({ dayOfWeek, openingTime, closingTime }: Interval) =>
+  [1, 2, 3, 4, 5, 6, 7].includes(dayOfWeek) && minutesOf(openingTime) !== null && minutesOf(closingTime) !== null;
+
 /** Midnight of the shop's day, as a wall clock. */
 export function dayOf(instant: number, timeZone: string): number {
   const wall = wallClock(instant, timeZone);

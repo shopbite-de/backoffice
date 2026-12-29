@@ -23,6 +23,8 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
   <Card :class="{ 'border-primary/50': isNew(order) }">
     <CardContent class="space-y-3">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4">
+        <!-- a row of its own: a long payment leaves the name little room -->
+        <p v-if="order.leftFrom" class="col-span-2 font-medium">Von gestern, {{ order.leftFrom }}</p>
         <div class="min-w-0">
           <p class="text-sm text-muted-foreground pointer-coarse:text-base">
             {{ order.preorder ? "Vorbestellung" : time(order.createdAt) }} · Nr. {{ order.number }}
@@ -32,7 +34,6 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
               ORDER_STATUS[order.status]
             }}</Badge>
           </p>
-          <p v-if="order.leftFrom" class="font-medium">Von gestern, {{ order.leftFrom }}</p>
           <p class="text-lg font-semibold">{{ order.customer }}</p>
         </div>
         <div class="text-right">
@@ -59,8 +60,9 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
         um
         {{ order.wishedTime }}
       </p>
-      <p v-else-if="order.preorder" class="flex items-center gap-2 font-medium">
-        <CalendarClock class="size-4 shrink-0" aria-hidden="true" />Wunschzeit nicht lesbar
+      <p v-if="order.preorder && !order.preorder.time" class="flex items-center gap-2 font-medium">
+        <CalendarClock class="size-4 shrink-0" aria-hidden="true" />Wunschtermin nicht lesbar, Bon geplant für
+        {{ order.preorder.dayLabel }}
       </p>
       <p v-if="order.preorder" class="text-sm text-muted-foreground pointer-coarse:text-base">
         Bestellt am {{ order.preorder.placed }}

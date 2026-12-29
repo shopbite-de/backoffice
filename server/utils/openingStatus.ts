@@ -28,7 +28,7 @@ import type { SalesChannel } from "./salesChannel";
  * | reading                                       | what the browser gets                                        |
  * | --------------------------------------------- | ------------------------------------------------------------ |
  * | hours and holidays                            | the status, and for how long it counts at most               |
- * | one of them failed, late or no such answer    | null, never "open"; the settings themselves are not affected |
+ * | one of them failed, late or no list of rows   | null, never "open"; the settings themselves are not affected |
  * | 401 (the login is over)                       | 401                                                          |
  *
  * It counts until the next moment that may change its text (opening, closing, the last order, midnight), at most
@@ -64,7 +64,8 @@ export async function loadSchedule(
     throw toH3Error(error);
   });
   // a page of a proxy, for example, with status 200: no hours would read as closed, no holidays as open
-  if (!Array.isArray(businessHours) || !Array.isArray(holidays))
+  const isList = (rows: unknown) => Array.isArray(rows) && rows.every((row) => row && typeof row === "object");
+  if (!isList(businessHours) || !isList(holidays))
     throw createError({ statusCode: 502, statusMessage: "Shopware ist gerade nicht erreichbar" });
   const day = (iso: string) => new Date(dayOf(Date.parse(iso), timeZone)).toISOString().slice(0, 10);
   return { hours: businessHours, holidays: holidays.map((h) => ({ start: day(h.start), end: day(h.end) })), timeZone };
