@@ -8,7 +8,14 @@ const TIMEOUT = 30_000;
 const SETTLE_MS = 800;
 
 /** What a step sends besides the revision. */
-export type StepChange = { startsAt?: string; tableIds?: string[] };
+export type StepChange = {
+  people?: number;
+  startsAt?: string;
+  name?: string;
+  phone?: string | null;
+  note?: string | null;
+  tableIds?: string[];
+};
 /**
  * `done`: the plugin has done it, or had already. `refused`: nothing was changed, `error` says why and is shown where
  * the person tapped. `unknown`: no answer, it may have been done. `blocked`: nothing was sent.
@@ -65,7 +72,7 @@ export type StepResult =
  * | in another order                     |                                                                              |
  * | the same step sent again             | the plugin answers with the present reservation: as answered                 |
  * | refused: somebody else was faster    | → settled; the present reservation takes its place, the message says so      |
- * | refused: a table is taken            | → idle; the page lets the person choose another one (`ReservationTableSheet`) |
+ * | refused: a table is taken            | → idle; the page lets the person choose another one (`ReservationSheet`)      |
  * | refused: it is gone                  | → idle, the day is read                                                      |
  * | no answer, or an outage              | → unknown, "vielleicht gespeichert"; a read that was sent before is dropped. |
  * |                                      | The next one that is answered says what is so, takes the message away and    |

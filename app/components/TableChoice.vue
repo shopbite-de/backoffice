@@ -14,10 +14,13 @@ const chosen = computed(() => tables.value.filter((t) => props.choice.selected.v
 const shown = computed(() => {
   if (props.choice.several.value || all.value) return tables.value;
   const first = tables.value.filter((t) => t.fits).slice(0, FEW);
-  return [...first, ...chosen.value.filter((t) => !first.includes(t))];
+  const { own, selected } = props.choice;
+  const present = (id: string) => own.value.some((t) => t.id === id) || selected.value.includes(id);
+  return [...first, ...tables.value.filter((t) => present(t.id) && !first.includes(t))];
 });
 const seats = computed(() => chosen.value.reduce((sum, t) => sum + t.maxPeople, 0));
 const stillSeated = computed(() => chosen.value.filter((t) => t.stillSeated));
+const ownLabel = computed(() => tablesLabel(props.choice.own.value));
 const several = props.choice.several;
 </script>
 
@@ -36,6 +39,18 @@ const several = props.choice.several;
     <p v-else-if="choice.free.value && !tables.some((t) => t.fits)" class="font-medium">
       Kein einzelner freier Tisch passt für {{ personsLabel(people) }}. Bitte mehrere wählen, oder einen anderen Tisch.
     </p>
+    <template v-if="choice.free.value">
+      <p v-if="tables.length && choice.ownState.value === 'taken'" class="font-medium">
+        Bisher {{ ownLabel }}, dafür nicht frei.
+      </p>
+      <p v-else-if="choice.ownState.value === 'hidden' && choice.isOwn()" class="font-medium">
+        Bleibt: {{ ownLabel }}.
+      </p>
+      <div v-else-if="choice.ownState.value === 'small' && !choice.isOwn()" class="space-y-2">
+        <p class="font-medium">Bisher {{ ownLabel }}, dort sind zu wenige Plätze.</p>
+        <Button variant="outline" size="lg" class="w-full" @click="choice.keepOwn()">Trotzdem dort lassen</Button>
+      </div>
+    </template>
     <div v-if="shown.length" class="grid grid-cols-2 gap-2 @md:grid-cols-3">
       <Button
         v-for="table in shown"
@@ -56,6 +71,7 @@ const several = props.choice.several;
             : `${table.minPeople} bis ${table.maxPeople} Personen`
         }}</span>
         <span v-if="table.stillSeated" class="text-sm font-medium">Gäste sitzen noch</span>
+        <span v-else-if="choice.own.value.some((t) => t.id === table.id)" class="text-sm font-medium">Bisher</span>
         <span v-else-if="choice.free.value?.suggested.includes(table.id)" class="text-sm font-medium">Vorschlag</span>
       </Button>
     </div>

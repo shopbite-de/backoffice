@@ -45,6 +45,8 @@ export const shopware = {
   bound: null as string[] | null,
   /** Management, else a role that may only see orders */
   admin: true,
+  /** the query of the last request */
+  search: "",
   /** of that other role, null = to see orders */
   privileges: null as string[] | null,
   /** each refresh token works once; one that comes again ends its whole family, as Shopware 6.7.17 does it */
@@ -162,6 +164,7 @@ vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers
   if (signal?.aborted) throw new FetchError("aborted");
   const path = new URL(url).pathname.replace("/api", "");
   shopware.requests.push(`${method} ${path}`);
+  shopware.search = new URL(url).search;
   if (method === "PATCH" && shopware.refuseNextWrite) {
     shopware.refuseNextWrite = false;
     await shopware.hold;

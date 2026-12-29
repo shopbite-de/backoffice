@@ -187,7 +187,7 @@ const seatsLabel = (t: DiningTable) =>
     <LoadError v-else-if="!plan" :error="error" :retry="refresh" />
 
     <template v-else>
-      <p role="status" :class="saved && 'rounded-lg bg-success/10 px-4 py-2 text-base font-medium text-success'">
+      <p role="status" :class="saved && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'">
         {{ saved }}
       </p>
       <Card v-if="!rooms.length">
@@ -260,7 +260,7 @@ const seatsLabel = (t: DiningTable) =>
             }}</SheetDescription>
           </SheetHeader>
           <form class="space-y-5 px-6 pb-6 pointer-coarse:text-base" @submit.prevent="save()">
-            <p role="status" :class="saved && 'rounded-lg bg-success/10 px-4 py-2 text-base font-medium text-success'">
+            <p role="status" :class="saved && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'">
               {{ saved }}
             </p>
             <div class="space-y-2">
