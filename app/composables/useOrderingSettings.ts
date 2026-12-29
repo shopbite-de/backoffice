@@ -56,31 +56,58 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * The time counts from the question, so an answer that a sleeping tablet finds hours later is over at once. A tablet
  * that wakes up ticks at once.
  *
- * An error message stays while the state it was shown with stays: the first read after the failed save keeps it (it
- * is the reason for that state), a later one that ends "unconfirmed" or brings another state removes it. Another state
- * is only what a save can change (`savedState`), not the opening hours.
+ * The error of a save belongs to the value that save wanted to change (`valueOf`: the pause, or the lead times it
+ * named). Nothing else on the card matters to it. "New" = nothing was read since the save, "held" = a read has brought
+ * another value than the wanted one, which is remembered:
+ *
+ * | event                                            | new error                       | held error                |
+ * | ------------------------------------------------ | ------------------------------- | ------------------------- |
+ * | read: the wanted value (it went through after    | goes                            | goes                      |
+ * | all, or somebody else did it)                    |                                 |                           |
+ * | read: the remembered value                       | (none yet)                      | stays                     |
+ * | read: any other value                            | → held, also when somebody else | goes, it is out of date   |
+ * |                                                  | was faster: it says why (409)   |                           |
+ * | read: only something else on the card differs    | → held                          | stays                     |
+ * | read failed                                      | stays                           | stays                     |
+ * | a timed pause ends by itself                     | as the read says; while it      | the same                  |
+ * |                                                  | stays, "wieder offen" waits     |                           |
+ * | next tap                                         | goes                            | goes                      |
+ * | another branch is shown, leaving the page        | goes                            | goes                      |
+ * | the same branch again (the switch did not work)  | stays                           | stays                     |
+ * | logout, 401                                      | goes                            | goes                      |
+ *
+ * A save that fails while its branch or the page is not shown has a new error when the person is back. A save whose
+ * answer says otherwise than asked (somebody else was faster) claims no success: it has a held error, `NOT_TAKEN`.
  */
 export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed" | "elsewhere";
 
 /** What was read last; no longer confirmed once a save after it has failed. */
 type Reading = { settings: ShopSettings; confirmed: boolean; askedAt: number };
-/** `read`: the settings were asked for since this message */
-type Message = SaveState & { read?: boolean };
+/** An error with what its save wanted, and once it is held the value that was read instead. */
+type Message = SaveState & { change?: SettingsChange; held?: string };
 
 /** A request without an answer must not block the card for good. */
 const TIMEOUT = 30_000;
 /** For a tick and the answer to it, so that the card does not flicker at every opening and closing. */
 const GRACE = 60_000;
-/**
- * What a save can change, to tell whether a failed one went through after all. The opening hours change by themselves,
- * and so does the text of a pause's end at midnight ("morgen 02:00").
- */
-const savedState = ({ orderingOpen, pausedUntil, shippingMethods }: ShopSettings) =>
-  JSON.stringify([
-    orderingOpen,
-    !!pausedUntil,
-    shippingMethods.map(({ id, leadTimeMinutes, leadTimeMinutesSet }) => [id, leadTimeMinutes, leadTimeMinutesSet]),
-  ]);
+const NOT_TAKEN = "Nicht übernommen, inzwischen gilt etwas anderes. Bitte prüfen und noch einmal versuchen.";
+
+/** What a change is about. Not the text of a pause's end: at midnight "morgen 02:00" becomes "02:00". */
+const valueOf = ({ orderingOpen, pausedUntil, shippingMethods }: ShopSettings, { leadTimes }: SettingsChange) =>
+  JSON.stringify(
+    leadTimes
+      ? shippingMethods.filter(({ id }) => id in leadTimes).map((m) => [m.id, m.leadTimeMinutes, m.leadTimeMinutesSet])
+      : [orderingOpen, !!pausedUntil],
+  );
+/** A pause without an end and one until tonight are not the same: only one of them ends by itself. */
+function isReached(settings: ShopSettings, { orderingOpen, pauseUntilTonight, leadTimes }: SettingsChange) {
+  if (leadTimes)
+    return Object.entries(leadTimes).every(([id, minutes]) =>
+      settings.shippingMethods.some((m) => m.id === id && m.leadTimeMinutesSet && m.leadTimeMinutes === minutes),
+    );
+  if (pauseUntilTonight) return !!settings.pausedUntil;
+  return settings.orderingOpen === orderingOpen && !settings.pausedUntil;
+}
 
 export async function useOrderingSettings(branch: Ref<string>) {
   const api = useBackofficeApi();
@@ -124,26 +151,34 @@ export async function useOrderingSettings(branch: Ref<string>) {
       const answer = await api<ShopSettings>("/api/settings", { branch: branch.value, timeout: TIMEOUT });
       const settings = answer.channelId === branch.value ? answer : undefined;
       // Nuxt drops the result of a read that was overtaken, so it must not touch the message either
-      if (!signal.aborted) reviewError(settings);
+      if (settings && !signal.aborted) reviewError(settings);
       if (settings) return { settings, confirmed: true, askedAt };
     } catch (error) {
-      if (!signal.aborted) reviewError();
       if (!reading.value) throw error;
     }
     // nothing for this branch: what is there stays as it is
     return reading.value;
   }
 
-  /** After a read, with what it brought for the shown branch: does the error still belong to the state? */
-  function reviewError(answer?: ShopSettings) {
+  /** After a read of the shown branch: does the error of a save still hold? The table of errors above. */
+  function reviewError(answer: ShopSettings) {
     const message = states.get(branch.value);
-    if (message?.kind !== "error") return;
-    if (message.read && answer) {
-      const same = state.value === "known" && savedState(settings.value!) === savedState(answer);
-      if (!same) states.delete(branch.value);
-    }
-    message.read = true;
+    if (message?.kind !== "error" || !message.change) return;
+    const value = valueOf(answer, message.change);
+    if (isReached(answer, message.change) || (message.held ?? value) !== value) states.delete(branch.value);
+    else message.held = value;
   }
+  // "" while a picked branch is not confirmed, which may end on the same one
+  let lastShown = branch.value;
+  watch(
+    branch,
+    (id) => {
+      if (!id || id === lastShown) return;
+      if (states.get(lastShown)?.kind === "error") states.delete(lastShown);
+      lastShown = id;
+    },
+    { flush: "sync" },
+  );
 
   /** What a save says about its branch; `clear` drops reads still on their way, they are older. */
   function put(next: Reading) {
@@ -180,8 +215,14 @@ export async function useOrderingSettings(branch: Ref<string>) {
           throw error;
         }
       },
-      message,
+      (answer) => {
+        if (!isReached(answer, change))
+          return { kind: "error", message: NOT_TAKEN, change, held: valueOf(answer, change) } satisfies Message;
+        return typeof message === "string" ? message : message(answer);
+      },
     );
+    const failure = states.get(id);
+    if (!saved && failure?.kind === "error") failure.change = change;
     // the card and the layout say what is going on
     if (refused && elsewhere.value && branch.value === id) return saves.set(id, null);
     // through Nuxt, because this page may be closed or opened anew
@@ -197,8 +238,10 @@ export async function useOrderingSettings(branch: Ref<string>) {
     const wasPaused = !!settings.value?.pausedUntil;
     if (!id || loading.value || state.value === "saving" || (wasKnown && !wasPaused && over() < 0)) return;
     await refresh();
-    if (wasKnown && wasPaused && branch.value === id && state.value === "known" && settings.value?.orderingOpen) {
-      saves.set(id, { kind: "saved", message: pauseOverMessage(settings.value) });
+    const isOver = branch.value === id && state.value === "known" && settings.value?.orderingOpen;
+    // the card says that it is open; that something was not saved, only the error does
+    if (wasKnown && wasPaused && isOver && saves.state(id)?.kind !== "error") {
+      saves.set(id, { kind: "saved", message: pauseOverMessage(settings.value!) });
     }
   }
   const onWake = () => document.visibilityState === "visible" && void poll();
