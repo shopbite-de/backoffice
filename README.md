@@ -18,8 +18,8 @@ bun run dev                                                   # http://localhost
 
 | Benutzername | Passwort | Rolle | Filiale | sieht |
 |---|---|---|---|---|
-| `chef` | `chef-poc-1234` | Management (65 Rechte) | alle | Heute, Speisekarte, Öffnungszeiten |
-| `theke` | `theke-poc-1234` | Personal (17 Rechte) | ShopBite | Heute (Bestellungen, Bestellannahme, Liefer- und Abholzeit) |
+| `chef` | `chef-poc-1234` | Management (76 Rechte) | alle | Heute, Reservierungen mit Räumen, Tischen und Einstellungen, Speisekarte, Öffnungszeiten |
+| `theke` | `theke-poc-1234` | Personal (19 Rechte) | ShopBite | Heute (Bestellungen, Bestellannahme, Liefer- und Abholzeit), Reservierungen |
 | `abholung` | `abholung-poc-1234` | Personal | ShopBite Abholung | Heute |
 | `admin` | `shopbite` | Shopware-Admin | alle | alles (nur zum Vergleich) |
 
@@ -45,6 +45,16 @@ python3 -I scripts/create-poc-users.py http://localhost:8100   # chef, theke, ab
 Rundlauf-Test über die ganze Karte (lädt jedes Gericht und speichert es unverändert, Shopware muss danach identisch sein): `bun run roundtrip`.
 
 Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, es liest nur den öffentlichen Katalog. Extras, die im Shop als Product Stream gepflegt sind, kommen als feste Liste an (backoffice#11). Entfernen: `docker compose -p sb-lafattoria down -v`.
+
+## Reservierungen
+
+Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein, was am Telefon vereinbart wird, Gäste sehen davon nichts. Es braucht ein ShopBite-Plugin mit Tischreservierung; mit einem älteren zeigt das Backoffice nichts davon.
+
+1. Das Management öffnet im Menü „Reservierungen einrichten“ und schaltet das Buch für die Filiale ein.
+2. Danach kommen Räume und Tische, jeder Tisch mit „von … bis … Personen“.
+3. Unter „Einstellungen“ stehen, wie lange Gäste je nach Personenzahl bleiben und nach wie vielen Tagen ihre Daten gelöscht werden.
+
+Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute: welche Tische gerade besetzt sind, wer überfällig ist und bei jeder Reservierung die Schritte, die jetzt möglich sind („Gäste sind da“, „Tisch ist frei“, „Nicht gekommen“, „Verschieben“, „Stornieren“). Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
 
 ## Anmeldung mit Fingerabdruck oder Face ID
 
@@ -117,6 +127,7 @@ Lokal ausprobieren: `docker build -t backoffice .` und `docker run --network hos
 - `shared/utils/leadTimes.ts`: Liefer- und Abholzeit pro Versandart (Custom Field `shopbite_fulfillment` und Shopware-Lieferzeit der Versandart, gesetzt über das ShopBite-Plugin); die Zeit gilt in jeder Filiale mit dieser Versandart.
 - `server/utils/preorders.ts`: Bestellungen für einen anderen Tag (Custom Fields `shopbite_wished_at` und `shopbite_print_at` des Plugins). „Heute“ zeigt, was heute fällig ist, spätere Tage stehen in einer eigenen Liste; dazu, was über den Bon gesagt wird und was passiert, wenn sich eine Bestellung zwischen Frage und Bestätigung geändert hat. Ohne die Felder ändert sich nichts.
 - `server/utils/printerOff.ts`: ab wann der Bondrucker an sein sollte. Der Bon einer Bestellung für einen anderen Tag ist schon um 06:00 Uhr fällig; bis die Filiale zehn Minuten geöffnet hat oder die Küche anfangen muss, steht dort „Bon druckt, sobald der Drucker an ist“, ohne Warnung und ohne Ton. Lassen sich Öffnungszeiten oder Lieferzeit nicht lesen, kommt die Warnung zu früh statt nie.
+- `server/utils/reservations.ts`: Reservierungen. Tabellen für den Stand einer Reservierung und ihre Schritte, die Tische in diesem Moment, die Uhrzeiten zur Auswahl und die Meldungen des Plugins; was die Seite wann zeigt, steht in `app/composables/useReservationDay.ts`.
 - `server/utils/orderingPause.ts`: wann der Shop geöffnet hat, aus Öffnungszeiten und Feiertagen in der Zeitzone des Shops, und daraus das Ende der Pause „Bis heute Abend pausieren“: Ende der letzten Öffnungszeit von heute (auch nach Mitternacht), sonst Mitternacht. Danach gelten von selbst wieder die Öffnungszeiten. Den Knopf gibt es nur mit einem ShopBite-Plugin, das `orderingPausedUntil` kennt, und solange heute noch geöffnet ist oder wird, also nicht am Feiertag, am Ruhetag und nach Ladenschluss.
 - `server/utils/openingStatus.ts`: ob der Shop gerade offen ist, für die Karte auf „Heute“, mit denselben Regeln und Worten wie die Storefront. Liest Öffnungszeiten und Feiertage wie die Storefront über die Store API des Plugins, mit der eigenen Anmeldung über Shopwares Proxy (`sales_channel:read`), also auch für die Rolle Personal.
 - `server/utils/adminApi.ts`: Login bei Shopware (Password Grant, Client `administration`), Token-Refresh, Aufrufe als angemeldeter Benutzer. Tokens nur im versiegelten httpOnly-Cookie (`server/utils/session.ts`).
