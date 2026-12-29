@@ -1,0 +1,25 @@
+import type { OrderSummary } from "../types/backoffice";
+
+/*
+ * Which list of the page "Heute" an order is in. Each order is in exactly one, whatever its day:
+ *
+ * | state       | receipt                                        | due today                | due on a later day |
+ * | ----------- | ---------------------------------------------- | ------------------------ | ------------------ |
+ * | open        | waits for its print time                       | "Vorbestellt für heute"  | its day            |
+ * | open        | due, overdue, requested, or has no print time  | "Neu"                    | "Neu"              |
+ * | in progress | any                                            | "In Arbeit"              | its day            |
+ * | done        | any                                            | "Fertig"                 | its day            |
+ * | cancelled   | any                                            | "Storniert"              | its day, not counted |
+ *
+ * So an order for 00:10 is under "Neu" when its receipt is due the evening before: the kitchen has to see there that the
+ * printer does not answer. The count in the tab title and on the app icon is that of "Neu", by `isNew` alone.
+ */
+
+/** Its receipt prints at a set time that has not come (table: server/utils/preorders.ts). */
+export const isWaiting = (order: OrderSummary) => order.receipt?.state === "waiting";
+
+/** Under "Neu": the kitchen should have its receipt by now, or gets it any moment. */
+export const isNew = (order: OrderSummary) => order.status === "neu" && !isWaiting(order);
+
+/** In the list of its later day. */
+export const isForLaterDay = (order: OrderSummary) => !!order.preorder?.later && !isNew(order);

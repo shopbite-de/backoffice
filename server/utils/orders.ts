@@ -187,20 +187,30 @@ const PAGE = 100;
  * Every order of these branches that the filter lets through, oldest first. Pages go on after the last order seen, not
  * by their number, so an order that no longer matches between two pages does not push another one out.
  */
-export async function searchOrders(event: H3Event, channelIds: string[], filter: object): Promise<ShopwareOrder[]> {
+export async function searchOrders(
+  event: H3Event,
+  channelIds: string[],
+  filter: object,
+  signal?: AbortSignal,
+): Promise<ShopwareOrder[]> {
   if (!channelIds.length) return [];
   const search = (after: number | undefined, associations: Record<string, unknown>) =>
-    adminSearch<ShopwareOrder>(event, "order", {
-      limit: PAGE,
-      filter: [
-        { type: "equalsAny", field: "salesChannelId", value: channelIds },
-        filter,
-        ...(after === undefined ? [] : [{ type: "range", field: "autoIncrement", parameters: { gt: after } }]),
-      ],
-      sort: [{ field: "autoIncrement", order: "ASC" }],
-      associations,
-      includes: ORDER_INCLUDES,
-    });
+    adminSearch<ShopwareOrder>(
+      event,
+      "order",
+      {
+        limit: PAGE,
+        filter: [
+          { type: "equalsAny", field: "salesChannelId", value: channelIds },
+          filter,
+          ...(after === undefined ? [] : [{ type: "range", field: "autoIncrement", parameters: { gt: after } }]),
+        ],
+        sort: [{ field: "autoIncrement", order: "ASC" }],
+        associations,
+        includes: ORDER_INCLUDES,
+      },
+      signal,
+    );
   const orders: ShopwareOrder[] = [];
   let associations: Partial<typeof ORDER_ASSOCIATIONS> = ORDER_ASSOCIATIONS;
   for (let after: number | undefined; ;) {

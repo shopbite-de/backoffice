@@ -147,6 +147,47 @@ describe("Heute", () => {
     expect(page.get(".text-destructive.font-medium").text()).toBe("Drucker antwortet nicht");
   });
 
+  /** "Neu" and the tab title count the same orders. */
+  async function expectUnderNew(...customers: string[]) {
+    expect(section("Neu")).toContain(`Neu (${customers.length})`);
+    for (const customer of customers) expect(section("Neu")).toContain(customer);
+    await expectNew(customers.length);
+  }
+
+  it.each<[string, Partial<OrderSummary>]>([
+    ["due", { receipt: { state: "due", text: "Bon druckt jetzt" } }],
+    ["overdue", { receipt: overdue }],
+    ["requested", { printRequestedAt: "2027-01-01T10:00:00.000Z" }],
+    ["without a print time", {}],
+  ])("an order of a later day whose receipt is %s is under Neu, and counted there only", async (_name, change) => {
+    await visit(order("Anna", { preorder: saturday, ...change }), order("Berta"));
+    await expectUnderNew("Anna", "Berta");
+    expect(section("Spätere Tage")).toBeNull();
+    // it is not one of today
+    expect(squash(page.text())).toContain("1 Bestellung · 10,00");
+  });
+
+  it("no other order of a later day is counted as new", async () => {
+    await visit(
+      order("Anna", { preorder: saturday, receipt: waits }),
+      order("Berta", { preorder: saturday, status: "in_arbeit" }),
+      order("Clara", { preorder: saturday, status: "fertig" }),
+      order("Dora", { preorder: saturday, status: "storniert" }),
+    );
+    await expectUnderNew();
+    // the cancelled one is listed, but nobody has to make it
+    expect(section("Samstag, 2. Januar")).toContain("Samstag, 2. Januar (3)");
+    expect(section("Samstag, 2. Januar")).toContain("Dora");
+  });
+
+  it("an order that was opened again after its print says both", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits, printedAt: "2027-01-01T10:00:00.000Z" }));
+    expect(section("Samstag, 2. Januar")).toContain(`Gedruckt um 11:00. ${waits.text}`);
+    await click("Stornieren Nr-Anna");
+    expect(question()).toContain("Der Bon ist schon einmal gedruckt und druckt noch einmal");
+    expect(question()).not.toContain("kein Bon");
+  });
+
   it('"Jetzt drucken" on a waiting order says that it still waited, on others nothing', async () => {
     await visit(order("Anna", { preorder: saturday, receipt: waits }), order("Berta"));
     await click("Jetzt drucken Nr-Anna");
@@ -203,10 +244,28 @@ describe("cancelling", () => {
     answers(order("Anna", { preorder: saturday, status: "in_arbeit", printedAt: "2027-01-01T10:00:00.000Z" }));
     await click("Ja, stornieren", dialog()!);
     await vi.waitFor(() => expect(question()).toContain("Die Bestellung ist inzwischen in Arbeit."));
+    // the reason stands by itself, not glued to the name
+    const reason = [...dialog()!.querySelectorAll("span")].map((s) => s.textContent);
+    expect(reason).toEqual(["Die Bestellung ist inzwischen in Arbeit."]);
     expect(question()).not.toContain("kein Bon");
     delete server.data["/api/orders/Anna/status"];
     await click("Ja, stornieren", dialog()!);
     expect(server.sent.at(-1)).toEqual({ path: "/api/orders/Anna/status", body: { status: "storniert" } });
+  });
+
+  it("does not ask anew with an old copy of the order when the list could not be read", async () => {
+    await visit(order("Anna", { preorder: saturday, receipt: waits }));
+    await click("Stornieren Nr-Anna");
+    refuses("/api/orders/Anna/status", "Die Bestellung ist inzwischen in Arbeit.", true);
+    server.data[TODAY] = () => new Response("{}", { status: 503, headers: { "content-type": "application/json" } });
+    await click("Ja, stornieren", dialog()!);
+    await vi.waitFor(() =>
+      expect(squash(page.text())).toContain("Nicht storniert. Die Bestellung ist inzwischen in Arbeit."),
+    );
+    await settle();
+    expect(squash(page.text())).toContain("Die Bestellungen konnten gerade nicht geladen werden");
+    expect(dialog()).toBeNull();
+    expect(server.sent).toHaveLength(1);
   });
 
   it("does not ask anew when somebody else has cancelled it", async () => {
@@ -284,10 +343,11 @@ describe("holidays", () => {
     page = (await mountSuspended(Oeffnungszeiten, { attachTo: document.body })) as unknown as typeof page;
     await settle();
   }
-  async function enter(list: HolidayWithOrders[]) {
+  async function enter(list: HolidayWithOrders[] | (() => unknown)) {
     // the answer to the save, then the list
     let saved = false;
-    server.data[HOLIDAYS] = () => (saved ? list : ((saved = true), { id: "new", start: "", end: "" }));
+    server.data[HOLIDAYS] = () =>
+      saved ? (typeof list === "function" ? list() : list) : ((saved = true), { id: "new", start: "", end: "" });
     await page.findAll("form").at(-1)!.trigger("submit");
     await settle();
   }
@@ -312,6 +372,30 @@ describe("holidays", () => {
     const text = squash(page.text());
     expect(text).toContain("Eingetragen, der Shop nimmt an diesen Tagen keine Bestellungen an");
     expect(text).not.toMatch(/gibt es schon|geprüft/);
+  });
+
+  it.each<[string, () => unknown]>([
+    ["failed", () => new Response("{}", { status: 503, headers: { "content-type": "application/json" } })],
+    ["does not have it", () => []],
+  ])("says that nobody checked when the list after the save %s", async (_name, answer) => {
+    await open([]);
+    await enter(answer);
+    const NOT_CHECKED =
+      "Eingetragen. Ob es schon Bestellungen gibt, konnte nicht geprüft werden. Bitte die Seite neu laden.";
+    await vi.waitFor(() => expect(squash(page.text())).toContain(NOT_CHECKED));
+    expect(squash(page.text())).not.toContain("Eingetragen, der Shop nimmt");
+    // gone with the next try
+    await enter([closed("new", [])]);
+    expect(squash(page.text())).not.toContain("geprüft");
+  });
+
+  it("does not speak of orders to a person who may not read them", async () => {
+    const session = loggedIn("nord");
+    useAuthState().value = { ...session, capabilities: ["hours"] } as typeof session;
+    await open([]);
+    await enter(() => []);
+    expect(squash(page.text())).toContain("Eingetragen. Die Liste konnte nicht neu geladen werden.");
+    expect(squash(page.text())).not.toContain("schon Bestellungen");
   });
 
   it("says that it could not check, never that there are none", async () => {

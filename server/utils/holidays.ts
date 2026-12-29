@@ -61,7 +61,7 @@ export async function withOrders(event: H3Event, holidays: Holiday[]): Promise<H
   let orders: { day: number; at: number; order: HolidayOrder }[] | null = [];
   if (mayRead && holidays.some(isAhead)) {
     try {
-      const found = await inTime(WAIT_MS, () => searchOrders(event, [channel.id], wishedFilter(now)));
+      const found = await inTime(WAIT_MS, (signal) => searchOrders(event, [channel.id], wishedFilter(now), signal));
       orders = found.flatMap((order) => {
         const at = momentOf(order.customFields?.[WISHED_AT]);
         const day = dueDay(order, channel.timeZone);

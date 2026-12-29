@@ -20,7 +20,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
 </script>
 
 <template>
-  <Card :class="{ 'border-primary/50': order.status === 'neu' && !isWaiting(order) }">
+  <Card :class="{ 'border-primary/50': isNew(order) }">
     <CardContent class="space-y-3">
       <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4">
         <div class="min-w-0">

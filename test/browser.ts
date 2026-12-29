@@ -139,8 +139,15 @@ function answer(path: string, method: string, body: Record<string, unknown>, use
   if (/\/passkey\/(login|register)-options$/.test(path)) return { challenge: "abc" };
   return { orderingOpen: true, shippingMethods: [] };
 }
-type Options = { method?: string; body?: Record<string, unknown>; headers?: Record<string, string> };
-vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers = {} }: Options = {}) => {
+type Options = {
+  method?: string;
+  body?: Record<string, unknown>;
+  headers?: Record<string, string>;
+  signal?: AbortSignal;
+};
+vi.stubGlobal("$fetch", async (url: string, { method = "GET", body = {}, headers = {}, signal }: Options = {}) => {
+  // like ofetch, whose request does not even leave
+  if (signal?.aborted) throw new FetchError("aborted");
   const path = new URL(url).pathname.replace("/api", "");
   shopware.requests.push(`${method} ${path}`);
   if (method === "PATCH" && shopware.refuseNextWrite) {
