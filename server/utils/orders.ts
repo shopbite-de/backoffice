@@ -1,7 +1,7 @@
 import type { H3Event } from "h3";
 import type { OrderLine, OrderStatus, OrderSummary } from "#shared/types/backoffice";
 import { DEFAULT_TIME_ZONE } from "./orderingPause";
-import { preorderOf, receiptOf, type OrderFacts } from "./preorders";
+import { leftFrom, preorderOf, receiptOf, type OrderFacts } from "./preorders";
 
 export interface LineItem {
   id: string;
@@ -176,6 +176,7 @@ export function toOrderSummary(
     printRequestedAt: textField(order.customFields, "shopbite_print_requested_at"),
     printedAt: textField(order.customFields, "shopbite_printed_at"),
     preorder: preorderOf(order, now, timeZone),
+    leftFrom: leftFrom(order, now, timeZone),
     receipt: receiptOf(order, now, timeZone),
     lines: toLines(order.lineItems),
   };

@@ -11,6 +11,9 @@ import type { OrderSummary } from "../types/backoffice";
  * | done        | any                                            | "Fertig"                 | its day            |
  * | cancelled   | any                                            | "Storniert"              | its day, not counted |
  *
+ * An unfinished order of yesterday (`leftFrom`, table in server/utils/leftOrders.ts) stays in the list it was in, as if it
+ * were due today, but does not count in the number and the total of today.
+ *
  * So an order for 00:10 is under "Neu" when its receipt is due the evening before: the kitchen has to see there that the
  * printer does not answer. The count in the tab title and on the app icon is that of "Neu", by `isNew` alone.
  */
@@ -20,6 +23,9 @@ export const isWaiting = (order: OrderSummary) => order.receipt?.state === "wait
 
 /** Under "Neu": the kitchen should have its receipt by now, or gets it any moment. */
 export const isNew = (order: OrderSummary) => order.status === "neu" && !isWaiting(order);
+
+/** In the number of today's orders and their total. */
+export const countsToday = (order: OrderSummary) => !order.preorder?.later && !order.leftFrom;
 
 /** In the list of its later day. */
 export const isForLaterDay = (order: OrderSummary) => !!order.preorder?.later && !isNew(order);

@@ -32,6 +32,7 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
               ORDER_STATUS[order.status]
             }}</Badge>
           </p>
+          <p v-if="order.leftFrom" class="font-medium">Von gestern, {{ order.leftFrom }}</p>
           <p class="text-lg font-semibold">{{ order.customer }}</p>
         </div>
         <div class="text-right">
@@ -46,16 +47,20 @@ const mapsUrl = (address: string) => `https://www.google.com/maps/search/?api=1&
         </div>
       </div>
 
-      <p v-if="order.preorder" class="flex items-center gap-2 font-medium">
+      <p v-if="order.preorder?.time" class="flex items-center gap-2 font-medium">
         <CalendarClock class="size-4 shrink-0" aria-hidden="true" />{{
           order.mode === "abholung" ? "Abholung" : "Lieferung"
         }}
-        {{ order.preorder.later ? `am ${order.preorder.dayLabel}` : "heute" }} um {{ order.preorder.time }} Uhr
+        {{ order.preorder.later || order.leftFrom ? `am ${order.preorder.dayLabel}` : "heute" }} um
+        {{ order.preorder.time }} Uhr
       </p>
       <p v-else-if="order.wishedTime" class="flex items-center gap-2 font-medium">
         <Clock class="size-4 shrink-0" aria-hidden="true" />{{ order.mode === "abholung" ? "Abholung" : "Lieferung" }}
         um
         {{ order.wishedTime }}
+      </p>
+      <p v-else-if="order.preorder" class="flex items-center gap-2 font-medium">
+        <CalendarClock class="size-4 shrink-0" aria-hidden="true" />Wunschzeit nicht lesbar
       </p>
       <p v-if="order.preorder" class="text-sm text-muted-foreground pointer-coarse:text-base">
         Bestellt am {{ order.preorder.placed }}

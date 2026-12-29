@@ -2,7 +2,7 @@ import type { H3Event } from "h3";
 import type { Holiday, HolidayOrder, HolidayWithOrders } from "#shared/types/backoffice";
 import { dayOf } from "./orderingPause";
 import { searchOrders, toOrderSummary } from "./orders";
-import { dueDay, momentLabel, momentOf, WISHED_AT, wishedFilter, type OrderFacts } from "./preorders";
+import { dueDay, isUnfinished, momentLabel, momentOf, WISHED_AT, wishedFilter } from "./preorders";
 
 /** The list of closed days must not wait long for the orders. */
 const WAIT_MS = 10_000;
@@ -36,8 +36,6 @@ export async function loadHolidays(event: H3Event): Promise<{ channelId: string;
     holidays: result.data.map((h) => ({ id: h.id, start: toDay(h.start), end: toDay(h.end) })),
   };
 }
-
-const isUnfinished = (order: OrderFacts) => ["open", "in_progress"].includes(order.stateMachineState.technicalName);
 
 /**
  * The closed periods, each with the orders that are still to be made on its days. Only orders with a wished moment count

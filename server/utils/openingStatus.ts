@@ -49,8 +49,12 @@ const DEFAULT_LEAD_MINUTES = 30;
  * the person's own login: it needs only `sales_channel:read`, so staff who may not read holidays in the Admin API get
  * the same answer as the management, and no access key is involved.
  */
-export async function loadSchedule(event: H3Event, { id, timeZone }: SalesChannel): Promise<Schedule> {
-  const [{ businessHours }, { holidays }] = await inTime(WAIT_MS, (signal) => {
+export async function loadSchedule(
+  event: H3Event,
+  { id, timeZone }: SalesChannel,
+  waitMs = WAIT_MS,
+): Promise<Schedule> {
+  const [{ businessHours }, { holidays }] = await inTime(waitMs, (signal) => {
     const read = <T>(path: string) => adminApi<T>(event, `/_proxy/store-api/${id}/shopbite/${path}`, { signal });
     return Promise.all([
       read<{ businessHours: Schedule["hours"] }>("business-hour"),

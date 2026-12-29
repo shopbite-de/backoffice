@@ -1,7 +1,7 @@
 import { FetchError } from "ofetch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HolidayWithOrders, OrderSummary } from "../shared/types/backoffice";
-import { call, ID, idle, logIns, NORD, reset, shopware, SUED } from "./browser";
+import { call, ID, idle, logIns, NORD, reset, restartServer, shopware, SUED } from "./browser";
 
 /*
  * Orders for another day, through the real middleware and handlers. The fake Shopware filters, sorts and pages like the
@@ -60,7 +60,8 @@ function matches(row: Row, filter: Filter): boolean {
   if (filter.type === "multi")
     return filter.operator === "or" ? queries.some((q) => matches(row, q)) : queries.every((q) => matches(row, q));
   const [field, custom] = filter.field!.split(".") as [string, string?];
-  const value = custom ? row.customFields?.[custom] : row[field];
+  const value =
+    field === "stateMachineState" ? row[field].technicalName : custom ? row.customFields?.[custom] : row[field];
   if (value === null || value === undefined) return false;
   if (filter.type === "equalsAny") return (filter.value as unknown[]).includes(value);
   if (filter.type !== "range") throw new Error(`unknown filter ${filter.type}`);
@@ -275,6 +276,232 @@ describe("the day of an order", () => {
     const sued = place("2027-01-01T10:00+01:00", fields, { salesChannelId: SUED });
     expect(await heute()).toMatchObject({ today: [sued.orderNumber], later: [nord.orderNumber] });
     expect((await heute()).all.find((o) => o.number === sued.orderNumber)!.preorder).toBeNull();
+  });
+});
+
+/* The tables in server/utils/leftOrders.ts. January 1, 2027 is a Friday. */
+describe("an order that is not finished when the day changes", () => {
+  type Hours = [dayOfWeek: number, openingTime: string, closingTime: string][];
+  const EVERY_DAY = [1, 2, 3, 4, 5, 6, 7];
+  const daily = (openingTime: string, closingTime: string): Hours =>
+    EVERY_DAY.map((day) => [day, openingTime, closingTime]);
+  const hoursPath = (id: string) => `/_proxy/store-api/${id}/shopbite/business-hour`;
+  const reads = () => shopware.requests.filter((r) => r === `GET ${hoursPath(NORD)}`).length;
+  /** null = they cannot be read */
+  function hours(list: Hours | null, holidays: string[] = [], id = NORD) {
+    shopware.answers[hoursPath(id)] = () => {
+      if (!list) throw Object.assign(new FetchError("Shopware 503"), { statusCode: 503 });
+      return {
+        businessHours: list.map(([dayOfWeek, openingTime, closingTime]) => ({ dayOfWeek, openingTime, closingTime })),
+      };
+    };
+    shopware.answers[`/_proxy/store-api/${id}/shopbite/holiday`] = () => ({
+      holidays: holidays.map((day) => ({ start: `${day}T12:00:00.000+00:00`, end: `${day}T12:00:00.000+00:00` })),
+    });
+  }
+  // hours of a test before
+  beforeEach(restartServer);
+
+  it("stays with its day until it is finished, and does not count as one of today", async () => {
+    hours(daily("17:00", "23:59"));
+    const late = place("2027-01-01T23:10+01:00", null, { state: "in_progress" });
+    await at("2027-01-01T23:59:59+01:00");
+    expect((await heute()).all).toMatchObject([{ number: late.orderNumber, leftFrom: null }]);
+    await at("2027-01-02T00:01+01:00");
+    expect((await heute()).all).toMatchObject([
+      { number: late.orderNumber, status: "in_arbeit", leftFrom: "Freitag, 1. Januar" },
+    ]);
+    const done = await call("POST", `/api/orders/${late.id}/status`, { body: { status: "fertig" } });
+    expect(done.status).toBe(200);
+    expect(shopware.writes).toEqual([`POST /_action/order/${late.id}/state/complete`]);
+    late.stateMachineState = { technicalName: "completed" };
+    expect((await heute()).all).toEqual([]);
+  });
+
+  it.each([
+    ["open", true],
+    ["in_progress", true],
+    ["completed", false],
+    ["cancelled", false],
+  ])("%s, due yesterday, today and the day before: only yesterday's depends on it", async (state, stays) => {
+    hours(daily("17:00", "02:00"));
+    place("2026-12-31T23:59:59+01:00", null, { state });
+    const wishedYesterday = { [wished]: "2027-01-01T23:50:00+01:00", [print]: "2027-01-01T22:20:00+01:00" };
+    const yesterday = [
+      place("2027-01-01T00:00:00+01:00", null, { state }),
+      place("2027-01-01T23:59:59+01:00", null, { state }),
+      place("2026-12-20T12:00:00+01:00", wishedYesterday, { state }),
+    ];
+    const today = place("2027-01-02T00:00:00+01:00", null, { state });
+    await at("2027-01-02T00:01+01:00");
+    const { all } = await heute();
+    const left = all.filter((o) => o.leftFrom);
+    expect(left.map((o) => o.number).sort()).toEqual(stays ? yesterday.map((o) => o.orderNumber) : []);
+    expect(all.filter((o) => !o.leftFrom).map((o) => o.number)).toEqual([today.orderNumber]);
+  });
+
+  const summer = "2027-07-02";
+  // placed at noon of the day (Friday or Sunday); the last moment it is there, and the first one it is gone
+  it.each<[string, Hours | null, string[], string, string]>([
+    ["closes in the evening", daily("17:00", "22:00"), [], summer, "2027-07-03T02:00:00+02:00"],
+    ["closes at 23:59", daily("17:00", "23:59"), [], summer, "2027-07-03T02:00:00+02:00"],
+    ["closes at midnight", daily("17:00", "24:00"), [], summer, "2027-07-03T02:00:00+02:00"],
+    ["closes at 00:30", daily("17:00", "00:30"), [], summer, "2027-07-03T02:30:00+02:00"],
+    ["closes at 03:00", daily("17:00", "03:00"), [], summer, "2027-07-03T05:00:00+02:00"],
+    [
+      "closes at 03:00 on Fridays only",
+      [
+        [4, "17:00", "05:00"],
+        [5, "17:00", "03:00"],
+        [6, "17:00", "04:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T05:00:00+02:00",
+    ],
+    [
+      "has a lunch and an evening",
+      [
+        [5, "17:00", "01:00"],
+        [5, "11:00", "14:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T03:00:00+02:00",
+    ],
+    [
+      "enters its late Friday as two rows",
+      [
+        [5, "17:00", "24:00"],
+        [6, "00:00", "03:00"],
+        [6, "17:00", "24:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T05:00:00+02:00",
+    ],
+    [
+      "closes before a night of its own",
+      [
+        [5, "11:00", "22:00"],
+        [6, "00:00", "03:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T02:00:00+02:00",
+    ],
+    ["is open around the clock", daily("00:00", "24:00"), [], summer, "2027-07-03T02:00:00+02:00"],
+    ["closes one minute before it opens", daily("12:00", "11:59"), [], summer, "2027-07-03T12:00:00+02:00"],
+    ["was closed that day", [[6, "17:00", "03:00"]], [], summer, "2027-07-03T02:00:00+02:00"],
+    ["had a holiday that day", daily("17:00", "03:00"), [summer], summer, "2027-07-03T02:00:00+02:00"],
+    ["does not say its hours", null, [], summer, "2027-07-03T06:00:00+02:00"],
+    // the night the clock is set forward (02:00 is 03:00) and back (03:00 is 02:00)
+    ["closes at 22:00, summer time begins", daily("17:00", "22:00"), [], "2027-03-27", "2027-03-28T03:00:00+02:00"],
+    ["closes at 01:30, summer time begins", daily("17:00", "01:30"), [], "2027-03-27", "2027-03-28T04:30:00+02:00"],
+    ["closes at 22:00, winter time begins", daily("17:00", "22:00"), [], "2027-10-30", "2027-10-31T02:00:00+02:00"],
+    ["closes at 01:30, winter time begins", daily("17:00", "01:30"), [], "2027-10-30", "2027-10-31T02:30:00+01:00"],
+    ["does not say its hours, winter time begins", null, [], "2027-10-30", "2027-10-31T06:00:00+01:00"],
+  ])("goes at the limit of its service: the shop %s", async (_name, list, holidays, day, limit) => {
+    hours(list, holidays);
+    place(`${day}T10:00:00Z`);
+    await at(new Date(Date.parse(limit) - 1000).toISOString());
+    expect((await heute()).all).toHaveLength(1);
+    await at(limit);
+    expect((await heute()).all).toEqual([]);
+  });
+
+  it("each branch has its own midnight and its own hours", async () => {
+    shopware.answers["/search/sales-channel"] = () => ({
+      data: [
+        { id: NORD, translated: { name: "Nord" }, businessTimeZone: "Europe/Berlin" },
+        { id: SUED, translated: { name: "Süd" }, businessTimeZone: "America/New_York" },
+      ],
+    });
+    hours(daily("17:00", "22:00"));
+    hours(daily("17:00", "01:00"), [], SUED);
+    const nord = place("2027-01-01T21:00+01:00");
+    const sued = place("2027-01-01T18:00-05:00", null, { salesChannelId: SUED });
+    const seen = async (time: string) => {
+      await at(time);
+      return Object.fromEntries((await heute()).all.map((o) => [o.number, o.leftFrom]));
+    };
+    const [n, s] = [nord.orderNumber, sued.orderNumber];
+    expect(await seen("2027-01-02T01:59:59+01:00")).toEqual({ [n]: "Freitag, 1. Januar", [s]: null });
+    expect(await seen("2027-01-02T03:30:00+01:00")).toEqual({ [s]: null });
+    // midnight in New York
+    expect(await seen("2027-01-02T06:00:00+01:00")).toEqual({ [s]: "Freitag, 1. Januar" });
+    expect(await seen("2027-01-02T08:59:59+01:00")).toEqual({ [s]: "Freitag, 1. Januar" });
+    expect(await seen("2027-01-02T09:00:00+01:00")).toEqual({});
+  });
+
+  it("a shop that never finishes an order: one day's at night, none in the morning, and never asked for", async () => {
+    hours(daily("17:00", "23:00"));
+    for (let i = 0; i < 1000; i++) place(new Date(Date.parse("2026-12-31T20:00:00Z") - i * 3_600_000).toISOString());
+    for (let i = 0; i < 40; i++) place("2027-01-01T20:00+01:00", null, { state: i % 2 ? "open" : "in_progress" });
+    await at("2027-01-02T00:30+01:00");
+    expect((await heute()).all).toHaveLength(40);
+    // one page, so the old ones were not even read
+    expect(searches).toHaveLength(1);
+    await at("2027-01-02T09:00+01:00");
+    expect((await heute()).all).toEqual([]);
+    expect(rows.filter((row) => searches[0]!.filter.every((f) => matches(row, f)))).toEqual([]);
+  });
+
+  it("the hours are read every ten minutes, the last ones count when that fails, and nothing after noon", async () => {
+    hours(daily("17:00", "03:00"));
+    place("2027-01-01T20:00+01:00");
+    const poll = async (time: string) => {
+      vi.setSystemTime(new Date(time));
+      const before = reads();
+      const listed = (await heute()).all.length;
+      return [listed, reads() - before];
+    };
+    await at("2027-01-02T00:00+01:00");
+    expect(await poll("2027-01-02T00:00:00+01:00")).toEqual([1, 1]);
+    expect(await poll("2027-01-02T00:09:59+01:00")).toEqual([1, 0]);
+    await at("2027-01-02T04:59+01:00");
+    hours(null);
+    expect(await poll("2027-01-02T04:59:00+01:00")).toEqual([1, 1]);
+    expect(await poll("2027-01-02T04:59:59+01:00")).toEqual([1, 0]);
+    // known: the shop closed at 03:00
+    expect(await poll("2027-01-02T05:00:00+01:00")).toEqual([0, 1]);
+    await at("2027-01-02T12:00+01:00");
+    expect(await poll("2027-01-02T12:00:00+01:00")).toEqual([0, 0]);
+  });
+
+  it("hours that never come do not hold up the list for longer than 3 seconds", async () => {
+    place("2027-01-01T23:00+01:00");
+    await at("2027-01-02T00:30+01:00");
+    shopware.answers[hoursPath(NORD)] = () => new Promise(() => {});
+    shopware.answers[`/_proxy/store-api/${NORD}/shopbite/holiday`] = () => new Promise(() => {});
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+    const reading = heute();
+    await idle();
+    expect(searches).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect((await reading).all).toHaveLength(1);
+  });
+
+  describe("whose wished moment cannot be read", () => {
+    it.each<[string, Fields]>([
+      ["words", { [wished]: "bald" }],
+      ["empty", { [wished]: "" }],
+      ["missing", {}],
+    ])("%s: is due on the day its receipt prints", async (_name, fields) => {
+      hours(daily("17:00", "22:00"));
+      const order = place("2027-01-01T11:00+01:00", { ...fields, [print]: "2027-01-03T17:00:00+01:00" });
+      const preorder = { later: true, day: "2027-01-03", dayLabel: "Sonntag, 3. Januar", time: null };
+      expect(await heute()).toMatchObject({ today: [], later: [order.orderNumber], all: [{ preorder }] });
+      await at("2027-01-02T12:00+01:00");
+      expect(await heute()).toMatchObject({ today: [], later: [order.orderNumber] });
+      await at("2027-01-03T12:00+01:00");
+      expect(await heute()).toMatchObject({ today: [order.orderNumber], later: [] });
+      expect((await heute()).all[0]!.receipt!.text).toBe("Bon druckt heute um 17:00 Uhr");
+      await at("2027-01-04T01:00+01:00");
+      expect((await heute()).all).toMatchObject([{ leftFrom: "Sonntag, 3. Januar" }]);
+      await at("2027-01-04T09:00+01:00");
+      expect((await heute()).all).toEqual([]);
+    });
   });
 });
 

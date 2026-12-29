@@ -18,8 +18,8 @@ const printed = computed(() => printState(props.order, props.now));
       </div>
       <p class="text-sm">
         <template v-if="order.preorder"
-          >{{ order.preorder.later ? ORDER_STATUS[order.status] : "Vorbestellt" }} für
-          {{ order.preorder.time }} Uhr</template
+          >{{ order.preorder.later ? ORDER_STATUS[order.status] : "Vorbestellt"
+          }}<template v-if="order.preorder.time"> für {{ order.preorder.time }} Uhr</template></template
         ><template v-else>{{ time(order.createdAt) }}</template> · Nr. {{ order.number }} ·
         {{ order.lines.length }} Positionen
       </p>
