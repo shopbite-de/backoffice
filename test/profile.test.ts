@@ -22,15 +22,15 @@ describe("profileFromMe", () => {
       username: "anna",
       name: "Anna Rossi",
       role: "management",
-      capabilities: ["orders", "settings", "menu", "hours"],
+      capabilities: ["orders", "settings", "menu", "hours", "reservations", "reservationSetup"],
       channelIds: null,
     });
   });
 
-  it("gives staff orders and settings of their own branch", () => {
+  it("gives staff orders, settings and reservations of their own branch", () => {
     const profile = profileFromMe(me(personal, { shopbite_sales_channel_ids: ["b1"] }));
     expect(profile.role).toBe("personal");
-    expect(profile.capabilities).toEqual(["orders", "settings"]);
+    expect(profile.capabilities).toEqual(["orders", "settings", "reservations"]);
     expect(profile.channelIds).toEqual(["b1"]);
   });
 
@@ -44,7 +44,7 @@ describe("profileFromMe", () => {
   });
 
   it("treats a Shopware admin as management", () => {
-    expect(profileFromMe(me([], null, true)).capabilities).toHaveLength(4);
+    expect(profileFromMe(me([], null, true)).capabilities).toHaveLength(6);
   });
 
   it("keeps the role privilege lists sorted and free of duplicates", () => {

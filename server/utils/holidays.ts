@@ -1,8 +1,10 @@
 import type { H3Event } from "h3";
-import type { Holiday, HolidayOrder, HolidayWithOrders } from "#shared/types/backoffice";
+import type { Holiday, HolidayOrder, HolidayReservation, HolidayWithOrders } from "#shared/types/backoffice";
 import { dayOf } from "./orderingPause";
 import { searchOrders, toOrderSummary } from "./orders";
-import { dueDay, isUnfinished, momentLabel, momentOf, WISHED_AT, wishedFilter } from "./preorders";
+import { dateOf, dueDay, isUnfinished, momentLabel, momentOf, WISHED_AT, wishedFilter } from "./preorders";
+import { addDays, loadDays, loadReservationSettings, phaseOf } from "./reservations";
+import type { SalesChannel } from "./salesChannel";
 
 /** The list of closed days must not wait long for the orders. */
 const WAIT_MS = 10_000;
@@ -38,7 +40,8 @@ export async function loadHolidays(event: H3Event): Promise<{ channelId: string;
 }
 
 /**
- * The closed periods, each with the orders that are still to be made on its days. Only orders with a wished moment count
+ * The closed periods, each with the orders that are still to be made on its days and the table reservations still to come
+ * (`reservationsOf`). Only orders with a wished moment count
  * (preorders.ts): one for right now is in "Heute", and nothing changes in a shop without orders for other days.
  *
  * | reading the orders                               | `orders`                                          |
@@ -52,34 +55,106 @@ export async function withOrders(event: H3Event, holidays: Holiday[]): Promise<H
   const channel = await currentSalesChannel(event);
   const now = Date.now();
   const today = dayOf(now, channel.timeZone);
-  const session = await useShopwareSession(event);
-  const mayRead = session.data.capabilities?.includes("orders");
-  // a period that is over needs no orders, and without one ahead nobody is asked
+  // a period that is over needs neither, and without one ahead nobody is asked
   const isAhead = (h: Holiday) => Date.parse(h.end) >= today;
-  let orders: { day: number; at: number; order: HolidayOrder }[] | null = [];
-  if (mayRead && holidays.some(isAhead)) {
-    try {
-      const found = await inTime(WAIT_MS, (signal) => searchOrders(event, [channel.id], wishedFilter(now), signal));
-      orders = found.flatMap((order) => {
-        const at = momentOf(order.customFields?.[WISHED_AT]);
-        const day = dueDay(order, channel.timeZone);
-        if (at === null || day < today || !isUnfinished(order)) return [];
-        const { id, number, customer, phone } = toOrderSummary(order, new Map(), now, channel.timeZone);
-        return [{ day, at, order: { id, number, customer, phone, when: momentLabel(at, channel.timeZone) } }];
-      });
-      orders.sort((a, b) => a.at - b.at);
-    } catch (error) {
-      const { statusCode } = error as { statusCode?: number };
-      if (statusCode === 401) throw error;
-      if (!isError(error)) logShopwareError(error);
-      orders = statusCode === 403 ? [] : null;
-    }
-  }
+  const ahead = holidays.filter(isAhead);
+  const [orders, reservations] = await Promise.all([
+    ordersOf(event, channel, ahead, now, today),
+    reservationsOf(event, channel, ahead, now, dateOf(today)),
+  ]);
   return holidays.map((h) => ({
     ...h,
     orders: !isAhead(h)
       ? []
       : (orders?.filter(({ day }) => Date.parse(h.start) <= day && day <= Date.parse(h.end)).map((o) => o.order) ??
         null),
+    reservations: !isAhead(h)
+      ? []
+      : (reservations?.filter(({ day }) => h.start <= day && day <= h.end).map((r) => r.reservation) ?? null),
   }));
+}
+
+async function ordersOf(event: H3Event, channel: SalesChannel, ahead: Holiday[], now: number, today: number) {
+  const session = await useShopwareSession(event);
+  if (!ahead.length || !session.data.capabilities?.includes("orders")) return [];
+  try {
+    const found = await inTime(WAIT_MS, (signal) => searchOrders(event, [channel.id], wishedFilter(now), signal));
+    const orders = found.flatMap((order): { day: number; at: number; order: HolidayOrder }[] => {
+      const at = momentOf(order.customFields?.[WISHED_AT]);
+      const day = dueDay(order, channel.timeZone);
+      if (at === null || day < today || !isUnfinished(order)) return [];
+      const { id, number, customer, phone } = toOrderSummary(order, new Map(), now, channel.timeZone);
+      return [{ day, at, order: { id, number, customer, phone, when: momentLabel(at, channel.timeZone) } }];
+    });
+    return orders.sort((a, b) => a.at - b.at);
+  } catch (error) {
+    const { statusCode } = error as { statusCode?: number };
+    if (statusCode === 401) throw error;
+    if (!isError(error)) logShopwareError(error);
+    return statusCode === 403 ? [] : null;
+  }
+}
+
+/** What the plugin has at most in one answer, and how far ahead a reservation can be. */
+const MAX_DAYS = 62;
+const MAX_AHEAD = 366;
+
+/** Few stretches of at most 62 days that hold all days of the periods, from today on. */
+export function stretches(holidays: Holiday[], today: string): { from: string; until: string }[] {
+  const last = addDays(today, MAX_AHEAD);
+  const found: { from: string; until: string }[] = [];
+  for (const { start, end } of [...holidays].sort((a, b) => a.start.localeCompare(b.start))) {
+    const until = end < last ? end : last;
+    let from = start > today ? start : today;
+    while (from <= until) {
+      const open = found.at(-1);
+      const limit = open && addDays(open.from, MAX_DAYS - 1);
+      if (open && from <= limit!) {
+        if (until > open.until) open.until = until < limit! ? until : limit!;
+        from = addDays(limit!, 1);
+      } else found.push({ from, until: from });
+    }
+  }
+  return found;
+}
+
+/**
+ * The table reservations still to come on these days. A holiday cancels none, so the staff has to call.
+ *
+ * | reading them                                        | the answer                                       |
+ * | --------------------------------------------------- | ------------------------------------------------ |
+ * | answered                                            | those that wait for their guests, by their start |
+ * | no right, no reservation book, or switched off      | none, and the page says nothing about them       |
+ * | failed or took too long                             | null: the page says that it could not be checked |
+ * | the login is over                                   | 401                                              |
+ */
+async function reservationsOf(event: H3Event, channel: SalesChannel, ahead: Holiday[], now: number, today: string) {
+  const session = await useShopwareSession(event);
+  if (!ahead.length || !session.data.capabilities?.includes("reservations")) return [];
+  try {
+    const answers = await inTime(WAIT_MS, async () => {
+      // asked first, because the plugin refuses the days of a branch without a book
+      if ((await loadReservationSettings(event, channel)).mode !== "book") return [];
+      return Promise.all(stretches(ahead, today).map(({ from, until }) => loadDays(event, channel, from, until)));
+    });
+    return answers
+      .flatMap((answer) => answer.reservations)
+      .filter((row) => ["expected", "due", "late", "other"].includes(phaseOf(row, now)))
+      .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
+      .map((row): { day: string; reservation: HolidayReservation } => ({
+        day: row.day,
+        reservation: {
+          id: row.id,
+          when: momentLabel(Date.parse(row.startsAt), channel.timeZone),
+          people: row.people,
+          name: row.name,
+          phone: row.phone,
+        },
+      }));
+  } catch (error) {
+    const { statusCode } = error as { statusCode?: number };
+    if (statusCode === 401) throw error;
+    if (!isError(error)) logShopwareError(error);
+    return statusCode === 403 ? [] : null;
+  }
 }

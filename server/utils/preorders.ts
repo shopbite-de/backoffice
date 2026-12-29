@@ -114,10 +114,10 @@ export function momentOf(value: unknown): number | null {
 const label = (instant: number, timeZone: string, options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat("de-DE", { timeZone, ...options }).format(instant);
 /** "Samstag, 2. Januar" */
-const dayLabel = (instant: number, timeZone: string) =>
+export const dayLabel = (instant: number, timeZone: string) =>
   label(instant, timeZone, { weekday: "long", day: "numeric", month: "long" });
 /** "18:30" */
-const timeLabel = (instant: number, timeZone: string) =>
+export const timeLabel = (instant: number, timeZone: string) =>
   label(instant, timeZone, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 /** "Samstag, 2. Januar um 18:30 Uhr" */
 export const momentLabel = (instant: number, timeZone: string) =>
@@ -125,7 +125,7 @@ export const momentLabel = (instant: number, timeZone: string) =>
 
 export const midnightOf = (now: number, timeZone: string) => instantOf(dayOf(now, timeZone), timeZone);
 /** "2027-01-02" of `dayOf` */
-const dateOf = (day: number) => new Date(day).toISOString().slice(0, 10);
+export const dateOf = (day: number) => new Date(day).toISOString().slice(0, 10);
 
 export const UNFINISHED = ["open", "in_progress"];
 export const isUnfinished = (order: Pick<OrderFacts, "stateMachineState">) =>

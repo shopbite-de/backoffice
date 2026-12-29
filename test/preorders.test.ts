@@ -1321,7 +1321,9 @@ describe("the orders of a holiday", () => {
     await at(NOW, "zeiten");
     closed("2027-01-02");
     place(ago(60), { [wished]: "2027-01-02T18:30:00+01:00" });
-    expect(await holidays()).toEqual([{ id: ID, start: "2027-01-02", end: "2027-01-02", orders: [] }]);
+    expect(await holidays()).toEqual([
+      { id: ID, start: "2027-01-02", end: "2027-01-02", orders: [], reservations: [] },
+    ]);
     expect(searches).toEqual([]);
     const saved = await call("POST", "/api/holidays", {
       branch: NORD,
@@ -1338,6 +1340,6 @@ describe("the orders of a holiday", () => {
     shopware.answers["/search/order"] = () => {
       throw Object.assign(new FetchError(`Shopware ${statusCode}`), { statusCode });
     };
-    expect(await holidays()).toEqual([{ id: ID, start: "2027-01-02", end: "2027-01-02", orders }]);
+    expect(await holidays()).toEqual([{ id: ID, start: "2027-01-02", end: "2027-01-02", orders, reservations: [] }]);
   });
 });

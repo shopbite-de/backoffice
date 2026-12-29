@@ -100,9 +100,170 @@ export interface HolidayOrder {
   when: string;
 }
 
-/** `orders`: those still to be made, none also when this person may not read orders; null = could not be checked. */
+/** A table reservation for such a day. */
+export interface HolidayReservation {
+  id: string;
+  /** "Samstag, 2. Januar um 19:00 Uhr" */
+  when: string;
+  people: number;
+  name: string;
+  phone: string | null;
+}
+
+/**
+ * `orders`: those still to be made, none also when this person may not read orders; null = could not be checked.
+ * `reservations`: those still to come, in the same way; none also where there is no reservation book.
+ */
 export interface HolidayWithOrders extends Holiday {
   orders: HolidayOrder[] | null;
+  reservations: HolidayReservation[] | null;
+}
+
+/** Whether the branch keeps a reservation book: `missing` = the installed plugin does not know it. */
+export type ReservationMode = "book" | "off" | "missing";
+
+/** How long a visit takes: up to so many people, null = everybody else (always the last one). */
+export interface VisitDuration {
+  upToPeople: number | null;
+  minutes: number;
+}
+
+export interface ReservationSettings {
+  mode: ReservationMode;
+  durations: VisitDuration[];
+  deleteAfterDays: number;
+  /** when old reservations were deleted last, "Dienstag, 29. Dezember um 03:00 Uhr"; null = never yet */
+  lastDeletion: string | null;
+  /** it should have run and did not: guest data stays longer than it should */
+  deletionOverdue: boolean;
+}
+
+export interface DiningTable {
+  id: string;
+  name: string;
+  minPeople: number;
+  maxPeople: number;
+  active: boolean;
+}
+export interface DiningRoom<T extends DiningTable = DiningTable> {
+  id: string;
+  name: string;
+  active: boolean;
+  tables: T[];
+}
+/** Rooms and tables in the restaurant's order. `revision` goes back with the next change. */
+export interface RoomPlan {
+  revision: number;
+  /** `upcoming`: how many reservations are still to come */
+  rooms: DiningRoom<DiningTable & { upcoming: number }>[];
+}
+
+/** What the staff does with a reservation; the plugin names the ones that are possible. */
+export type ReservationStep = "seat" | "free" | "move" | "no-show" | "cancel";
+
+/** Where a reservation stands at this moment (table: server/utils/reservations.ts). */
+export type ReservationPhase =
+  "expected" | "due" | "late" | "missed" | "seated" | "over" | "gone" | "noShow" | "cancelled" | "other";
+
+export interface Reservation {
+  id: string;
+  /** what the person saw, sent back with a step */
+  revision: number;
+  phase: ReservationPhase;
+  /** "2027-01-02", the day whose service it belongs to */
+  day: string;
+  /** an instant, to be sent back; never to compute with */
+  startsAt: string;
+  /** "19:00" and "21:00" in the restaurant's time zone */
+  time: string;
+  until: string;
+  people: number;
+  name: string;
+  phone: string | null;
+  note: string | null;
+  tables: { id: string; name: string; room: string }[];
+  /** the most likely one first */
+  steps: ReservationStep[];
+  /** its state in words, "Seit 20 Min. überfällig"; empty when there is nothing to say yet */
+  said: string;
+  /** it began yesterday and still has its table */
+  fromYesterday: boolean;
+}
+
+/** Whether a table is taken at this moment. */
+export interface TableNow {
+  id: string;
+  name: string;
+  room: string;
+  /** `over`: the guests stay longer than planned; `reserved`: they should be there by now */
+  use: "free" | "seated" | "over" | "reserved";
+  guest: string | null;
+  /** "frei bis 19:30", "besetzt bis 21:00" */
+  said: string;
+}
+
+/** The book of one day. All times are ready to show, in the restaurant's time zone. */
+export interface ReservationDay {
+  day: string;
+  /** "Samstag, 2. Januar" */
+  label: string;
+  isToday: boolean;
+  previous: string;
+  next: string;
+  holiday: boolean;
+  /** "17:00 bis 22:00", empty = closed */
+  hours: string;
+  reservations: Reservation[];
+  /** only today */
+  tables: TableNow[];
+}
+
+/** When guests can come on a day. */
+export interface ReservationTimes {
+  day: string;
+  label: string;
+  isToday: boolean;
+  today: string;
+  tomorrow: string;
+  /** why there are no times; null = there are some */
+  closed: "holiday" | "closed" | "over" | null;
+  /** quarters of an hour; `startsAt` is an instant, to be sent back */
+  times: { startsAt: string; label: string }[];
+  /** guests who are here already */
+  now: { startsAt: string; label: string } | null;
+}
+
+export interface FreeTable {
+  id: string;
+  name: string;
+  room: string;
+  minPeople: number;
+  maxPeople: number;
+  /** alone large enough, and not too large */
+  fits: boolean;
+  /** guests from before are past their time and nobody has said that they left */
+  stillSeated: boolean;
+}
+
+/** The free tables for a visit, the best one first. */
+export interface FreeTables {
+  suggested: string[];
+  tables: FreeTable[];
+}
+
+/** Why the reservation book did not do what was asked, in `data` of the error (table: server/utils/reservations.ts). */
+export interface ReservationRefusal {
+  reason:
+    "invalid" | "time" | "gone" | "off" | "missing" | "taken" | "changed" | "tableInUse" | "tablesChanged" | "busy";
+  /** `invalid`: which field */
+  field?: string;
+  /** `taken`: the ones that are not free, and those that are */
+  tableIds?: string[];
+  free?: FreeTables;
+  /** `changed`: the present one */
+  reservation?: Reservation;
+  /** `tablesChanged`: the present plan */
+  plan?: RoomPlan;
 }
 
 export type Fulfillment = "delivery" | "pickup";
@@ -235,7 +396,7 @@ export interface MenuSectionDetail {
  * role (Shopware still checks every call). Two roles for now:
  * Management (everything) and Personal (orders and ordering settings).
  */
-export type Capability = "orders" | "settings" | "menu" | "hours";
+export type Capability = "orders" | "settings" | "menu" | "hours" | "reservations" | "reservationSetup";
 
 export type StaffRole = "management" | "personal";
 
