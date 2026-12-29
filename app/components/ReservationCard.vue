@@ -11,6 +11,7 @@ const more = ref(false);
 /** "Tisch ist frei" cannot be taken back, so it is asked about here */
 const asking = ref(false);
 const question = useTemplateRef<HTMLElement>("question");
+const answers = useTemplateRef<HTMLElement>("answers");
 const buttons = useTemplateRef<HTMLElement>("buttons");
 const said = useTemplateRef<HTMLElement>("said");
 const main = computed(() => mainSteps(props.reservation));
@@ -26,6 +27,8 @@ async function tap(step: ReservationStep) {
   asking.value = true;
   await nextTick();
   question.value?.focus({ preventScroll: true });
+  // on a phone they may be behind the navigation
+  answers.value?.scrollIntoView?.({ block: "nearest" });
 }
 async function leaveAsking() {
   asking.value = false;
@@ -102,7 +105,8 @@ const isHere = computed(() => ["seated", "over"].includes(props.reservation.phas
         </p>
       </div>
 
-      <!-- the answer that counts is two rows below the button that was tapped, so a second tap there never hits it -->
+      <!-- the answer that counts is where "Mehr" was, right of the button that was tapped: a second tap never hits it,
+           also when the page has scrolled to show both -->
       <div
         v-if="asking"
         role="group"
@@ -113,10 +117,12 @@ const isHere = computed(() => ["seated", "over"].includes(props.reservation.phas
         <p :id="`frage-${reservation.id}`" ref="question" tabindex="-1" class="text-base font-medium">
           Sind alle gegangen? Das lässt sich nicht zurücknehmen.
         </p>
-        <Button size="lg" variant="outline" class="w-full" @click="leaveAsking">Nein, sie sind noch da</Button>
-        <Button size="lg" class="w-full" :aria-disabled="blocked" @click="confirm"
-          >Ja, {{ tablesLabel(reservation.tables) }} ist frei</Button
-        >
+        <div ref="answers" class="flex scroll-mb-[calc(var(--nav-bottom)+0.75rem)] gap-2">
+          <Button size="lg" variant="outline" class="flex-1" @click="leaveAsking">Nein, noch da</Button>
+          <Button size="lg" class="px-3" :aria-disabled="blocked" @click="confirm"
+            >Ja, frei<span class="sr-only">, {{ tablesLabel(reservation.tables) }}</span></Button
+          >
+        </div>
       </div>
       <div v-else-if="reservation.steps.length" ref="buttons" class="flex flex-wrap gap-2">
         <Button

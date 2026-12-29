@@ -138,7 +138,7 @@ const saveDurations = () =>
 
       <FormSection
         title="Wie lange bleiben Ihre Gäste?"
-        hint="So lange ist ein Tisch vergeben. Eine Änderung gilt für neue Reservierungen."
+        hint="So lange ist ein Tisch vergeben. Eine Änderung gilt für neue Reservierungen, und wenn sich die Personenzahl ändert."
       >
         <form class="space-y-4" @submit.prevent="saveDurations">
           <ul class="space-y-3">
