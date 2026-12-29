@@ -23,6 +23,9 @@ import type { ShopwareOrder } from "./orders";
  * | missing or unreadable | readable              | the day the receipt prints, or was placed on, likewise |
  * | missing or unreadable | missing or unreadable | the day it was placed on                               |
  *
+ * By the receipt the wished day is only guessed (it can be the next one), so the card says that it cannot be read and
+ * names the day of the receipt, also under "Neu", where no heading does.
+ *
  * What is said of the receipt (`receiptOf`), by what the printer does. "Requested" is a "Jetzt drucken" of the last 24
  * hours without a print since; older ones the printer forgets.
  *

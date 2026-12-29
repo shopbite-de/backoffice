@@ -469,6 +469,36 @@ describe("an order that is not finished when the day changes", () => {
     expect(await poll("2027-01-02T12:00:00+01:00")).toEqual([0, 0]);
   });
 
+  it.each<[string, unknown[], unknown[]]>([
+    ["no row", [null], []],
+    ["a row of text", ["17:00"], []],
+    ["a row without a time", [{ dayOfWeek: 5, openingTime: "17:00", closingTime: null }], []],
+    ["a time that does not exist", [{ dayOfWeek: 5, openingTime: "17:00", closingTime: "25:00" }], []],
+    ["a day that does not exist", [{ dayOfWeek: "Freitag", openingTime: "17:00", closingTime: "22:00" }], []],
+    ["no holiday", [], [null]],
+    ["a holiday without a day", [], [{ start: null, end: "x" }]],
+  ])(
+    "hours that cannot be read: %s. The list comes, as without hours, and they are asked for again",
+    async (...row) => {
+      const [, businessHours, holidays] = row;
+      place("2027-01-01T20:00+01:00");
+      shopware.answers[hoursPath(NORD)] = () => ({ businessHours });
+      shopware.answers[`/_proxy/store-api/${NORD}/shopbite/holiday`] = () => ({ holidays });
+      await at("2027-01-02T05:58:00+01:00");
+      expect((await heute()).all).toHaveLength(1);
+      // readable a minute later: the shop had closed at 22:00
+      hours(daily("17:00", "22:00"));
+      vi.setSystemTime(new Date("2027-01-02T05:59:00+01:00"));
+      expect((await heute()).all).toEqual([]);
+      // and those count when the next ones cannot be read
+      shopware.answers[hoursPath(NORD)] = () => ({ businessHours });
+      shopware.answers[`/_proxy/store-api/${NORD}/shopbite/holiday`] = () => ({ holidays });
+      await at("2027-01-03T03:00:00+01:00");
+      place("2027-01-02T20:00+01:00");
+      expect((await heute()).all).toEqual([]);
+    },
+  );
+
   it("hours that never come do not hold up the list for longer than 3 seconds", async () => {
     place("2027-01-01T23:00+01:00");
     await at("2027-01-02T00:30+01:00");

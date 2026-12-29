@@ -17,7 +17,7 @@ const HOURS = [
   { dayOfWeek: SUNDAY, openingTime: "17:00", closingTime: "21:00" },
 ];
 type Row = { start: string; end: string };
-type Failure = "hours" | "holidays" | "late" | "a page" | 401 | 403 | null;
+type Failure = "hours" | "holidays" | "late" | "a page" | "no rows" | 401 | 403 | null;
 
 let channel = { id: "c".repeat(32), timeZone: "Europe/Berlin" };
 let hours = HOURS;
@@ -48,6 +48,7 @@ vi.stubGlobal("adminApi", async (_event: unknown, path: string) => {
   if (failure === (isHoliday ? "holidays" : "hours")) throw failed(503);
   if (failure === "late" && isHoliday) return new Promise(() => {});
   if (failure === "a page" && isHoliday) return "<html></html>";
+  if (failure === "no rows" && !isHoliday) return { businessHours: [null] };
   return isHoliday ? { holidays } : { businessHours: hours };
 });
 
@@ -216,16 +217,19 @@ describe.each(Object.entries(STATES))("%s", (_name, state) => {
     );
   });
 
-  it.each<Failure>(["hours", "holidays", "late", "a page", 403])("never open when a read fails: %s", async (what) => {
-    failure = what;
-    const settings = await settingsAt(state.time);
-    expect(settings.opening).toBeNull();
-    expect(orderingCard(settings, settings.opening).title).toBe("Öffnungszeiten nicht bekannt");
-    // the role may not read them (403): no end can be computed; else it may work by the time somebody taps
-    expect(settings.canPauseUntilTonight).toBe(what !== 403);
-    Object.assign(plugin, { orderingOpen: false, orderingPausedUntil: state.time });
-    expect((await cardAt(state.time)).hint).toBe(`${NO_ORDERS} Danach gelten wieder die Öffnungszeiten.`);
-  });
+  it.each<Failure>(["hours", "holidays", "late", "a page", "no rows", 403])(
+    "never open when a read fails: %s",
+    async (what) => {
+      failure = what;
+      const settings = await settingsAt(state.time);
+      expect(settings.opening).toBeNull();
+      expect(orderingCard(settings, settings.opening).title).toBe("Öffnungszeiten nicht bekannt");
+      // the role may not read them (403): no end can be computed; else it may work by the time somebody taps
+      expect(settings.canPauseUntilTonight).toBe(what !== 403);
+      Object.assign(plugin, { orderingOpen: false, orderingPausedUntil: state.time });
+      expect((await cardAt(state.time)).hint).toBe(`${NO_ORDERS} Danach gelten wieder die Öffnungszeiten.`);
+    },
+  );
 });
 
 it("a pause until the last closing says when the shop opens next, not that it does then", async () => {

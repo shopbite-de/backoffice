@@ -1,6 +1,6 @@
 import type { H3Event } from "h3";
 import { loadSchedule } from "./openingStatus";
-import { DAY, dayOf, instantOf, MINUTE, servicesFrom, type Schedule } from "./orderingPause";
+import { DAY, dayOf, instantOf, isReadable, MINUTE, servicesFrom, type Schedule } from "./orderingPause";
 import { dueDay, isUnfinished, UNFINISHED } from "./preorders";
 import type { ShopwareOrder } from "./orders";
 import type { SalesChannel } from "./salesChannel";
@@ -28,14 +28,16 @@ import type { SalesChannel } from "./salesChannel";
  * | goes on in a row of the next day (Friday to  | the same: to 23:59 or 24:00, then from 00:00,  |
  * | 24:00, Saturday 00:00 to 03:00)              | unless that row lasts beyond noon              |
  * | there was none: closing day, holiday         | `FINISHING` after midnight                     |
- * | nobody knows: the hours could not be read    | `UNKNOWN`                                      |
+ * | nobody knows: the hours could not be read,   | `UNKNOWN`                                      |
+ * | or a row of them says no day or time         |                                                |
  *
  * A tablet goes on after closing, so also a shop that closed before midnight keeps them a little beyond it.
  *
  * So a kitchen can finish what it works on, and a restaurant that never marks an order as finished, or has no receipt
  * printer, sees those of one evening at most and starts the next day with an empty list.
  *
- * Until noon the hours are read for it, every 10 minutes, and the last ones known count when that fails. After noon
+ * Until noon the hours are read for it, every 10 minutes. When that fails, or brings what cannot be read, it is asked
+ * again after a minute and the last readable ones count meanwhile: the list never fails for the hours. After noon
  * nothing is asked.
  */
 const HOUR = 60 * MINUTE;
@@ -72,8 +74,11 @@ async function recentSchedule(event: H3Event, channel: SalesChannel): Promise<Sc
   if (known && age >= 0 && age < known.countsFor) return known.schedule;
   const next = { schedule: known?.schedule ?? null, readAt: Date.now(), countsFor: RETRY_MS };
   try {
-    next.schedule = await loadSchedule(event, channel, WAIT_MS);
-    next.countsFor = FRESH_MS;
+    const read = await loadSchedule(event, channel, WAIT_MS);
+    if (read.hours.every(isReadable)) {
+      next.schedule = read;
+      next.countsFor = FRESH_MS;
+    }
   } catch (error) {
     if ((error as { statusCode?: number }).statusCode === 401) throw error;
   }
