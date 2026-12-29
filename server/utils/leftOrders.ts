@@ -1,6 +1,6 @@
 import type { H3Event } from "h3";
-import { loadSchedule } from "./openingStatus";
-import { DAY, dayOf, instantOf, isReadable, MINUTE, servicesFrom, type Schedule } from "./orderingPause";
+import { recentSchedule } from "./branchHours";
+import { DAY, dayOf, instantOf, MINUTE, servicesFrom, type Schedule } from "./orderingPause";
 import { dueDay, isUnfinished, UNFINISHED } from "./preorders";
 import type { ShopwareOrder } from "./orders";
 import type { SalesChannel } from "./salesChannel";
@@ -36,9 +36,8 @@ import type { SalesChannel } from "./salesChannel";
  * So a kitchen can finish what it works on, and a restaurant that never marks an order as finished, or has no receipt
  * printer, sees those of one evening at most and starts the next day with an empty list.
  *
- * Until noon the hours are read for it, every 10 minutes. When that fails, or brings what cannot be read, it is asked
- * again after a minute and the last readable ones count meanwhile: the list never fails for the hours. After noon
- * nothing is asked.
+ * Until noon the hours are read for it (`recentSchedule`, table in branchHours.ts): the list never fails for them. After
+ * noon nothing is asked.
  */
 const HOUR = 60 * MINUTE;
 /** For the last orders of a service: cooked, delivered, marked as finished. */
@@ -58,32 +57,6 @@ export function limitOf(day: number, schedule: Schedule | null, timeZone: string
     services.push(...servicesFrom(schedule, day + DAY).filter(({ start, end }) => start === midnight && end <= noon));
   }
   return Math.min(Math.max(midnight, ...services.map(({ end }) => end)) + FINISHING, noon);
-}
-
-const FRESH_MS = 10 * MINUTE;
-/** After a failure, so that not every poll waits for it. */
-const RETRY_MS = MINUTE;
-/** The new orders of now wait for it. */
-const WAIT_MS = 3_000;
-/** The last hours read per branch, null = none yet. They are the same for everybody. */
-const recent = new Map<string, { schedule: Schedule | null; readAt: number; countsFor: number }>();
-
-async function recentSchedule(event: H3Event, channel: SalesChannel): Promise<Schedule | null> {
-  const known = recent.get(channel.id);
-  const age = known ? Date.now() - known.readAt : -1;
-  if (known && age >= 0 && age < known.countsFor) return known.schedule;
-  const next = { schedule: known?.schedule ?? null, readAt: Date.now(), countsFor: RETRY_MS };
-  try {
-    const read = await loadSchedule(event, channel, WAIT_MS);
-    if (read.hours.every(isReadable)) {
-      next.schedule = read;
-      next.countsFor = FRESH_MS;
-    }
-  } catch (error) {
-    if ((error as { statusCode?: number }).statusCode === 401) throw error;
-  }
-  recent.set(channel.id, next);
-  return next.schedule;
 }
 
 /** The branches whose unfinished orders of yesterday are still shown, by the first table. */

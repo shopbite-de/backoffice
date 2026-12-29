@@ -2,6 +2,7 @@ import type { H3Event } from "h3";
 import type { OrderLine, OrderStatus, OrderSummary } from "#shared/types/backoffice";
 import { DEFAULT_TIME_ZONE } from "./orderingPause";
 import { leftFrom, preorderOf, receiptOf, type OrderFacts } from "./preorders";
+import { isQuiet } from "./printerOff";
 
 export interface LineItem {
   id: string;
@@ -37,6 +38,7 @@ export interface ShopwareOrder {
   addresses: OrderAddress[];
   deliveries: {
     shippingMethod: {
+      id?: string;
       customFields: Record<string, unknown> | null;
       // custom fields merged over the language fallback, as Shopware reads them
       translated?: { customFields?: Record<string, unknown> | null };
@@ -83,7 +85,7 @@ export const ORDER_INCLUDES = {
   order_delivery: ["shippingMethod", "shippingOrderAddress"],
   order_transaction: ["createdAt", "paymentMethod", "stateMachineState"],
   payment_method: ["distinguishableName", "name"],
-  shipping_method: ["customFields", "translated"],
+  shipping_method: ["id", "customFields", "translated"],
   order_address: ["id", "street", "zipcode", "city", "phoneNumber"],
 };
 
@@ -150,6 +152,7 @@ export function toOrderSummary(
   channelName: Map<string, string>,
   now = Date.now(),
   timeZone = DEFAULT_TIME_ZONE,
+  onAt: number | null = null,
 ): OrderSummary {
   const delivery = order.deliveries[0];
   const pickup = isPickup(delivery?.shippingMethod ?? null);
@@ -177,7 +180,8 @@ export function toOrderSummary(
     printedAt: textField(order.customFields, "shopbite_printed_at"),
     preorder: preorderOf(order, now, timeZone),
     leftFrom: leftFrom(order, now, timeZone),
-    receipt: receiptOf(order, now, timeZone),
+    receipt: receiptOf(order, now, timeZone, onAt),
+    quiet: isQuiet(order, now, onAt),
     lines: toLines(order.lineItems),
   };
 }

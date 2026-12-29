@@ -23,14 +23,21 @@ import type { OrderSummary } from "#shared/types/backoffice";
  * | known as             | now                                                  | rings |
  * | -------------------- | ---------------------------------------------------- | ----- |
  * | not known            | "Neu", or in progress: printed between two reads     | yes   |
- * | not known            | waits for its receipt, done, cancelled               | no    |
- * | waiting              | its receipt is due, or has printed by itself         | yes   |
- * | waiting              | "Jetzt drucken" was tapped                           | no    |
- * | waiting              | still waits, done, cancelled                         | no    |
+ * | not known            | standing by, done, cancelled                         | no    |
+ * | standing by          | its receipt is due or overdue, or printed by itself  | yes   |
+ * | standing by          | "Jetzt drucken" was tapped                           | no    |
+ * | standing by          | still stands by, done, cancelled                     | no    |
+ * | not known, standing by | in progress, printed before the warning (`quiet`)  | no    |
  * | in progress, done, cancelled | "Neu": somebody opened it again              | yes   |
  * | "Neu"                | anything                                             | no    |
  * | anything             | the same on the next day, then left from yesterday   | no    |
  * | anything             | gone; back again it is compared with what it was     | no    |
+ *
+ * "Standing by" (`standsBy`): it waits for its print time, or that has passed and the printer is probably still off. A
+ * printer that is switched on before the shop opens prints then, and nobody has to hear that.
+ *
+ * An order that rang too early, because the hours could not be read, stands by again once they can, and rings a second
+ * time with its warning: the first one was heard by nobody.
  *
  * What ringing does. Sound is per device (localStorage), and browsers allow it only after a tap or key on the page:
  *
@@ -130,9 +137,9 @@ export function useNewOrderAlert(orders: Ref<OrderSummary[] | null | undefined>)
 
   /** The second table above. */
   function rings(now: OrderSummary, was: OrderSummary | undefined) {
-    const isHere = isNew(now) || now.status === "in_arbeit";
+    const isHere = isNew(now) || (now.status === "in_arbeit" && !now.quiet);
     if (!was) return isHere;
-    if (isWaiting(was)) return isHere && now.printRequestedAt === was.printRequestedAt;
+    if (standsBy(was)) return isHere && now.printRequestedAt === was.printRequestedAt;
     return isNew(now) && !isNew(was);
   }
   watch(

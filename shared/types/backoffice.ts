@@ -35,6 +35,8 @@ export interface OrderSummary {
   leftFrom: string | null;
   /** null = nothing to say but the two times above */
   receipt: OrderReceipt | null;
+  /** in progress, and its receipt printed before anybody had to be there: no bell (server/utils/printerOff.ts) */
+  quiet: boolean;
 }
 
 /** An order for a later day than the one it was placed on, ready to show in the time zone of its branch. */
@@ -53,7 +55,7 @@ export interface Preorder {
 
 /** A receipt that prints at a set time (table: server/utils/preorders.ts). */
 export interface OrderReceipt {
-  state: "waiting" | "due" | "overdue" | "missing";
+  state: "waiting" | "off" | "due" | "overdue" | "missing";
   text: string;
 }
 

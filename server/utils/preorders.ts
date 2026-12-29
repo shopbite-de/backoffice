@@ -1,5 +1,5 @@
 import type { OrderReceipt, OrderSummary, Preorder } from "#shared/types/backoffice";
-import { isForLaterDay, isWaiting } from "#shared/utils/orderLists";
+import { isForLaterDay, standsBy } from "#shared/utils/orderLists";
 import { DAY, dayOf, instantOf, MINUTE } from "./orderingPause";
 import type { ShopwareOrder } from "./orders";
 
@@ -35,10 +35,14 @@ import type { ShopwareOrder } from "./orders";
  * | `open`        | any                     | yes       | null: "Druck angefordert", then "Drucker antwortet nicht" |
  * | `open`        | ahead                   | no        | `waiting`: not new, "Bon druckt am … um …"              |
  * | `open`        | passed, printed since   | no        | null: "Gedruckt um …"                                   |
+ * | `open`        | passed, printer off (*) | no        | `off`: not new, "Bon druckt, sobald der Drucker an ist" |
  * | `open`        | passed, up to a minute  | no        | `due`: new, "Bon druckt jetzt"                          |
  * | `open`        | passed, over a minute   | no        | `overdue`: new, "Drucker antwortet nicht"               |
  * | `in_progress` | ahead, never printed    | no        | `missing`: moved on by hand, "Kein Bon gedruckt"        |
  * | anything else |                         |           | null: "Gedruckt um …", or nothing                       |
+ *
+ * (*) Probably: up to a minute after the moment the printer of the branch should be on (`printerOnAt`, table in
+ * printerOff.ts), when that is later than the print time. Then the receipt is `overdue`, never `due`.
  *
  * What a tap does (`refusalOf`). Tabs are up to 20 s old, and the printer and other people change orders too. So the
  * browser says whether its question named the missing receipt (`asked`), and the server reads the order again:
@@ -52,13 +56,17 @@ import type { ShopwareOrder } from "./orders";
  * | cancelled, has a print time | no   | Shopware decides          | Shopware decides     | 409, says so           |
  * | anything else              | no    | Shopware decides          | Shopware decides     | requests the print     |
  *
+ * "Due" is every receipt whose print time has passed, also while the printer is probably `off`: somebody may switch it on
+ * at any second. So the page asks and sends for such an order what it does for a due one, and nobody reads the hours for
+ * a tap.
+ *
  * What remains: the printer can take the order between this read and Shopware's change, some milliseconds, or have it in
  * its queue already. Then the receipt of a cancelled order prints.
  */
 export const WISHED_AT = "shopbite_wished_at";
 export const PRINT_AT = "shopbite_print_at";
 const REQUESTED_AT = "shopbite_print_requested_at";
-const PRINTED_AT = "shopbite_printed_at";
+export const PRINTED_AT = "shopbite_printed_at";
 
 /** The printer asks every 10 s; as long as after "Jetzt drucken". */
 const PRINT_GRACE = MINUTE;
@@ -165,7 +173,17 @@ function isRequested(fields: OrderFacts["customFields"], now: number): boolean {
   return requestedAt !== null && now - requestedAt <= REQUEST_COUNTS && (printedAt === null || printedAt < requestedAt);
 }
 
-export function receiptOf(order: OrderFacts, now: number, timeZone: string): OrderReceipt | null {
+/** The printer is probably off at this moment, and has a minute to print once it is on. */
+export const isPrinterOff = (printAt: number, onAt: number | null, at: number) =>
+  onAt !== null && onAt > printAt && at >= printAt && at - onAt <= PRINT_GRACE;
+
+/** `onAt`: `printerOnAt`; null = not asked, or an order for the day it was placed on. */
+export function receiptOf(
+  order: OrderFacts,
+  now: number,
+  timeZone: string,
+  onAt: number | null = null,
+): OrderReceipt | null {
   const state = order.stateMachineState.technicalName;
   const printAt = momentOf(order.customFields?.[PRINT_AT]);
   if (printAt === null || isRequested(order.customFields, now)) return null;
@@ -179,6 +197,7 @@ export function receiptOf(order: OrderFacts, now: number, timeZone: string): Ord
     return { state: "waiting", text: `Bon druckt ${day} um ${timeLabel(printAt, timeZone)} Uhr` };
   }
   if (printedAt !== null && printedAt >= printAt) return null;
+  if (isPrinterOff(printAt, onAt, now)) return { state: "off", text: "Bon druckt, sobald der Drucker an ist" };
   return now - printAt > PRINT_GRACE
     ? { state: "overdue", text: "Drucker antwortet nicht" }
     : { state: "due", text: "Bon druckt jetzt" };
@@ -241,14 +260,20 @@ export const printFilter = (now: number) => sinceFilter(PRINT_AT, now);
 
 /**
  * All orders in the order they are shown (lists: shared/utils/orderLists.ts): new ones and those of today with the
- * newest on top, where an order is as new as its receipt; then what waits for its receipt today, and the later days, the
- * next first.
+ * newest on top, where an order is as new as its receipt, or as the moment the printer should have been on (`onAt`, for
+ * the ones under "Neu"); then what stands by today, and the later days, the next first.
  */
-export function sortForDisplay(orders: { order: ShopwareOrder; summary: OrderSummary }[]): OrderSummary[] {
-  const block = ({ summary }: (typeof orders)[number]) => (isForLaterDay(summary) ? 2 : isWaiting(summary) ? 1 : 0);
+export function sortForDisplay(
+  orders: { order: ShopwareOrder; summary: OrderSummary; onAt?: number | null }[],
+): OrderSummary[] {
+  const block = ({ summary }: (typeof orders)[number]) => (isForLaterDay(summary) ? 2 : standsBy(summary) ? 1 : 0);
   const placed = ({ order }: (typeof orders)[number]) => Date.parse(order.orderDateTime);
   const dueAt = (entry: (typeof orders)[number]) =>
-    Math.max(placed(entry), momentOf(entry.order.customFields?.[PRINT_AT]) ?? 0);
+    Math.max(
+      placed(entry),
+      momentOf(entry.order.customFields?.[PRINT_AT]) ?? 0,
+      entry.summary.status === "neu" ? (entry.onAt ?? 0) : 0,
+    );
   const wishedAt = (entry: (typeof orders)[number]) => dueMoment(entry.order.customFields) ?? 0;
   return [...orders]
     .sort(

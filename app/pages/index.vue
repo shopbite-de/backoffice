@@ -181,7 +181,7 @@ async function confirmCancel() {
 const today = computed(() => (orders.value ?? []).filter(countsToday));
 // with what is left from yesterday
 const current = computed(() => (orders.value ?? []).filter((o) => !o.preorder?.later));
-const waiting = computed(() => current.value.filter(isWaiting));
+const waiting = computed(() => current.value.filter(standsBy));
 const laterDays = computed(() => {
   const days = new Map<string, { label: string; orders: OrderSummary[] }>();
   // the server has sorted them, the next day first

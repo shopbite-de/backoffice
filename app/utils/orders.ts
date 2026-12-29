@@ -12,8 +12,8 @@ export const ORDER_STATUS: Record<OrderStatus, string> = {
 export function printState(order: OrderSummary, now: number): { label: string; warn: boolean } | null {
   if (order.receipt) {
     const { state, text } = order.receipt;
-    // printed before and opened again: it waits for its next receipt
-    const before = isWaiting(order) && order.printedAt ? `Gedruckt um ${time(order.printedAt)}. ` : "";
+    // printed before and opened again: its next receipt is still to come
+    const before = standsBy(order) && order.printedAt ? `Gedruckt um ${time(order.printedAt)}. ` : "";
     return { label: before + text, warn: state === "overdue" || state === "missing" };
   }
   const requested = order.printRequestedAt ? Date.parse(order.printRequestedAt) : null;
