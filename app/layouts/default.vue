@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { CircleUser, Clock, ClipboardList, LogOut, Menu, TriangleAlert, UtensilsCrossed } from "@lucide/vue";
+import {
+  CalendarCheck,
+  CircleUser,
+  Clock,
+  ClipboardList,
+  LogOut,
+  Menu,
+  TriangleAlert,
+  UtensilsCrossed,
+} from "@lucide/vue";
 import type { Capability } from "#shared/types/backoffice";
 
 const route = useRoute();
@@ -9,16 +18,31 @@ const { picked, elsewhere, error: switchError } = useBranch();
 const switchTo = useBranchSwitch();
 const auth = computed(() => (session.value?.loggedIn ? session.value : null));
 
-// `short` is the label in the bottom bar of phones, where four words must fit in 360 px
+// `short` is the label in the bottom bar of phones, where five words must fit in 360 px
 const LINKS: { to: string; label: string; short: string; icon: typeof Clock; capability?: Capability }[] = [
   { to: "/", label: "Heute", short: "Heute", icon: ClipboardList, capability: "orders" },
+  // only with a reservation book (useReservationMode)
+  { to: "/reservierungen", label: "Reservierungen", short: "Tische", icon: CalendarCheck, capability: "reservations" },
   { to: "/speisekarte", label: "Speisekarte", short: "Karte", icon: UtensilsCrossed, capability: "menu" },
   { to: "/oeffnungszeiten", label: "Öffnungszeiten", short: "Zeiten", icon: Clock, capability: "hours" },
   // everyone: own passkeys
   { to: "/zugang", label: "Mein Zugang", short: "Zugang", icon: CircleUser },
 ];
 // the role decides which areas a person sees (Shopware enforces it on top)
-const links = computed(() => LINKS.filter((l) => !l.capability || auth.value?.capabilities.includes(l.capability)));
+const { mode: reservationMode } = useReservationMode();
+useReservationModeReads();
+const links = computed(() =>
+  LINKS.filter(
+    (l) =>
+      (!l.capability || auth.value?.capabilities.includes(l.capability)) &&
+      (l.capability !== "reservations" || reservationMode.value === "book"),
+  ),
+);
+// switched off it is no area, but the management must find the switch
+const mayStartBook = computed(
+  () => reservationMode.value === "off" && auth.value?.capabilities.includes("reservationSetup"),
+);
+const START_BOOK = "/reservierungen/einstellungen";
 // a section stays marked on its sub pages (dish editor, sections)
 const isActive = (to: string) => (to === "/" ? route.path === "/" : route.path.startsWith(to));
 // two columns only with the sidebar (see template root); the login page is centred
@@ -87,6 +111,9 @@ function decide(id: string) {
               <span>Darstellung</span>
               <ColorModeButton />
             </div>
+            <Button v-if="mayStartBook" variant="outline" class="w-full" as-child>
+              <NuxtLink :to="START_BOOK"><CalendarCheck aria-hidden="true" />Reservierungen einrichten</NuxtLink>
+            </Button>
             <InstallAppButton class="w-full" />
             <Button variant="outline" class="w-full" @click="logout"><LogOut aria-hidden="true" />Abmelden</Button>
           </div>
@@ -142,7 +169,12 @@ function decide(id: string) {
             </li>
           </ul>
         </nav>
-        <div class="px-3"><InstallAppButton class="w-full" /></div>
+        <div class="space-y-2 px-3">
+          <Button v-if="mayStartBook" variant="ghost" class="w-full justify-start" as-child>
+            <NuxtLink :to="START_BOOK"><CalendarCheck aria-hidden="true" />Reservierungen einrichten</NuxtLink>
+          </Button>
+          <InstallAppButton class="w-full" />
+        </div>
         <div class="flex items-center gap-1 p-3">
           <ColorModeButton />
           <Button variant="ghost" class="flex-1 justify-start" @click="logout">
