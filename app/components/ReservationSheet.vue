@@ -76,6 +76,8 @@ watch([startsAt, () => visit?.day.value], () => (problem.time = undefined));
 watch(name, () => (problem.name = undefined));
 const error = ref<string | null>(props.why ?? null);
 const sending = ref(false);
+/** a try had no answer, so `before` may no longer be what is stored */
+const isUnsure = ref(false);
 const box = useTemplateRef<HTMLElement>("box");
 const peopleField = useTemplateRef<{ focus: () => void }>("peopleField");
 const guestFields = useTemplateRef<{ focus: () => void }>("guestFields");
@@ -100,8 +102,14 @@ async function save() {
   error.value = null;
   // tapped before the times or the tables were there, or the day was changed meanwhile
   await visitSettled(visit, choice);
-  if (!(await isComplete()) || isSame.value) {
+  const isReady = await isComplete();
+  if (!isReady || isSame.value) {
     sending.value = false;
+    if (isReady && isUnsure.value) {
+      await say(
+        "Der erste Versuch ist vielleicht gespeichert. Bitte abbrechen und in der Liste nachsehen, was dort steht.",
+      );
+    }
     return;
   }
   const result = await props.send(change.value);
@@ -115,6 +123,7 @@ async function save() {
     problem.time = errorMessage(result.error);
     await focusBox();
   } else if (result.kind === "unknown") {
+    isUnsure.value = true;
     await say(
       "Keine Antwort. Vielleicht ist es trotzdem gespeichert. Bitte noch einmal tippen, es wird nichts doppelt geändert.",
     );
@@ -164,7 +173,7 @@ async function focusBox() {
           :problem="problem.name"
         />
         <div class="flex flex-col gap-2">
-          <Button type="submit" size="lg" :aria-disabled="sending || isSame">
+          <Button type="submit" size="lg" :aria-disabled="sending || (isSame && !isUnsure)">
             {{ sending ? "Speichert…" : isChange ? "Speichern" : "Hier sitzen sie" }}
           </Button>
           <Button size="lg" variant="outline" @click="emit('close')">Abbrechen</Button>
