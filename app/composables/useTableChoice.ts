@@ -14,7 +14,7 @@ export type TableQuery = string | null;
  * | refusal (409)                      | else the tables the reservation has (`own`), when they do; else the           |
  * |                                    | suggestion, else nothing                                                      |
  * | tap on a table                     | this one; with "Mehrere Tische" on it is added or taken away                  |
- * | no single table fits               | "Mehrere Tische" is on                                                        |
+ * | no single table has enough seats   | "Mehrere Tische" is on                                                        |
  * | people, day or time change         | what is chosen stays until the new answer; an answer for before is dropped    |
  * | the read fails                     | nothing is chosen, `error` says why. A new entry goes without a table then:   |
  * |                                    | the plugin takes the best one; one that needs nothing new keeps its own       |
@@ -35,7 +35,11 @@ export interface OwnTables {
   people: number;
   needs: "nothing" | "time" | "seats";
 }
-export function useTableChoice(query: Ref<TableQuery>, own: () => OwnTables | null = () => null) {
+export function useTableChoice(
+  query: Ref<TableQuery>,
+  people: () => number | null,
+  own: () => OwnTables | null = () => null,
+) {
   const api = useBranchApi();
   const free = shallowRef<FreeTables | null>(null);
   const selected = ref<string[]>([]);
@@ -68,7 +72,7 @@ export function useTableChoice(query: Ref<TableQuery>, own: () => OwnTables | nu
     free.value = next;
     const kept = selected.value.filter(isFree);
     const before = ownIds();
-    if (!next.tables.some((t) => t.fits)) several.value = true;
+    if (!next.tables.some((t) => t.maxPeople >= (people() ?? 1))) several.value = true;
     else if (!byHand) several.value = before.length > 1;
     if (byHand && kept.length && kept.length === selected.value.length) return;
     byHand = false;

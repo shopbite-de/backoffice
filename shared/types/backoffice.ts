@@ -103,6 +103,8 @@ export interface HolidayOrder {
 /** A table reservation for such a day. */
 export interface HolidayReservation {
   id: string;
+  /** the page it is on; after midnight still the day before */
+  day: string;
   /** "Samstag, 2. Januar um 19:00 Uhr" */
   when: string;
   people: number;

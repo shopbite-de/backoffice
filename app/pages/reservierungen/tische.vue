@@ -10,6 +10,7 @@ import type { DiningRoom, DiningTable, RoomPlan } from "#shared/types/backoffice
  * | saved                         | the sheet closes, or stays for the next table ("Speichern und nächster Tisch")         |
  * | somebody else was faster      | the present plan is shown, the sheet keeps what was typed; saving again changes it there |
  * | the table has reservations    | the sheet says so and offers to switch it off instead                                  |
+ * | "Fertig"                      | saves what was typed; after a failure it is "Nicht speichern" and closes               |
  * | no answer                     | the sheet stays; the same again changes nothing twice, because the page makes the ids  |
  */
 definePageMeta({ capability: "reservationSetup" });
@@ -31,15 +32,22 @@ const saved = ref<string | null>(null);
 const upcoming = ref(0);
 /** it cannot be deleted, so switching it off is what helps */
 const inUse = ref(false);
+/** also when it is the value that stood there */
+let isTyped = false;
 
 function openForm(next: TableForm | RoomForm, reservations = 0) {
   form.value = next;
+  isTyped = false;
   upcoming.value = reservations;
   problem.value = null;
   saved.value = null;
   inUse.value = false;
 }
 const rooms = computed(() => plan.value?.rooms ?? []);
+const roomName = computed(() => {
+  const now = form.value;
+  return now?.kind === "table" ? rooms.value.find((r) => r.id === now.roomId)?.name : "";
+});
 const tablesOf = (roomId: string) => rooms.value.find((r) => r.id === roomId)?.tables ?? [];
 
 const newRoom = () =>
@@ -134,7 +142,7 @@ async function save(next = false) {
     return;
   }
   const table = { id, name: name.trim(), minPeople, maxPeople, active };
-  if (!(await put((all) => withTable(all, table, roomId, position), `${table.name} gespeichert`))) return;
+  if (!(await put((all) => withTable(all, table, roomId, position), `${tablesLabel([table])} gespeichert`))) return;
   if (!next) {
     form.value = null;
     return;
@@ -145,18 +153,24 @@ async function save(next = false) {
   await nextTick();
   document.getElementById("tisch-name")?.focus();
 }
+/** "Fertig": a table that was typed is not lost */
+function finish() {
+  if (problem.value || !isTyped) form.value = null;
+  else void save();
+}
 const switchOffInstead = () => {
   if (form.value) form.value.active = false;
   void save();
 };
 
+const label = (of: TableForm | RoomForm) => (of.kind === "table" ? tablesLabel([of]) : of.name);
 const asked = ref(false);
 async function remove() {
   const now = form.value;
   if (!now) return;
   const gone = await put(
     (all) => (now.kind === "room" ? withoutRoom(all, now.id) : withoutTable(all, now.id)),
-    `${now.name} gelöscht`,
+    `${label(now)} gelöscht`,
   );
   if (gone) form.value = null;
 }
@@ -187,7 +201,13 @@ const seatsLabel = (t: DiningTable) =>
     <LoadError v-else-if="!plan" :error="error" :retry="refresh" />
 
     <template v-else>
-      <p role="status" :class="saved && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'">
+      <p
+        role="status"
+        :class="
+          saved &&
+          'sticky top-2 z-20 rounded-lg border border-success/50 bg-card px-4 py-2 text-base font-medium text-success'
+        "
+      >
         {{ saved }}
       </p>
       <Card v-if="!rooms.length">
@@ -253,19 +273,20 @@ const seatsLabel = (t: DiningTable) =>
             >
             <SheetDescription class="text-base">{{
               form.kind === "table"
-                ? upcoming
-                  ? `${upcoming === 1 ? "1 Reservierung kommt" : `${upcoming} Reservierungen kommen`} noch an diesen Tisch.`
-                  : "So heißt er auch in der Reservierung."
+                ? `Im Raum „${roomName}“.${upcoming ? ` ${upcoming === 1 ? "1 Reservierung kommt" : `${upcoming} Reservierungen kommen`} noch an diesen Tisch.` : ""}`
                 : "Zum Beispiel Gastraum oder Nebenzimmer."
             }}</SheetDescription>
           </SheetHeader>
-          <form class="space-y-5 px-6 pb-6 pointer-coarse:text-base" @submit.prevent="save()">
+          <form class="space-y-5 px-6 pb-6 pointer-coarse:text-base" @input="isTyped = true" @submit.prevent="save()">
             <p role="status" :class="saved && 'rounded-lg bg-success/5 px-4 py-2 text-base font-medium text-success'">
               {{ saved }}
             </p>
             <div class="space-y-2">
               <Label for="tisch-name" class="text-base">Name</Label>
               <Input id="tisch-name" v-model="form.name" required maxlength="64" autocomplete="off" />
+              <p v-if="form.kind === 'table'" class="text-sm text-muted-foreground">
+                Nur Nummer oder Kürzel, zum Beispiel 7 oder K2. „Tisch“ steht in der Reservierung schon davor.
+              </p>
             </div>
             <fieldset v-if="form.kind === 'table'" class="space-y-2">
               <legend class="text-base font-medium">Für wie viele Personen?</legend>
@@ -293,6 +314,9 @@ const seatsLabel = (t: DiningTable) =>
                   class="w-20"
                 />
               </div>
+              <p class="text-sm text-muted-foreground">
+                Weniger Personen bekommen ihn nicht vorgeschlagen. Mit „Von 1“ ist er für alle da.
+              </p>
             </fieldset>
             <div v-if="form.kind === 'table' && rooms.length > 1" class="space-y-2">
               <Label for="tisch-raum" class="text-base">Raum</Label>
@@ -338,9 +362,15 @@ const seatsLabel = (t: DiningTable) =>
                 @click="form.kind === 'table' && form.isNew && save()"
                 >Speichern</Button
               >
-              <Button size="lg" variant="outline" @click="form = null">{{
-                form.isNew && form.kind === "table" ? "Fertig" : "Abbrechen"
-              }}</Button>
+              <Button
+                v-if="form.isNew && form.kind === 'table'"
+                size="lg"
+                variant="outline"
+                :aria-disabled="saving"
+                @click="saving || finish()"
+                >{{ problem ? "Nicht speichern" : "Fertig" }}</Button
+              >
+              <Button v-else size="lg" variant="outline" @click="form = null">Abbrechen</Button>
               <Button v-if="!form.isNew" size="lg" variant="destructive" class="mt-4" @click="asked = true">
                 {{ form.kind === "table" ? "Tisch löschen" : "Raum mit seinen Tischen löschen" }}
               </Button>
@@ -353,7 +383,7 @@ const seatsLabel = (t: DiningTable) =>
     <AlertDialog v-model:open="asked">
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>{{ form?.name }} löschen?</AlertDialogTitle>
+          <AlertDialogTitle>{{ form && label(form) }} löschen?</AlertDialogTitle>
           <AlertDialogDescription>
             {{ form?.kind === "room" ? "Auch alle Tische in diesem Raum. " : "" }}Das lässt sich nicht rückgängig
             machen. Soll er nur eine Zeit lang nichts annehmen, schalten Sie ihn aus.

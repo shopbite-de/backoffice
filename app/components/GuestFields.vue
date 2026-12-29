@@ -25,7 +25,7 @@ defineExpose({ focus: () => document.getElementById(`${id}-name`)?.focus() });
       <p :id="`${id}-name-grund`" role="status" class="font-medium text-destructive">{{ problem }}</p>
     </div>
     <div class="space-y-2">
-      <Label :for="`${id}-telefon`" class="text-base">Telefon</Label>
+      <Label :for="`${id}-telefon`" class="text-base">Telefon (freiwillig)</Label>
       <Input :id="`${id}-telefon`" v-model="phone" type="tel" maxlength="40" autocomplete="off" />
     </div>
     <div class="space-y-2">

@@ -68,7 +68,10 @@ export function useVisitTime(
     if (!present || present.day !== shownDay.value) return list;
     const { startsAt, time, timeNote, clock } = present;
     const label = `${time} (${[timeNote, "wie bisher"].filter(Boolean).join(", ")})`;
-    return [{ startsAt, label, clock }, ...list.filter((t) => t.startsAt !== startsAt)];
+    const others = list.filter((t) => t.startsAt !== startsAt);
+    // in its place, so that the list opens among the times around it
+    const place = others.findIndex((t) => t.clock !== null && t.startsAt > startsAt);
+    return others.toSpliced(place < 0 ? others.length : place, 0, { startsAt, label, clock });
   });
   const wanted = shallowRef<{ startsAt: string; clock: string | null } | null>(present ?? null);
   const startsAt = computed(() => {
