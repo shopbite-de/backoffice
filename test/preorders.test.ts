@@ -1,7 +1,7 @@
 import { FetchError } from "ofetch";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HolidayWithOrders, OrderSummary } from "../shared/types/backoffice";
-import { call, ID, logIns, NORD, reset, shopware, SUED } from "./browser";
+import { call, ID, idle, logIns, NORD, reset, shopware, SUED } from "./browser";
 
 /*
  * Orders for another day, through the real middleware and handlers. The fake Shopware filters, sorts and pages like the
@@ -222,6 +222,25 @@ describe("the day of an order", () => {
     expect(await heute()).toMatchObject({ today: [], later: [] });
   });
 
+  // what PHP makes of these, and so the receipt printer (null = refuses it), checked with PHP 8.4
+  it.each([
+    ["+14:00", "04:30"],
+    ["+14", "04:30"],
+    ["+24:00", null],
+    ["+25:00", null],
+    ["-25:00", null],
+    ["+99:99", null],
+    ["+01:60", null],
+    ["+0199", null],
+  ])("a print time with the offset %s is read like the printer does", async (offset, inUtc) => {
+    await at("2027-01-02T03:00:00Z");
+    place("2027-01-02T02:00:00Z", { [print]: `2027-01-02T18:30:00${offset}` });
+    const { receipt } = (await heute()).all[0]!;
+    if (offset === "+24:00") expect(receipt!.state).toBe("overdue");
+    else if (inUtc) expect(receipt!.text).toBe("Bon druckt heute um 05:30 Uhr");
+    else expect(receipt).toBeNull();
+  });
+
   it("starts at midnight on the days the clocks change", async () => {
     place("2027-03-27T23:59:59+01:00");
     const first = place("2027-03-28T00:00:00+01:00");
@@ -329,6 +348,18 @@ describe("the list", () => {
   });
 });
 
+describe("an order of a later day whose receipt is due", () => {
+  it("is among the new ones, on top, and behind them once it has printed", async () => {
+    const fields = { [wished]: "2027-01-02T00:10:00+01:00", [print]: "2027-01-01T11:50:00+01:00" };
+    const late = place("2026-12-30T10:00+01:00", fields);
+    place("2027-01-01T11:30+01:00");
+    place("2027-01-01T11:40+01:00", { [wished]: "2027-01-01T19:00+01:00", [print]: "2027-01-01T17:00:00+01:00" });
+    expect((await heute()).all.map((o) => o.number)).toEqual(["10001", "10002", "10003"]);
+    late.stateMachineState = { technicalName: "in_progress" };
+    expect((await heute()).all.map((o) => o.number)).toEqual(["10002", "10003", "10001"]);
+  });
+});
+
 /* Table 1 in server/utils/preorders.ts, at 12:00. */
 const NOW = "2027-01-01T12:00:00+01:00";
 const ahead = { [wished]: "2027-01-01T18:30:00+01:00", [print]: "2027-01-01T17:00:00+01:00" };
@@ -384,7 +415,7 @@ describe("a tap on an order that may have changed", () => {
   const plainCancelled = ["cancelled", null] as const;
   const again = (message: string) => ({ message, askAgain: true });
   const final = (message: string) => ({ message, askAgain: false });
-  const NOT_YET = "Für diese Bestellung ist noch kein Bon gedruckt. Bitte zuerst drucken.";
+  const NOT_YET = "Der Bon dieser Bestellung druckt erst später. Bitte zuerst drucken.";
   const DUE = "Der Bon ist inzwischen fällig und kann jeden Moment drucken.";
   const REQUESTED = "Der Druck ist inzwischen angefordert.";
   const WORKING = "Die Bestellung ist inzwischen in Arbeit.";
@@ -395,7 +426,7 @@ describe("a tap on an order that may have changed", () => {
   // null = carried out
   it.each<[string, readonly [string, Fields], boolean, Tap, null | { message: string; askAgain: boolean }]>([
     ["waiting", waiting, true, "storniert", null],
-    ["waiting", waiting, false, "storniert", again("Der Bon dieser Bestellung ist noch nicht gedruckt.")],
+    ["waiting", waiting, false, "storniert", again("Der Bon dieser Bestellung druckt erst später.")],
     ["waiting", waiting, true, "fertig", final(NOT_YET)],
     ["waiting", waiting, false, "fertig", final(NOT_YET)],
     ["waiting", waiting, true, "drucken", null],
@@ -500,6 +531,26 @@ describe("the orders of a holiday", () => {
     closed("2027-01-02");
     for (let i = 0; i < 230; i++) place(ago(60), { [wished]: "2027-01-02T18:30:00+01:00" });
     expect((await holidays())[0]!.orders).toHaveLength(230);
+  });
+
+  it("are not read on, page after page, once they took too long", async () => {
+    closed("2027-01-02");
+    for (let i = 0; i < 230; i++) place(ago(60), { [wished]: "2027-01-02T18:30:00+01:00" });
+    let deliver = () => {};
+    const slow = new Promise<void>((resolve) => (deliver = resolve));
+    shopware.answers["/search/order"] = async (body) => {
+      const page = searchOrders(body);
+      await slow;
+      return page;
+    };
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+    const reading = holidays();
+    while (!searches.length) await idle();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await reading)[0]!.orders).toBeNull();
+    deliver();
+    await idle();
+    expect(searches).toHaveLength(1);
   });
 
   it("are not asked for when no closed day is ahead", async () => {

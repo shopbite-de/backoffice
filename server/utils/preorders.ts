@@ -1,4 +1,5 @@
 import type { OrderReceipt, OrderSummary, Preorder } from "#shared/types/backoffice";
+import { isForLaterDay, isWaiting } from "#shared/utils/orderLists";
 import { DAY, dayOf, instantOf, MINUTE } from "./orderingPause";
 import type { ShopwareOrder } from "./orders";
 
@@ -9,6 +10,9 @@ import type { ShopwareOrder } from "./orders";
  *
  * Everything is decided here, on absolute moments and in the time zone of the order's branch: Shopware compares a custom
  * field it has no definition for as text, and the clock and zone of the device do not count.
+ *
+ * A receipt that has printed before (somebody opened the order again) and is due again counts as waiting: the printer
+ * prints it once more. The page then says "Gedruckt um …" as well, and never that no receipt has printed.
  *
  * The day an order is due is that of the wished moment, or the day it was placed on when that is missing, unreadable or
  * earlier. "Heute" shows the orders due today, later ones are in the list of later days, earlier ones are gone.
@@ -84,6 +88,8 @@ export function momentOf(value: unknown): number | null {
   // February 30 would become March 2
   if (new Date(wall).getUTCDate() !== day || month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59)
     return null;
+  // like PHP, and so the printer: no more than 24 hours and 59 minutes
+  if (Number(match[9] ?? 0) > 24 || Number(match[10] ?? 0) > 59) return null;
   const offset = (Number(match[9] ?? 0) * 60 + Number(match[10] ?? 0)) * MINUTE;
   return match[8] === "-" ? wall + offset : wall - offset;
 }
@@ -174,8 +180,8 @@ export function refusalOf(
   if (waiting) {
     if (tap === "drucken" || (tap === "storniert" && asked)) return null;
     return tap === "storniert"
-      ? { message: "Der Bon dieser Bestellung ist noch nicht gedruckt.", askAgain: true }
-      : { message: "Für diese Bestellung ist noch kein Bon gedruckt. Bitte zuerst drucken.", askAgain: false };
+      ? { message: "Der Bon dieser Bestellung druckt erst später.", askAgain: true }
+      : { message: "Der Bon dieser Bestellung druckt erst später. Bitte zuerst drucken.", askAgain: false };
   }
   const cancelledPreorder =
     tap === "drucken" && state === "cancelled" && momentOf(order.customFields?.[PRINT_AT]) !== null;
@@ -208,12 +214,12 @@ export const wishedFilter = (now: number) => ({
 });
 
 /**
- * The orders of "Heute" and of the later days, in the order they are shown: due today with the newest on top, where an
- * order counts as new when its receipt is due; then what waits for its receipt today, and the later days, the next first.
+ * All orders in the order they are shown (lists: shared/utils/orderLists.ts): new ones and those of today with the
+ * newest on top, where an order is as new as its receipt; then what waits for its receipt today, and the later days, the
+ * next first.
  */
 export function sortForDisplay(orders: { order: ShopwareOrder; summary: OrderSummary }[]): OrderSummary[] {
-  const block = ({ summary }: (typeof orders)[number]) =>
-    summary.preorder?.later ? 2 : summary.receipt?.state === "waiting" ? 1 : 0;
+  const block = ({ summary }: (typeof orders)[number]) => (isForLaterDay(summary) ? 2 : isWaiting(summary) ? 1 : 0);
   const placed = ({ order }: (typeof orders)[number]) => Date.parse(order.orderDateTime);
   const dueAt = (entry: (typeof orders)[number]) =>
     Math.max(placed(entry), momentOf(entry.order.customFields?.[PRINT_AT]) ?? 0);

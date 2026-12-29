@@ -474,9 +474,15 @@ export interface SearchResult<T> {
 }
 
 /** POST /api/search/<entity> with a criteria body. */
-export function adminSearch<T>(event: H3Event, entity: string, criteria: Record<string, unknown>) {
+export function adminSearch<T>(
+  event: H3Event,
+  entity: string,
+  criteria: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
   return adminApi<SearchResult<T>>(event, `/search/${entity}`, {
     method: "POST",
     body: criteria,
+    signal,
   });
 }

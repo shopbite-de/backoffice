@@ -159,27 +159,36 @@ async function confirmCancel() {
   const order = cancelling.value;
   if (!order) return;
   const failure = await setStatus(order, "storniert");
-  if (!asksAgain(failure) || askCancel.value) return;
+  if (!asksAgain(failure)) return;
+  const why = errorMessage(failure);
+  saves.set(order.id, { kind: "error", message: `Nicht storniert. ${why}` });
+  // only with the order as it is now, else the question would say again what the server has just refused
+  if (ordersFailed.value || askCancel.value) return;
   // the printer or somebody else was faster: the question named a receipt that is not as it said
   const fresh = orders.value?.find((o) => o.id === order.id);
   if (!fresh) return;
   saves.set(order.id, null);
-  askToCancel(fresh, errorMessage(failure));
+  askToCancel(fresh, why);
 }
 
-// what is due today; an order that waits for its receipt is not new yet, and later days have a list of their own
+// what is due today is counted above; which list an order is in: table in shared/utils/orderLists.ts
 const today = computed(() => (orders.value ?? []).filter((o) => !o.preorder?.later));
 const waiting = computed(() => today.value.filter(isWaiting));
 const laterDays = computed(() => {
   const days = new Map<string, { label: string; orders: OrderSummary[] }>();
   // the server has sorted them, the next day first
   for (const order of orders.value ?? []) {
-    if (!order.preorder?.later) continue;
-    const { day, dayLabel: label } = order.preorder;
+    if (!isForLaterDay(order)) continue;
+    const { day, dayLabel: label } = order.preorder!;
     if (!days.has(day)) days.set(day, { label, orders: [] });
     days.get(day)!.orders.push(order);
   }
-  return [...days].map(([day, rest]) => ({ day, ...rest }));
+  return [...days].map(([day, rest]) => ({
+    day,
+    ...rest,
+    // what there is to make
+    count: rest.orders.filter((o) => o.status !== "storniert").length,
+  }));
 });
 const isDone = (order: OrderSummary) => order.status === "fertig" || order.status === "storniert";
 
@@ -193,7 +202,7 @@ const grouped = computed(() =>
   GROUPS.map((g) => ({
     ...g,
     title: ORDER_STATUS[g.status],
-    orders: today.value.filter((o) => o.status === g.status && !isWaiting(o)),
+    orders: g.status === "neu" ? (orders.value ?? []).filter(isNew) : today.value.filter((o) => o.status === g.status),
   })).filter((g) => g.orders.length || g.status === "neu"),
 );
 // the two active groups side by side on a wide tablet (kitchen board), the rest below
@@ -416,7 +425,7 @@ const revenue = computed(() =>
       </h2>
       <section v-for="day in laterDays" :key="day.day" :aria-labelledby="`t-${day.day}`" class="space-y-3">
         <h3 :id="`t-${day.day}`" class="font-semibold">
-          {{ day.label }} <span class="font-normal text-muted-foreground">({{ day.orders.length }})</span>
+          {{ day.label }} <span class="font-normal text-muted-foreground">({{ day.count }})</span>
         </h3>
         <ul class="grid items-start gap-3 lg:grid-cols-2">
           <li v-for="order in day.orders" :key="order.id">
@@ -466,10 +475,18 @@ const revenue = computed(() =>
         <AlertDialogHeader>
           <AlertDialogTitle>Bestellung {{ cancelling?.number }} stornieren?</AlertDialogTitle>
           <AlertDialogDescription>
-            <template v-if="changed">{{ changed }} </template>{{ cancelling?.customer }} ·
-            {{ cancelling && euro(cancelling.total) }}. Das lässt sich nicht rückgängig machen.
+            <span v-if="changed" class="mb-2 block font-medium text-foreground">{{ changed }}</span>
+            {{ cancelling?.customer }} · {{ cancelling && euro(cancelling.total) }}. Das lässt sich nicht rückgängig
+            machen.
             <template v-if="cancelling && isWaiting(cancelling)">
-              Noch ist kein Bon gedruckt ({{ cancelling.receipt!.text }}). Nach dem Stornieren druckt auch keiner mehr.
+              <template v-if="cancelling.printedAt">
+                Der Bon ist schon einmal gedruckt und druckt noch einmal ({{ cancelling.receipt!.text }}). Nach dem
+                Stornieren druckt er nicht mehr.
+              </template>
+              <template v-else>
+                Noch ist kein Bon gedruckt ({{ cancelling.receipt!.text }}). Nach dem Stornieren druckt auch keiner
+                mehr.
+              </template>
             </template>
           </AlertDialogDescription>
         </AlertDialogHeader>

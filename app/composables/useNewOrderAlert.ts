@@ -6,7 +6,8 @@ import type { OrderSummary } from "#shared/types/backoffice";
  * Sound is per device (localStorage) and needs one tap on the page before the browser allows
  * audio; until then `needsTap` is true and the page shows a hint.
  *
- * An order for another day rings when the kitchen has to do something, not when it arrives:
+ * What counts as new is exactly what the page lists under "Neu" (`isNew`, table in shared/utils/orderLists.ts).
+ * An order for another day, also one of a later day, rings when the kitchen has to do something, not when it arrives:
  *
  * | between two reads of this page, an order                  | rings | counts as new |
  * | --------------------------------------------------------- | ----- | ------------- |
@@ -22,7 +23,7 @@ import type { OrderSummary } from "#shared/types/backoffice";
 const KEY = "sb-order-sound";
 
 export function useNewOrderAlert(orders: Ref<OrderSummary[] | null | undefined>) {
-  const fresh = computed(() => (orders.value ?? []).filter((o) => o.status === "neu" && !isWaiting(o)));
+  const fresh = computed(() => (orders.value ?? []).filter(isNew));
   const newOrders = computed(() => fresh.value.length);
   /** ids of orders this page has seen waiting: they ring by themselves, below */
   const waited = shallowReactive(new Set<string>());
@@ -120,7 +121,7 @@ export function useNewOrderAlert(orders: Ref<OrderSummary[] | null | undefined>)
   watch(orders, (list, before) => {
     const isDue = (was: OrderSummary) => {
       const now = list?.find((o) => o.id === was.id);
-      const moved = now?.status === "neu" ? !isWaiting(now) : now?.status === "in_arbeit";
+      const moved = !!now && (isNew(now) || now.status === "in_arbeit");
       return isWaiting(was) && moved && now!.printRequestedAt === was.printRequestedAt;
     };
     if (before?.some(isDue)) ring();
