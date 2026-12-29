@@ -1,4 +1,7 @@
+import type { H3Event } from "h3";
 import type { OrderLine, OrderStatus, OrderSummary } from "#shared/types/backoffice";
+import { DEFAULT_TIME_ZONE } from "./orderingPause";
+import { preorderOf, receiptOf, type OrderFacts } from "./preorders";
 
 export interface LineItem {
   id: string;
@@ -19,6 +22,8 @@ export interface OrderAddress {
 /** The order as the Admin API returns it with the associations of `ORDER_ASSOCIATIONS`. */
 export interface ShopwareOrder {
   id: string;
+  /** counts up with every order, to read on after the last one of a page */
+  autoIncrement?: number;
   salesChannelId: string;
   orderNumber: string;
   orderDateTime: string;
@@ -57,6 +62,7 @@ export const ORDER_ASSOCIATIONS = {
 export const ORDER_INCLUDES = {
   order: [
     "id",
+    "autoIncrement",
     "salesChannelId",
     "orderNumber",
     "orderDateTime",
@@ -139,7 +145,12 @@ export function isPickup(method: ShopwareOrder["deliveries"][number]["shippingMe
   return fields?.shopbite_fulfillment === "pickup";
 }
 
-export function toOrderSummary(order: ShopwareOrder, channelName: Map<string, string>): OrderSummary {
+export function toOrderSummary(
+  order: ShopwareOrder,
+  channelName: Map<string, string>,
+  now = Date.now(),
+  timeZone = DEFAULT_TIME_ZONE,
+): OrderSummary {
   const delivery = order.deliveries[0];
   const pickup = isPickup(delivery?.shippingMethod ?? null);
   const address = delivery?.shippingOrderAddress;
@@ -164,6 +175,61 @@ export function toOrderSummary(order: ShopwareOrder, channelName: Map<string, st
       : null,
     printRequestedAt: textField(order.customFields, "shopbite_print_requested_at"),
     printedAt: textField(order.customFields, "shopbite_printed_at"),
+    preorder: preorderOf(order, now, timeZone),
+    receipt: receiptOf(order, now, timeZone),
     lines: toLines(order.lineItems),
   };
+}
+
+const PAGE = 100;
+
+/**
+ * Every order of these branches that the filter lets through, oldest first. Pages go on after the last order seen, not
+ * by their number, so an order that no longer matches between two pages does not push another one out.
+ */
+export async function searchOrders(event: H3Event, channelIds: string[], filter: object): Promise<ShopwareOrder[]> {
+  if (!channelIds.length) return [];
+  const search = (after: number | undefined, associations: Record<string, unknown>) =>
+    adminSearch<ShopwareOrder>(event, "order", {
+      limit: PAGE,
+      filter: [
+        { type: "equalsAny", field: "salesChannelId", value: channelIds },
+        filter,
+        ...(after === undefined ? [] : [{ type: "range", field: "autoIncrement", parameters: { gt: after } }]),
+      ],
+      sort: [{ field: "autoIncrement", order: "ASC" }],
+      associations,
+      includes: ORDER_INCLUDES,
+    });
+  const orders: ShopwareOrder[] = [];
+  let associations: Partial<typeof ORDER_ASSOCIATIONS> = ORDER_ASSOCIATIONS;
+  for (let after: number | undefined; ;) {
+    const { data } = await search(after, associations).catch((error) => {
+      // a role from before plugin 1.10 lacks payment_method:read: the orders still matter, just without the payment
+      if (!(isError(error) && error.statusCode === 403 && associations.transactions)) throw error;
+      const { transactions: _, ...withoutPayment } = ORDER_ASSOCIATIONS;
+      associations = withoutPayment;
+      return search(after, associations);
+    });
+    orders.push(...data.map((order) => (associations.transactions ? order : { ...order, transactions: [] })));
+    if (data.length < PAGE) return orders;
+    const last = data.at(-1)!.autoIncrement;
+    // never the same page for ever, and never a list that is silently too short
+    if (typeof last !== "number" || last <= (after ?? -1))
+      throw createError({ statusCode: 502, statusMessage: "Shopware hat nicht alle Bestellungen geliefert" });
+    after = last;
+  }
+}
+
+/** One order as it is now, for a tap on it; 404 when it is none of this person's branches. */
+export async function ownOrder(event: H3Event, id: string): Promise<OrderFacts> {
+  const channels = await restaurantChannels(event);
+  const found = await adminSearch<OrderFacts>(event, "order", {
+    ids: [id],
+    filter: [{ type: "equalsAny", field: "salesChannelId", value: channels.map((c) => c.id) }],
+    associations: { stateMachineState: {} },
+    includes: { order: ["id", "customFields", "stateMachineState"], state_machine_state: ["technicalName"] },
+  });
+  if (!found.data[0]) throw createError({ statusCode: 404, statusMessage: "Bestellung nicht gefunden" });
+  return found.data[0];
 }

@@ -29,6 +29,30 @@ export interface OrderSummary {
   /** "Jetzt drucken": requested and last printed (custom fields of the ShopBite plugin, ISO times) */
   printRequestedAt: string | null;
   printedAt: string | null;
+  /** null = an order for the day it was placed on */
+  preorder: Preorder | null;
+  /** null = nothing to say but the two times above */
+  receipt: OrderReceipt | null;
+}
+
+/** An order for a later day than the one it was placed on, ready to show in the time zone of its branch. */
+export interface Preorder {
+  /** due after today: in the list of later days, not in "Heute" */
+  later: boolean;
+  /** "2027-01-02", to group by */
+  day: string;
+  /** "Samstag, 2. Januar" */
+  dayLabel: string;
+  /** "18:30" */
+  time: string;
+  /** when it was placed, "Donnerstag, 31. Dezember um 19:04 Uhr" */
+  placed: string;
+}
+
+/** A receipt that prints at a set time (table: server/utils/preorders.ts). */
+export interface OrderReceipt {
+  state: "waiting" | "due" | "overdue" | "missing";
+  text: string;
 }
 
 export interface MenuDish {
@@ -60,6 +84,21 @@ export interface Holiday {
   id: string;
   start: string;
   end: string;
+}
+
+/** An order for a day on which the branch will be closed. */
+export interface HolidayOrder {
+  id: string;
+  number: string;
+  customer: string;
+  phone: string | null;
+  /** "Samstag, 2. Januar um 18:30 Uhr" */
+  when: string;
+}
+
+/** `orders`: those still to be made, none also when this person may not read orders; null = could not be checked. */
+export interface HolidayWithOrders extends Holiday {
+  orders: HolidayOrder[] | null;
 }
 
 export type Fulfillment = "delivery" | "pickup";
