@@ -342,7 +342,7 @@ const diet = computed({
             <Input :id="`extra-${e}`" v-model="extra.name" />
           </div>
           <Button variant="outline" @click="form.extras.splice(e, 1)">
-            Liste entfernen<span class="sr-only"> {{ extra.name }}</span>
+            Liste entfernen<span class="sr-only">{{ ` ${extra.name}` }}</span>
           </Button>
         </div>
         <button

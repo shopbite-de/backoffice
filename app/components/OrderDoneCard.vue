@@ -25,7 +25,7 @@ const printed = computed(() => printState(props.order, props.now));
       </p>
       <div v-if="order.status !== 'storniert'" class="flex flex-wrap items-center gap-2 pt-1">
         <Button variant="outline" :disabled="printing" @click="emit('print')">
-          <Printer aria-hidden="true" />Nochmal drucken<span class="sr-only"> {{ order.number }}</span>
+          <Printer aria-hidden="true" />Nochmal drucken<span class="sr-only">{{ ` ${order.number}` }}</span>
         </Button>
         <span v-if="printed" class="text-sm">{{ printed.label }}</span>
       </div>

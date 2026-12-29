@@ -134,7 +134,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
         </div>
         <div>
           <Button type="submit"
-            >Speichern<span class="sr-only"> {{ section.name }}</span></Button
+            >Speichern<span class="sr-only">{{ ` ${section.name}` }}</span></Button
           >
         </div>
       </form>
