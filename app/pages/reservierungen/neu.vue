@@ -80,7 +80,11 @@ async function isComplete() {
   if (!people.value) peopleField.value?.focus();
   else if (!startsAt.value) document.querySelector<HTMLElement>("input[type=date]")?.focus();
   else if (problem.name) guestFields.value?.focus();
-  else return true;
+  else if (choice.free.value?.tables.length && !choice.selected.value.length) {
+    error.value = "Bitte einen Tisch wählen.";
+    await nextTick();
+    box.value?.focus();
+  } else return true;
   return false;
 }
 

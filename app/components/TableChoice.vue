@@ -16,9 +16,11 @@ const larger = computed(() =>
 );
 const whyNone = computed(() => {
   const none = `Für ${personsLabel(props.people)} ist zu dieser Zeit kein`;
-  if (larger.value.length) return `${none} Tisch frei, nur größere:`;
-  if (tables.value.length === 1) return `${none} Tisch frei, nur ein kleinerer:`;
-  return `${none} einzelner Tisch frei. Bitte mehrere zusammen wählen.`;
+  const together = tables.value.reduce((sum, t) => sum + (larger.value.includes(t) ? 0 : t.maxPeople), 0);
+  const isEnough = together >= props.people;
+  if (larger.value.length) return `${none} Tisch frei, nur größere${isEnough ? " oder mehrere zusammen" : ""}:`;
+  if (isEnough) return `${none} einzelner Tisch frei. Bitte mehrere zusammen wählen.`;
+  return `Für ${personsLabel(props.people)} ist zu dieser Zeit nichts frei, alle freien Tische haben zusammen ${together} Plätze.`;
 });
 // a single table: those that fit, the best ones first; for a group every free one can be part of it
 const shown = computed(() => {
