@@ -425,6 +425,106 @@ describe("the error of a save", () => {
     expect(page.message()).not.toBe(ERROR);
   });
 
+  describe("that came while no branch was shown", () => {
+    /** The header while a switch is on its way: the page shows no branch. */
+    const pick = async (id: string) => {
+      useBranch().picked.value = id;
+      await flush();
+    };
+    /** It ends on this branch, picked or not; returns the read that follows. */
+    const confirm = async (id: string) => {
+      server.branch = id;
+      useAuthState().value = loggedIn(id);
+      useBranch().picked.value = null;
+      void refreshNuxtData();
+      await flush();
+      return last();
+    };
+    /** Pauses Nord, picks Süd, and only then the pause fails. */
+    const failDuringSwitch = async (page: Card) => {
+      const done = page.save({ orderingOpen: false }, "Pausiert.");
+      const patch = last();
+      await pick("sued");
+      await patch.fail();
+      await done;
+      expect(page.message()).toBeNull();
+    };
+
+    it("is there back on its branch, once", async () => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      await (await confirm("sued")).answer({});
+      expect(page.message()).toBeNull();
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBe(ERROR);
+      // now it was seen
+      await pick("sued");
+      await (await confirm("sued")).answer({});
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBeNull();
+    });
+
+    it("is there when the switch did not work, and stays", async () => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBe(ERROR);
+      await poll(lead(60));
+      expect(page.message()).toBe(ERROR);
+    });
+
+    it("is there when the person picked its branch again before the switch was confirmed", async () => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBe(ERROR);
+    });
+
+    it.each(["read", "not read"])("is there after two switches in a row, the first one %s", async (how) => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      const read = await confirm("sued");
+      if (how === "read") await read.answer({});
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBe(ERROR);
+    });
+
+    it("goes when the pause had gone through after all", async () => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      await (await confirm("sued")).answer({});
+      await pick("nord");
+      await (await confirm("nord")).answer({ ...lead(30), ...paused });
+      expect(page.message()).toBeNull();
+    });
+
+    it("outlives a visit to another page from the other branch", async () => {
+      const page = await card(lead(30));
+      await failDuringSwitch(page);
+      await (await confirm("sued")).answer({});
+      await page.leave();
+      const back = await card();
+      expect(back.message()).toBeNull();
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(back.message()).toBe(ERROR);
+    });
+
+    it("does not bring back an older one that was seen", async () => {
+      const page = await card(lead(30));
+      await fail(page, "held");
+      await pick("sued");
+      await (await confirm("sued")).answer({});
+      await pick("nord");
+      await (await confirm("nord")).answer(lead(30));
+      expect(page.message()).toBeNull();
+    });
+  });
+
   it("is gone after a switch and back, also when no read has worked since the save", async () => {
     const page = await card();
     await fail(page, "new");

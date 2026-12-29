@@ -72,11 +72,15 @@ export type SettingsChange = { orderingOpen?: boolean; pauseUntilTonight?: true;
  * | a timed pause ends by itself                     | as the read says; while it      | the same                  |
  * |                                                  | stays, "wieder offen" waits     |                           |
  * | next tap                                         | goes                            | goes                      |
- * | another branch is shown, leaving the page        | goes                            | goes                      |
- * | the same branch again (the switch did not work)  | stays                           | stays                     |
+ * | another branch is confirmed, leaving the page:   |                                 |                           |
+ * | - it was on the screen                           | goes                            | goes                      |
+ * | - it came while its branch was not shown: during | stays, for when the person is   | the same                  |
+ * |   the switch, on another branch or page          | back on its branch              |                           |
+ * | the same branch again (the switch did not work,  | stays                           | stays                     |
+ * | or the person picked it again meanwhile)         |                                 |                           |
  * | logout, 401                                      | goes                            | goes                      |
  *
- * A save that fails while its branch or the page is not shown has a new error when the person is back. A save whose
+ * While a switch is on its way no branch is shown, so what a save says in that time was on no screen. A save whose
  * answer says otherwise than asked (somebody else was faster) claims no success: it has a held error, `NOT_TAKEN`.
  */
 export type OrderingState = "unknown" | "known" | "saving" | "unconfirmed" | "elsewhere";
@@ -168,14 +172,18 @@ export async function useOrderingSettings(branch: Ref<string>) {
     if (isReached(answer, message.change) || (message.held ?? value) !== value) states.delete(branch.value);
     else message.held = value;
   }
-  // "" while a picked branch is not confirmed, which may end on the same one
-  let lastShown = branch.value;
+  /** The branch that was on the screen last, with its message of then. */
+  let left: { id: string; message?: Message } = { id: "" };
+  const onScreen = () => (branch.value ? { id: branch.value, message: states.get(branch.value) } : left);
+  /** Not one that came since: nobody has seen it. */
+  const forget = ({ id, message }: typeof left) =>
+    message && message.kind !== "saving" && states.get(id) === message && states.delete(id);
   watch(
     branch,
-    (id) => {
-      if (!id || id === lastShown) return;
-      if (states.get(lastShown)?.kind === "error") states.delete(lastShown);
-      lastShown = id;
+    (id, was) => {
+      // "" while a picked branch is not confirmed, which may end on the same one
+      if (was) left = { id: was, message: states.get(was) };
+      if (id && id !== left.id) forget(left);
     },
     { flush: "sync" },
   );
@@ -254,8 +262,8 @@ export async function useOrderingSettings(branch: Ref<string>) {
   onBeforeUnmount(() => {
     clearInterval(timer);
     document.removeEventListener("visibilitychange", onWake);
-    // messages that were seen; a running save still reports when the person is back
-    states.forEach((state, id) => state.kind !== "saving" && states.delete(id));
+    // a running save still reports when the person is back
+    forget(onScreen());
   });
 
   await request;
