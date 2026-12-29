@@ -1,7 +1,7 @@
 import type { H3Event } from "h3";
 import type { OrderLine, OrderStatus, OrderSummary } from "#shared/types/backoffice";
 import { DEFAULT_TIME_ZONE } from "./orderingPause";
-import { leftFrom, preorderOf, receiptOf, type OrderFacts } from "./preorders";
+import { leftFrom, preorderOf, receiptOf, wishedDayLine, type OrderFacts } from "./preorders";
 import { isQuiet } from "./printerOff";
 
 export interface LineItem {
@@ -131,14 +131,19 @@ function textField(fields: Record<string, unknown> | null, key: string): string 
 
 /**
  * The storefront checkout writes the chosen time into the comment: "Wunschlieferzeit: 19:30" or
- * "Wunschabholzeit: 19:30", some orders "Wunschzeit: …".
+ * "Wunschabholzeit: 19:30", some orders "Wunschzeit: …". For another day a second line names the day. That one is left
+ * out only when it is exactly `dayLine` (`wishedDayLine`): everything else may be from the guest and is shown.
  */
-export function splitComment(comment: string | null): { wishedTime: string | null; comment: string | null } {
+export function splitComment(
+  comment: string | null,
+  dayLine: string | null = null,
+): { wishedTime: string | null; comment: string | null } {
   const text = comment?.trim() ?? "";
   const match = text.match(/^Wunsch(?:liefer|abhol)?zeit:\s*([^\n]+)\n?/i);
   if (!match) return { wishedTime: null, comment: text || null };
-  const rest = text.slice(match[0].length).trim();
-  return { wishedTime: match[1]!.trim(), comment: rest || null };
+  const lines = text.slice(match[0].length).split("\n");
+  if (lines[0] === dayLine) lines.shift();
+  return { wishedTime: match[1]!.trim(), comment: lines.join("\n").trim() || null };
 }
 
 /** Pickup or delivery is the shipping method's custom field `shopbite_fulfillment` (ShopBite plugin); without it, delivery. */
@@ -161,6 +166,7 @@ export function toOrderSummary(
   // the newest transaction counts (a failed online payment may be followed by a new one)
   const transaction = [...order.transactions].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   const paymentName = transaction?.paymentMethod?.distinguishableName ?? transaction?.paymentMethod?.name ?? null;
+  const preorder = preorderOf(order, now, timeZone);
   return {
     id: order.id,
     number: order.orderNumber,
@@ -172,13 +178,13 @@ export function toOrderSummary(
     customer: order.orderCustomer ? `${order.orderCustomer.firstName} ${order.orderCustomer.lastName}` : "Gast",
     address: !pickup && address ? `${address.street}, ${address.zipcode} ${address.city}` : null,
     phone: address?.phoneNumber || billing?.phoneNumber || null,
-    ...splitComment(order.customerComment),
+    ...splitComment(order.customerComment, wishedDayLine(preorder)),
     payment: paymentName
       ? { method: paymentName, paid: PAID_STATES.has(transaction!.stateMachineState.technicalName) }
       : null,
     printRequestedAt: textField(order.customFields, "shopbite_print_requested_at"),
     printedAt: textField(order.customFields, "shopbite_printed_at"),
-    preorder: preorderOf(order, now, timeZone),
+    preorder,
     leftFrom: leftFrom(order, now, timeZone),
     receipt: receiptOf(order, now, timeZone, onAt),
     quiet: isQuiet(order, now, onAt),

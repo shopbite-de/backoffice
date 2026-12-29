@@ -167,6 +167,16 @@ export function preorderOf(
   };
 }
 
+/**
+ * The line the storefront writes below the wished time, "Wunschtag: Samstag, 02.01.2027", German in every language.
+ * null = the card does not name the wished day, so whatever the comment says of it stays.
+ */
+export function wishedDayLine(preorder: Preorder | null): string | null {
+  if (!preorder?.time) return null;
+  const options = { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" } as const;
+  return `Wunschtag: ${label(Date.parse(preorder.day), "UTC", options)}`;
+}
+
 function isRequested(fields: OrderFacts["customFields"], now: number): boolean {
   const requestedAt = momentOf(fields?.[REQUESTED_AT]);
   const printedAt = momentOf(fields?.[PRINTED_AT]);

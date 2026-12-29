@@ -299,6 +299,54 @@ describe("the day of an order", () => {
 });
 
 /* The tables in server/utils/leftOrders.ts. January 1, 2027 is a Friday. */
+describe("the wished day in the comment", () => {
+  const FIELD = { [wished]: "2027-01-02T18:30:00+01:00" };
+  const TIME = "Wunschlieferzeit: 18:30\n";
+  const LINE = "Wunschtag: Samstag, 02.01.2027";
+  const comment = async (customerComment: string, fields: Fields = FIELD, state = "open") => {
+    place("2027-01-01T11:00+01:00", fields, { customerComment, state });
+    return (await heute()).all[0]!.comment;
+  };
+
+  it.each(["open", "in_progress", "completed", "cancelled"])("is no message of the guest (%s)", async (state) => {
+    expect(await comment(TIME + LINE, FIELD, state)).toBeNull();
+  });
+
+  it.each([
+    ["one line", "Bitte klingeln"],
+    ["several lines", "Bitte klingeln\n\nWunschtag: gern auch Sonntag\nDanke"],
+    ["the same line once more", LINE],
+  ])("leaves the message below it whole: %s", async (_name, message) => {
+    expect(await comment(`${TIME}${LINE}\n${message}`)).toBe(message);
+  });
+
+  it("is the day in the time zone of the shop", async () => {
+    const fields = { [wished]: "2027-01-01T23:10:00.000+00:00" };
+    expect(await comment(`Wunschabholzeit: 00:10\n${LINE}\nDanke`, fields)).toBe("Danke");
+  });
+
+  it.each([
+    ["another form", `${TIME}Wunschtag: morgen`],
+    ["more in the line", `${TIME}${LINE}, bitte klingeln`],
+    ["another day than the card names", `${TIME}Wunschtag: Sonntag, 03.01.2027`],
+    ["a later line", `${TIME}Bitte klingeln\n${LINE}`],
+  ])("stays a message: %s", async (_name, text) => {
+    expect(await comment(text)).toBe(text.slice(TIME.length));
+  });
+
+  it("stays a message without the line of the time", async () => {
+    expect(await comment(`${LINE}\nDanke`)).toBe(`${LINE}\nDanke`);
+  });
+
+  it.each([
+    ["without the field", null],
+    ["with a wished moment that cannot be read", { [wished]: "morgen", [print]: "2027-01-02T17:00:00+01:00" }],
+    ["wished for the day it was placed on", { [wished]: "2027-01-01T18:30:00+01:00" }],
+  ])("stays a message %s", async (_name, fields) => {
+    expect(await comment(TIME + LINE, fields)).toBe(LINE);
+  });
+});
+
 describe("an order that is not finished when the day changes", () => {
   // hours of a test before
   beforeEach(restartServer);
