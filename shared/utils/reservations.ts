@@ -28,6 +28,9 @@ export const isFinished = ({ phase }: Reservation) => ["gone", "noShow", "cancel
 export const personsLabel = (people: number) => (people === 1 ? "1 Person" : `${people} Personen`);
 export const tablesLabel = (tables: { name: string }[]) =>
   tables.length ? `${tables.length === 1 ? "Tisch" : "Tische"} ${tables.map((t) => t.name).join(" + ")}` : "Kein Tisch";
+/** "19:00 Uhr", "02:15 Uhr (nach Mitternacht, Sommerzeit)" */
+export const timeOf = ({ time, timeNote }: Pick<Reservation, "time" | "timeNote">) =>
+  `${time} Uhr${timeNote ? ` (${timeNote})` : ""}`;
 /** "1 Std. 30 Min." */
 export function minutesLabel(minutes: number): string {
   const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];

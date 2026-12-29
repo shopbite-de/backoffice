@@ -172,11 +172,17 @@ export interface Reservation {
   phase: ReservationPhase;
   /** "2027-01-02", the day whose service it belongs to */
   day: string;
+  /** "Samstag, 2. Januar" */
+  dayLabel: string;
   /** an instant, to be sent back; never to compute with */
   startsAt: string;
   /** "19:00" and "21:00" in the restaurant's time zone */
   time: string;
   until: string;
+  /** what `time` alone does not say: "nach Mitternacht", "Sommerzeit" when the clock change brings it twice */
+  timeNote: string | null;
+  /** the time of day on any day, to find it on another one; only to compare */
+  clock: string;
   people: number;
   name: string;
   phone: string | null;
@@ -208,6 +214,7 @@ export interface ReservationDay {
   /** "Samstag, 2. Januar" */
   label: string;
   isToday: boolean;
+  isPast: boolean;
   previous: string;
   next: string;
   holiday: boolean;
@@ -226,9 +233,9 @@ export interface ReservationTimes {
   today: string;
   tomorrow: string;
   /** why there are no times; null = there are some */
-  closed: "holiday" | "closed" | "over" | null;
+  closed: "past" | "holiday" | "closed" | "over" | null;
   /** quarters of an hour; `startsAt` is an instant, to be sent back */
-  times: { startsAt: string; label: string }[];
+  times: { startsAt: string; label: string; clock: string }[];
   /** guests who are here already */
   now: { startsAt: string; label: string } | null;
 }

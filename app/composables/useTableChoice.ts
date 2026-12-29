@@ -1,4 +1,5 @@
 import type { FreeTables } from "#shared/types/backoffice";
+import type { VisitTime } from "./useVisitTime";
 import { isPassing } from "#shared/utils/outage";
 
 /** What the free tables are asked for: `/api/reservations/free-tables?…`, null = not enough is known yet. */
@@ -103,5 +104,15 @@ export function useTableChoice(query: Ref<TableQuery>, own: () => string[] = () 
       if (!on) selected.value = selected.value.slice(0, 1);
     },
   };
+}
+/** Nothing is being read any more that a visit is made of, whatever was changed while waiting. */
+export async function visitSettled(visit: VisitTime | null, choice: TableChoiceState) {
+  let before;
+  do {
+    before = choice.settled();
+    await visit?.settled();
+    await nextTick();
+    await choice.settled();
+  } while (before !== choice.settled());
 }
 export type TableChoiceState = ReturnType<typeof useTableChoice>;

@@ -1,71 +1,22 @@
 <script setup lang="ts">
-import type { ReservationTimes } from "#shared/types/backoffice";
+import type { VisitTime } from "~/composables/useVisitTime";
 
 /**
  * Day and time of a visit: only times within the opening hours, in the restaurant's time zone. The day is chosen with
- * two buttons or its date, the time from a list that phones show as a wheel.
+ * two buttons or its date, the time from a list that phones show as a wheel. States: useVisitTime.
  */
-const props = defineProps<{
-  /** the time the reservation has, which stays possible whatever the hours say now */
-  present?: { day: string; startsAt: string; time: string };
-  problem?: string | null;
-}>();
-const day = defineModel<string | undefined>("day", { required: true });
-const startsAt = defineModel<string>("startsAt", { required: true });
-
-const api = useBranchApi();
+const props = defineProps<{ visit: VisitTime; problem?: string | null }>();
+const { day, shownDay, times, known, options, startsAt, error, reading } = props.visit;
 const id = useId();
-const times = shallowRef<ReservationTimes | null>(null);
-const error = ref<string | null>(null);
-let asked = 0;
-async function read() {
-  const number = ++asked;
-  try {
-    const answer = await api<ReservationTimes>(`/api/reservations/times${day.value ? `?day=${day.value}` : ""}`, {
-      timeout: 15_000,
-    });
-    if (number !== asked) return;
-    times.value = answer;
-    error.value = null;
-  } catch (e) {
-    if (number !== asked) return;
-    times.value = null;
-    error.value = errorMessage(e);
-  }
-}
-watch(day, read, { immediate: true });
-onScopeDispose(() => asked++);
-
-const options = computed(() => {
-  if (!times.value) return [];
-  const { now, times: quarters, day: shown } = times.value;
-  const list = [...(now ? [now] : []), ...quarters.filter((t) => t.startsAt !== now?.startsAt)];
-  const { present } = props;
-  if (!present || present.day !== shown) return list;
-  return [
-    { startsAt: present.startsAt, label: `${present.time} (wie bisher)` },
-    ...list.filter((t) => t.startsAt !== present.startsAt),
-  ];
-});
-// another day has other moments: the same time of day is what the guest meant
-const wanted = ref(props.present?.time ?? "");
-function choose(value: string) {
-  startsAt.value = value;
-  wanted.value = quarterLabel(value) || (props.present?.time ?? "");
-}
-const quarterLabel = (value: string) => times.value?.times.find((t) => t.startsAt === value)?.label ?? "";
-watch(options, (list) => {
-  if (!times.value || list.some((t) => t.startsAt === startsAt.value)) return;
-  startsAt.value = times.value.times.find((t) => t.label === wanted.value)?.startsAt ?? "";
-});
 
 const CLOSED = {
+  past: "Dieser Tag ist schon vorbei.",
   holiday: "An diesem Tag ist Feiertag oder Urlaub eingetragen.",
   closed: "An diesem Tag ist geschlossen.",
   over: "Heute ist schon geschlossen.",
 };
-const shownDay = computed(() => day.value ?? times.value?.day ?? "");
 function typed(value: string | number) {
+  // a date that is being typed has years like 0002
   if (/^2\d{3}-\d{2}-\d{2}$/.test(String(value))) day.value = String(value);
 }
 </script>
@@ -75,11 +26,11 @@ function typed(value: string | number) {
     <div class="space-y-2">
       <Label :for="`${id}-tag`" class="text-base">Tag</Label>
       <div class="flex flex-wrap items-center gap-2">
-        <template v-if="times">
+        <template v-if="known">
           <Button
             v-for="[label, value] in [
-              ['Heute', times.today],
-              ['Morgen', times.tomorrow],
+              ['Heute', known.today],
+              ['Morgen', known.tomorrow],
             ] as const"
             :key="label"
             size="lg"
@@ -94,7 +45,7 @@ function typed(value: string | number) {
           type="date"
           required
           class="h-8 w-auto min-w-38 flex-1 tabular-nums sm:flex-none pointer-coarse:h-12"
-          :min="times?.today"
+          :min="known?.today"
           :model-value="shownDay"
           @update:model-value="typed"
         />
@@ -111,9 +62,9 @@ function typed(value: string | number) {
         :model-value="startsAt"
         :aria-invalid="!!problem || undefined"
         :aria-describedby="`${id}-grund`"
-        @update:model-value="choose(String($event))"
+        @update:model-value="visit.choose(String($event))"
       >
-        <option value="" disabled>Bitte wählen</option>
+        <option value="" disabled>{{ reading ? "Wird geladen…" : "Bitte wählen" }}</option>
         <option v-for="t in options" :key="t.startsAt" :value="t.startsAt">{{ t.label }}</option>
       </NativeSelect>
       <div :id="`${id}-grund`" role="status">
@@ -122,7 +73,7 @@ function typed(value: string | number) {
       </div>
       <div v-if="error" class="flex flex-wrap items-center gap-3">
         <ErrorAlert :message="error" />
-        <Button variant="outline" @click="read">Erneut versuchen</Button>
+        <Button variant="outline" @click="visit.read()">Erneut versuchen</Button>
       </div>
     </div>
   </div>

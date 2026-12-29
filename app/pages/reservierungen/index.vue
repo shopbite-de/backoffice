@@ -45,7 +45,7 @@ const cards = useTemplateRef<{ $props: { reservation: Reservation }; focus: () =
 const DONE: Record<ReservationStep, (r: Reservation) => string> = {
   seat: (r) => `${r.name} sitzt an ${tablesLabel(r.tables)}.`,
   free: (r) => `${tablesLabel(r.tables)} ist wieder frei (${r.name}).`,
-  move: (r) => `${r.name}: jetzt ${r.time} Uhr, ${tablesLabel(r.tables)}.`,
+  move: (r) => `${r.name}: jetzt ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}.`,
   "no-show": (r) =>
     r.phase === "noShow"
       ? `${r.name} ist nicht gekommen, der Tisch ist wieder frei.`
@@ -61,9 +61,14 @@ async function follow(reservation: Reservation) {
   else doneLine.value?.focus({ preventScroll: true });
 }
 
-async function run(reservation: Reservation, name: ReservationStep, change = {}, sheet = false): Promise<StepResult> {
+async function run(
+  reservation: Reservation,
+  name: ReservationStep,
+  change = {},
+  from?: "dialog" | "sheet",
+): Promise<StepResult> {
   done.value = null;
-  const result = await step(reservation, name, change, sheet);
+  const result = await step(reservation, name, change, from);
   if (result.kind === "done") {
     done.value = { id: reservation.id, message: DONE[name](result.reservation) };
     await follow(result.reservation);
@@ -110,7 +115,7 @@ async function closeSheet(result?: StepResult) {
 }
 
 async function confirmCancel() {
-  if (cancelling.value) await run(cancelling.value, "cancel");
+  if (cancelling.value) await run(cancelling.value, "cancel", {}, "dialog");
 }
 </script>
 
@@ -119,7 +124,7 @@ async function confirmCancel() {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <h1 class="text-2xl font-semibold">Reservierungen</h1>
       <Button v-if="state !== 'off'" size="lg" class="w-full sm:w-auto" as-child>
-        <NuxtLink :to="{ path: '/reservierungen/neu', query: route.query }"
+        <NuxtLink :to="{ path: '/reservierungen/neu', query: data?.isPast ? {} : route.query }"
           ><Plus aria-hidden="true" />Neue Reservierung</NuxtLink
         >
       </Button>
@@ -192,7 +197,7 @@ async function confirmCancel() {
             </Button>
           </CardContent>
         </Card>
-        <TablesNow v-else-if="data.isToday" :tables="data.tables" />
+        <TablesNow v-else-if="data.isToday" :tables="data.tables" :late="late.length" />
 
         <section aria-labelledby="liste" class="space-y-3">
           <h2 id="liste" class="text-lg font-semibold">
@@ -227,7 +232,8 @@ async function confirmCancel() {
               >
                 <div class="min-w-0">
                   <p class="wrap-anywhere">
-                    <span class="font-medium tabular-nums">{{ r.time }}</span> {{ r.name }},
+                    <span class="font-medium tabular-nums">{{ r.time }}</span>{{ r.timeNote ? ` (${r.timeNote})` : "" }}
+                    {{ r.name }},
                     {{ personsLabel(r.people) }}
                   </p>
                   <p class="text-sm text-muted-foreground">{{ r.said }}</p>
@@ -271,7 +277,7 @@ async function confirmCancel() {
       v-if="sheet"
       :key="sheet.reservation.id"
       v-bind="sheet"
-      :send="(change) => run(sheet!.reservation, sheet!.step, change, true)"
+      :send="(change) => run(sheet!.reservation, sheet!.step, change, 'sheet')"
       @close="closeSheet"
     />
 
@@ -280,8 +286,10 @@ async function confirmCancel() {
         <AlertDialogHeader>
           <AlertDialogTitle>Reservierung von {{ cancelling.name }} stornieren?</AlertDialogTitle>
           <AlertDialogDescription>
-            {{ cancelling.time }} Uhr, {{ personsLabel(cancelling.people) }}, {{ tablesLabel(cancelling.tables) }}. Das
-            lässt sich nicht rückgängig machen.<template v-if="cancelling.phone">
+            {{ cancelling.dayLabel }}, {{ timeOf(cancelling) }}, {{ personsLabel(cancelling.people) }},
+            {{ tablesLabel(cancelling.tables) }}. Das lässt sich nicht rückgängig machen.<template
+              v-if="cancelling.phone"
+            >
               Der Gast wird nicht benachrichtigt.</template
             >
           </AlertDialogDescription>

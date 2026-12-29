@@ -8,16 +8,34 @@ const props = defineProps<{ reservation: Reservation; blocked: boolean; note: Sa
 const emit = defineEmits<{ step: [step: ReservationStep] }>();
 
 const more = ref(false);
+/** "Tisch ist frei" cannot be taken back, so it is asked about here */
+const asking = ref(false);
+const question = useTemplateRef<HTMLElement>("question");
+const buttons = useTemplateRef<HTMLElement>("buttons");
 const said = useTemplateRef<HTMLElement>("said");
 const main = computed(() => mainSteps(props.reservation));
 const others = computed(() => moreSteps(props.reservation));
-// what is behind "Mehr" belongs to the state it was opened in
-watch(
-  () => props.reservation.phase,
-  () => (more.value = false),
-);
-function tap(step: ReservationStep) {
-  if (!props.blocked) emit("step", step);
+// what is behind "Mehr", and a question, belong to the state they were opened in
+watch([() => props.reservation.phase, () => props.reservation.revision], () => {
+  more.value = false;
+  asking.value = false;
+});
+async function tap(step: ReservationStep) {
+  if (props.blocked) return;
+  if (step !== "free") return emit("step", step);
+  asking.value = true;
+  await nextTick();
+  question.value?.focus({ preventScroll: true });
+}
+async function leaveAsking() {
+  asking.value = false;
+  await nextTick();
+  buttons.value?.querySelector("button")?.focus({ preventScroll: true });
+}
+function confirm() {
+  if (props.blocked) return;
+  asking.value = false;
+  emit("step", "free");
 }
 defineExpose({ focus: () => said.value?.focus({ preventScroll: true }) });
 
@@ -48,7 +66,12 @@ const isHere = computed(() => ["seated", "over"].includes(props.reservation.phas
     </p>
     <CardContent class="space-y-3 px-4 py-3">
       <div class="flex items-start gap-4">
-        <p class="text-2xl leading-tight font-semibold tabular-nums">{{ reservation.time }}</p>
+        <p class="text-2xl leading-tight font-semibold tabular-nums">
+          {{ reservation.time
+          }}<span v-if="reservation.timeNote" class="block max-w-28 text-sm font-normal text-muted-foreground">{{
+            reservation.timeNote
+          }}</span>
+        </p>
         <div class="min-w-0 flex-1">
           <h3 class="text-lg leading-tight font-semibold wrap-anywhere">{{ reservation.name }}</h3>
           <p class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-base">
@@ -79,7 +102,23 @@ const isHere = computed(() => ["seated", "over"].includes(props.reservation.phas
         </p>
       </div>
 
-      <div v-if="reservation.steps.length" class="flex flex-wrap gap-2">
+      <!-- the answer that counts is two rows below the button that was tapped, so a second tap there never hits it -->
+      <div
+        v-if="asking"
+        role="group"
+        :aria-labelledby="`frage-${reservation.id}`"
+        class="space-y-2"
+        @keydown.esc="leaveAsking"
+      >
+        <p :id="`frage-${reservation.id}`" ref="question" tabindex="-1" class="text-base font-medium">
+          Sind alle gegangen? Das lässt sich nicht zurücknehmen.
+        </p>
+        <Button size="lg" variant="outline" class="w-full" @click="leaveAsking">Nein, sie sind noch da</Button>
+        <Button size="lg" class="w-full" :aria-disabled="blocked" @click="confirm"
+          >Ja, {{ tablesLabel(reservation.tables) }} ist frei</Button
+        >
+      </div>
+      <div v-else-if="reservation.steps.length" ref="buttons" class="flex flex-wrap gap-2">
         <Button
           v-for="(step, i) in main"
           :key="step"

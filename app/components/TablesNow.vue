@@ -2,7 +2,9 @@
 import type { TableNow } from "#shared/types/backoffice";
 
 /** Which tables are taken at this moment, in the restaurant's order. */
-const props = defineProps<{ tables: TableNow[] }>();
+const props = defineProps<{ tables: TableNow[]; late: number }>();
+// on a phone the reservations come first, on a tablet there is room for both
+const isOpen = matchMedia("(min-width: 640px)").matches;
 const rooms = computed(() => {
   const found = new Map<string, TableNow[]>();
   for (const table of props.tables) found.set(table.room, [...(found.get(table.room) ?? []), table]);
@@ -18,14 +20,15 @@ const LOOK = {
 </script>
 
 <template>
-  <!-- a large house has too many tables to stand before the list -->
-  <details class="group space-y-3" :open="tables.length <= 24">
+  <details class="group space-y-3" :open="isOpen">
     <summary
       class="flex min-h-8 cursor-pointer flex-wrap items-center gap-x-2 text-lg font-semibold pointer-coarse:min-h-11"
     >
       Tische jetzt
-      <span class="font-normal text-muted-foreground">{{ taken }} von {{ tables.length }} besetzt</span>
-      <span class="ml-auto text-sm font-normal text-primary underline underline-offset-4"
+      <span class="font-normal text-muted-foreground"
+        >{{ taken }} von {{ tables.length }} besetzt{{ late ? `, ${late} überfällig` : "" }}</span
+      >
+      <span class="ml-auto text-sm font-normal underline underline-offset-4"
         ><span class="group-open:hidden">zeigen</span><span class="hidden group-open:inline">einklappen</span></span
       >
     </summary>
