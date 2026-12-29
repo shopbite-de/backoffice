@@ -377,6 +377,32 @@ describe("the routes", () => {
     });
   });
 
+  it("the settings go to the plugin under its names", async () => {
+    let got: object = {};
+    const answer = {
+      reservations: "book",
+      durations: [],
+      deleteAfterDays: 14,
+      deletion: { lastRunAt: null, overdue: false },
+    };
+    shopware.answers[`${PLUGIN}/settings`] = (body) => ((got = body), answer);
+    const patch = (body: object) => call("PATCH", "/api/reservations/setup/settings", { branch: NORD, body });
+    const durations = [
+      { upToPeople: 2, minutes: 90 },
+      { upToPeople: null, minutes: 120 },
+    ];
+    expect(await patch({ mode: "book", durations, deleteAfterDays: 14 })).toMatchObject({
+      status: 200,
+      json: { mode: "book" },
+    });
+    expect(got).toEqual({ reservations: "book", durations, deleteAfterDays: 14 });
+    got = {};
+    expect((await patch({ durations: [...durations].reverse() })).status).toBe(400);
+    expect((await patch({ deleteAfterDays: 0 })).status).toBe(400);
+    expect((await patch({})).status).toBe(400);
+    expect(got).toEqual({});
+  });
+
   it("a person who may only see orders gets nothing of the book", async () => {
     shopware.admin = false;
     shopware.bound = [NORD];

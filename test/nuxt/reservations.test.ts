@@ -2,6 +2,7 @@ import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearNuxtData, clearNuxtState, nextTick, useAuthState, useRouter } from "#imports";
 import Layout from "../../app/layouts/default.vue";
+import Einstellungen from "../../app/pages/reservierungen/einstellungen.vue";
 import Neu from "../../app/pages/reservierungen/neu.vue";
 import Tag from "../../app/pages/reservierungen/index.vue";
 import Tische from "../../app/pages/reservierungen/tische.vue";
@@ -479,6 +480,75 @@ describe("rooms and tables", () => {
     server.data[PUT] = () => plan(4, "T1", "T2");
     await tap("Stattdessen ausschalten");
     expect((sent(PUT) as Plan[]).at(-1)!.rooms[0]!.tables[0]).toMatchObject({ name: "T1", active: false });
+  });
+});
+
+describe("the settings", () => {
+  const PATCH = "/api/reservations/setup/settings";
+  const settings = (change = {}) => ({
+    mode: "book",
+    durations: [
+      { upToPeople: 2, minutes: 90 },
+      { upToPeople: null, minutes: 120 },
+    ],
+    deleteAfterDays: 30,
+    lastDeletion: null,
+    deletionOverdue: false,
+    ...change,
+  });
+  beforeEach(async () => {
+    server.data["/api/reservations/settings"] = () => settings();
+    await open(Einstellungen, "/reservierungen/einstellungen");
+  });
+  async function type(id: string, value: string) {
+    const input = document.getElementById(id) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new Event(input.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    await settle();
+  }
+
+  it("saves the durations as numbers, with a new step before the larger groups", async () => {
+    await tap("Stufe hinzufügen");
+    await type("bis-1", "6");
+    await type("dauer-1", "150");
+    server.data[PATCH] = () => settings();
+    await tap("Dauer speichern");
+    expect(sent(PATCH)).toEqual([
+      {
+        durations: [
+          { upToPeople: 2, minutes: 90 },
+          { upToPeople: 6, minutes: 150 },
+          { upToPeople: null, minutes: 120 },
+        ],
+      },
+    ]);
+    expect(seen()).toContain("Gespeichert, gilt für neue Reservierungen");
+  });
+
+  it("saves the deletion period alone and keeps what is typed elsewhere", async () => {
+    await type("bis-0", "3");
+    await type("tage", "14");
+    server.data[PATCH] = () => settings({ deleteAfterDays: 14 });
+    await tap("Frist speichern");
+    expect(sent(PATCH)).toEqual([{ deleteAfterDays: 14 }]);
+    expect((document.getElementById("bis-0") as HTMLInputElement).value).toBe("3");
+  });
+
+  it("says why it was refused and keeps what is typed", async () => {
+    await type("tage", "14");
+    server.data[PATCH] = () => refusal(400, "Höchstens 365 Tage.");
+    await tap("Frist speichern");
+    expect(seen()).toContain("Höchstens 365 Tage.");
+    expect((document.getElementById("tage") as HTMLInputElement).value).toBe("14");
+  });
+
+  it("asks before it switches the book off", async () => {
+    await tap("Reservierungen ausschalten");
+    expect(sent(PATCH)).toEqual([]);
+    server.data[PATCH] = () => settings({ mode: "off" });
+    await tap("Ja, ausschalten");
+    expect(sent(PATCH)).toEqual([{ mode: "off" }]);
+    expect(seen()).toContain("Das Reservierungsbuch ist aus");
   });
 });
 
