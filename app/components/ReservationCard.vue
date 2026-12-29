@@ -85,7 +85,7 @@ const isHere = computed(() => ["seated", "over"].includes(props.reservation.phas
           :key="step"
           size="lg"
           class="min-w-32 flex-1"
-          :variant="i ? 'outline' : 'default'"
+          :variant="i || step === 'move' ? 'outline' : 'default'"
           :aria-disabled="blocked"
           @click="tap(step)"
         >
