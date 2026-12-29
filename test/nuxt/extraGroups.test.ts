@@ -1,0 +1,279 @@
+import { mountSuspended } from "@nuxt/test-utils/runtime";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { clearNuxtData, clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
+import App from "../../app/app.vue";
+import type { ExtraGroup, ExtraProduct } from "../../shared/types/backoffice";
+import { flush, loggedIn, server } from "./server";
+
+/* What is typed in one extras group while something else happens: the table at `drafts` in extras.vue. */
+const PATH = "/api/extra-groups";
+const candidates: ExtraProduct[] = ["Oliven", "Käse", "Mais"].map((name) => ({ id: name, number: name, name }));
+const group = (id: string, name: string, productIds: string[] = [], change: Partial<ExtraGroup> = {}): ExtraGroup => ({
+  id,
+  name,
+  editable: true,
+  productIds,
+  products: candidates.filter((c) => productIds.includes(c.id)),
+  dishCount: 0,
+  ...change,
+});
+
+/** what Shopware has stored, by branch */
+let stored: Record<string, ExtraGroup[]>;
+/** Somebody else, or Shopware, changes a group. */
+const change = (id: string, to: Partial<ExtraGroup>) =>
+  (stored.nord = stored.nord!.map((g) => (g.id === id ? { ...g, ...to } : g)));
+const drop = (id: string) => (stored.nord = stored.nord!.filter((g) => g.id !== id));
+const refuse = () =>
+  new Response(JSON.stringify({ statusMessage: "Geht nicht" }), {
+    status: 422,
+    headers: { "content-type": "application/json" },
+  });
+
+let app: Awaited<ReturnType<typeof mountSuspended<typeof App>>>;
+async function settle() {
+  await flush();
+  await nextTick();
+  await flush();
+}
+const card = (id: string) => app.findAll("main [data-slot=card]").find((c) => c.find(`#name-${id}`).exists());
+const name = (id: string) => app.get<HTMLInputElement>(`#name-${id}`).element.value;
+const ticks = (id: string) =>
+  candidates
+    .filter((c) => app.get(`[id="g-${id}-${c.id}"]`).attributes("aria-checked") === "true")
+    .map((c) => c.name)
+    .join(", ");
+const unsaved = (id: string) => card(id)!.text().includes("Nicht gespeichert");
+const type = (id: string, text: string) => app.get(`#name-${id}`).setValue(text);
+const tick = (id: string, product: string) => app.get(`[id="g-${id}-${product}"]`).trigger("click");
+const button = (id: string, label: string) =>
+  card(id)!
+    .findAll("button")
+    .find((b) => b.text() === label)!;
+async function tap(id: string, label: string) {
+  await button(id, label).trigger("click");
+  await settle();
+}
+async function create(text: string) {
+  await app.get("#neu").setValue(text);
+  await app
+    .findAll("main button")
+    .find((b) => b.text() === "Anlegen")!
+    .trigger("click");
+  await settle();
+}
+/** The next answer of this path comes when the returned function is called. */
+function late(path: string) {
+  let release = () => {};
+  server.hold.set(path, new Promise<void>((resolve) => (release = resolve)));
+  return async () => {
+    release();
+    server.hold.delete(path);
+    await settle();
+  };
+}
+
+beforeEach(async () => {
+  clearNuxtState();
+  clearNuxtData();
+  server.reset();
+  useAuthState().value = loggedIn("nord");
+  stored = {
+    nord: [group("a", "Pizza Extras", ["Oliven"]), group("b", "Salat Extras", ["Käse"]), group("c", "Leer")],
+    sued: [group("b", "Süd Extras", ["Mais"])],
+  };
+  server.data[PATH] = (branch) => {
+    if (server.calls.at(-1)!.startsWith("GET")) return { groups: stored[branch], candidates };
+    stored.nord = [...stored.nord!, group("neu", (server.sent.at(-1)!.body as { name: string }).name)];
+    return { id: "neu", groups: stored.nord };
+  };
+  for (const id of ["a", "b", "c"]) {
+    server.data[`${PATH}/${id}`] = () => {
+      if (server.calls.at(-1)!.startsWith("DELETE")) return drop(id);
+      const body = server.sent.at(-1)!.body as { name: string; productIds: string[] };
+      return change(id, { name: body.name.trim(), productIds: body.productIds });
+    };
+  }
+  app = await mountSuspended(App, { attachTo: document.body, route: "/speisekarte/extras" });
+  await settle();
+  for (const toggle of app.findAll("main button[aria-expanded]")) await toggle.trigger("click");
+});
+afterEach(() => app.unmount());
+
+describe("what is typed in another group stays", () => {
+  /** name and ticks of "b" are changed, then something happens to another group */
+  async function editB() {
+    await type("b", "Salat groß");
+    await tick("b", "Mais");
+  }
+  function expectB() {
+    expect(name("b")).toBe("Salat groß");
+    expect(ticks("b")).toBe("Käse, Mais");
+    expect(unsaved("b")).toBe(true);
+  }
+
+  it("after a save", async () => {
+    await editB();
+    await type("a", "Pizza groß ");
+    await tick("a", "Käse");
+    await tap("a", "Speichern");
+    expectB();
+    // the saved one shows what was stored
+    expect(name("a")).toBe("Pizza groß");
+    expect(ticks("a")).toBe("Oliven, Käse");
+    expect(unsaved("a")).toBe(false);
+  });
+
+  it("after a group is created", async () => {
+    await editB();
+    await create("Nudel Extras");
+    expectB();
+    expect(name("neu")).toBe("Nudel Extras");
+    expect(unsaved("neu")).toBe(false);
+  });
+
+  it("after a group is deleted", async () => {
+    await editB();
+    await tap("c", "Gruppe löschen");
+    expectB();
+    expect(card("c")).toBeUndefined();
+  });
+
+  it("after the list is read again", async () => {
+    await editB();
+    await refreshNuxtData();
+    await settle();
+    expectB();
+  });
+
+  it("after a save that fails", async () => {
+    await editB();
+    await type("a", "Pizza groß");
+    server.data[`${PATH}/a`] = refuse;
+    await tap("a", "Speichern");
+    expectB();
+    expect(name("a")).toBe("Pizza groß");
+    expect(unsaved("a")).toBe(true);
+    expect(card("a")!.text()).toContain("Geht nicht");
+  });
+
+  it("and is saved with what was typed", async () => {
+    await editB();
+    await type("a", "Pizza groß");
+    await tap("a", "Speichern");
+    await tap("b", "Speichern");
+    expect(server.sent.at(-1)).toEqual({
+      path: `${PATH}/b`,
+      body: { name: "Salat groß", productIds: ["Käse", "Mais"] },
+    });
+    expect(unsaved("b")).toBe(false);
+  });
+});
+
+describe("what is typed while the save of the same group is on its way stays", () => {
+  it.each([
+    ["more letters", "Pizza groß", "Pizza groß und klein"],
+    ["a space to go on after", "Pizza", "Pizza "],
+    ["the old name again", "Pizza groß", "Pizza Extras"],
+  ])("%s", async (_, sent, typed) => {
+    await type("a", sent);
+    const answer = late(`${PATH}/a`);
+    await tap("a", "Speichern");
+    await type("a", typed);
+    await answer();
+    expect(name("a")).toBe(typed);
+    expect(unsaved("a")).toBe(typed.trim() !== sent);
+    expect(ticks("a")).toBe("Oliven");
+  });
+
+  it("a tick", async () => {
+    await tick("a", "Käse");
+    const answer = late(`${PATH}/a`);
+    await tap("a", "Speichern");
+    await tick("a", "Mais");
+    await answer();
+    expect(ticks("a")).toBe("Oliven, Käse, Mais");
+    expect(unsaved("a")).toBe(true);
+    await tap("a", "Speichern");
+    expect(server.sent.at(-1)!.body).toEqual({ name: "Pizza Extras", productIds: ["Oliven", "Käse", "Mais"] });
+    expect(unsaved("a")).toBe(false);
+  });
+
+  it("also when the save fails", async () => {
+    await type("a", "Pizza groß");
+    server.data[`${PATH}/a`] = refuse;
+    const answer = late(`${PATH}/a`);
+    await tap("a", "Speichern");
+    await type("a", "Pizza riesig");
+    await answer();
+    expect(name("a")).toBe("Pizza riesig");
+    expect(unsaved("a")).toBe(true);
+  });
+
+  it("one write at a time, so that no late answer brings an old list", async () => {
+    await type("a", "Pizza groß");
+    await type("b", "Salat groß");
+    const answer = late(`${PATH}/a`);
+    await tap("a", "Speichern");
+    for (const other of [button("b", "Speichern"), button("c", "Gruppe löschen")])
+      expect(other.attributes("disabled")).toBeDefined();
+    await answer();
+    expect(button("b", "Speichern").attributes("disabled")).toBeUndefined();
+    expect(name("b")).toBe("Salat groß");
+  });
+});
+
+describe("a group that was changed elsewhere", () => {
+  const saveA = async () => {
+    await type("a", "Pizza groß");
+    await tap("a", "Speichern");
+  };
+
+  it("shows the newest state when nobody edits it", async () => {
+    change("b", { name: "Salat neu", productIds: ["Mais"] });
+    await saveA();
+    expect(name("b")).toBe("Salat neu");
+    expect(ticks("b")).toBe("Mais");
+    expect(unsaved("b")).toBe(false);
+  });
+
+  it("keeps the edited field and takes the other one, so that a save does not undo it", async () => {
+    await type("b", "Salat groß");
+    change("b", { name: "Salat neu", productIds: ["Mais"] });
+    await saveA();
+    expect(name("b")).toBe("Salat groß");
+    expect(ticks("b")).toBe("Mais");
+    expect(unsaved("b")).toBe(true);
+  });
+
+  it("goes when it was deleted, and one with rules of its own by now drops what was typed", async () => {
+    await type("b", "Salat groß");
+    await type("c", "Voll");
+    drop("b");
+    change("c", { editable: false });
+    await saveA();
+    expect(card("b")).toBeUndefined();
+    expect(app.get("main").text()).not.toContain("Salat");
+    expect(app.get("main").text()).toContain("Leer");
+    expect(app.get("main").text()).not.toContain("Voll");
+  });
+});
+
+it("another branch shows its own groups only, also one with the same id, and so does the way back", async () => {
+  const choose = async (branch: string) => {
+    await app.get("#filiale-sidebar").setValue(branch);
+    await settle();
+    await settle();
+    await app.get("main button[aria-expanded]").trigger("click");
+  };
+  await type("a", "Pizza groß");
+  await type("b", "Salat groß");
+  await choose("sued");
+  expect(name("b")).toBe("Süd Extras");
+  expect(ticks("b")).toBe("Mais");
+  expect(unsaved("b")).toBe(false);
+  expect(card("a")).toBeUndefined();
+  await choose("nord");
+  expect(name("a")).toBe("Pizza Extras");
+  expect(unsaved("a")).toBe(false);
+});
