@@ -13,16 +13,52 @@ const open = ref(new Set<string>());
 const toggleOpen = (id: string) => (open.value.has(id) ? open.value.delete(id) : open.value.add(id));
 const { data, error, refresh } = await useBranchData<ExtraGroupList>("extra-groups", "/api/extra-groups");
 
-// every group is edited on its own copy and saved on its own
-const drafts = ref<Record<string, { name: string; productIds: string[] }>>({});
-watchEffect(() => {
-  drafts.value = Object.fromEntries(
-    (data.value?.groups ?? []).map((g) => [g.id, { name: g.name, productIds: [...g.productIds] }]),
-  );
-});
+/*
+ * Every group is edited on its own copy (draft) and saved on its own. The list of groups comes anew with every answer.
+ * Name and ticks are two fields; a field is edited while it differs from what it was taken from (`taken`: the stored
+ * state, after an own save what was sent).
+ *
+ * event                                     | field not edited     | field edited
+ * ------------------------------------------|----------------------|--------------------------------
+ * list came with a save, a create, a delete | newest stored state  | stays, "Nicht gespeichert"
+ *   of another group, or was read again     |                      |
+ * own save stored                           | what was stored      | typed since the tap: stays
+ * own save failed                           | stays                | stays
+ * group deleted, or read-only by now        | draft goes           | draft goes, nobody can save it
+ * another branch                            | new page (app.vue), no draft moves on
+ *
+ * One write at a time (`busy`), else a late answer could bring the list from before another save.
+ */
+type Draft = Pick<ExtraGroup, "name" | "productIds">;
+const drafts = ref<Record<string, Draft>>({});
+let taken: Record<string, Draft> = {};
+const copy = ({ name, productIds }: Draft): Draft => ({ name, productIds: [...productIds] });
+const sameTicks = (a: Draft, b: Draft) => a.productIds.join("|") === b.productIds.join("|");
+watch(
+  data,
+  (list) => {
+    const groups = list?.groups ?? [];
+    const next = groups.map((group): [string, Draft] => {
+      const draft = drafts.value[group.id];
+      const from = taken[group.id];
+      const fresh = copy(group);
+      if (!draft || !from || !group.editable) return [group.id, fresh];
+      return [
+        group.id,
+        {
+          name: draft.name === from.name ? fresh.name : draft.name,
+          productIds: sameTicks(draft, from) ? fresh.productIds : draft.productIds,
+        },
+      ];
+    });
+    drafts.value = Object.fromEntries(next);
+    taken = Object.fromEntries(groups.map((group) => [group.id, copy(group)]));
+  },
+  { immediate: true },
+);
 const changed = (group: ExtraGroup) => {
   const draft = drafts.value[group.id];
-  return !!draft && (draft.name.trim() !== group.name || draft.productIds.join("|") !== group.productIds.join("|"));
+  return !!draft && (draft.name.trim() !== group.name || !sameTicks(draft, group));
 };
 // products of the group that are no extras any more (e.g. got a section) stay visible to remove them
 const choices = (group: ExtraGroup): ExtraProduct[] => {
@@ -48,10 +84,9 @@ async function run(key: string, action: () => Promise<string>) {
 
 const save = (group: ExtraGroup) =>
   run(group.id, async () => {
-    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, {
-      method: "PUT",
-      body: drafts.value[group.id],
-    });
+    const sent = copy(drafts.value[group.id]!);
+    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "PUT", body: sent });
+    taken[group.id] = sent;
     data.value = { ...data.value!, groups };
     return `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`;
   });
@@ -149,14 +184,8 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
               </div>
             </fieldset>
             <div class="flex flex-wrap items-center gap-2">
-              <Button type="submit" :disabled="!changed(group) || busy === group.id">Speichern</Button>
-              <Button
-                v-if="!group.dishCount"
-                type="button"
-                variant="outline"
-                :disabled="busy === group.id"
-                @click="remove(group)"
-              >
+              <Button type="submit" :disabled="!changed(group) || !!busy">Speichern</Button>
+              <Button v-if="!group.dishCount" type="button" variant="outline" :disabled="!!busy" @click="remove(group)">
                 Gruppe löschen
               </Button>
               <span v-if="changed(group)" class="text-sm text-muted-foreground">Nicht gespeichert</span>
@@ -181,7 +210,7 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
             <Label for="neu">Neue Gruppe</Label>
             <Input id="neu" v-model="newName" required placeholder="z. B. Nudel Extras" />
           </div>
-          <Button type="submit" :disabled="busy === 'neu'">Anlegen</Button>
+          <Button type="submit" :disabled="!!busy">Anlegen</Button>
           <SaveStatus class="basis-full" :state="saves.state('neu')" />
         </form>
       </CardContent>
