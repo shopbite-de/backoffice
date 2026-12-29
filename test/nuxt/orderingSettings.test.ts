@@ -1,7 +1,7 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { computed, defineComponent } from "vue";
-import { clearNuxtState, refreshNuxtData, useAuthState, useBranch } from "#imports";
+import { clearNuxtState, endSession, refreshNuxtData, useAuthState, useBranch } from "#imports";
 import { useOrderingSettings, type OrderingState } from "../../app/composables/useOrderingSettings";
 import type { ShopSettings } from "../../shared/types/backoffice";
 import { firstRead, flush, loggedIn, paused, pausedUntil, server, state, type SettingsRequest } from "./server";
@@ -75,6 +75,8 @@ async function card(change: Partial<ShopSettings> = {}) {
 beforeEach(async () => {
   close.forEach((unmount) => unmount());
   close = [];
+  // a save that a test left without an answer would time out in a later one, and read again there
+  vi.clearAllTimers();
   await flush();
   clearNuxtState();
   server.reset();
@@ -320,7 +322,141 @@ describe("a tap writes only in the state known", () => {
   });
 });
 
-describe("the error message", () => {
+/* The table of errors in useOrderingSettings.ts: a new and a held error, and what each event does to them. */
+describe("the error of a save", () => {
+  const ERROR = "Das hat nicht geklappt";
+  type Card = Awaited<ReturnType<typeof card>>;
+  const lead = (leadTimeMinutes: number): Partial<ShopSettings> => ({
+    shippingMethods: [
+      {
+        id: "a".repeat(32),
+        name: "Lieferung",
+        fulfillment: "delivery",
+        leadTimeMinutes,
+        leadTimeMinutesSet: true,
+        editable: true,
+      },
+    ],
+  });
+  const poll = async (change: Partial<ShopSettings>) => {
+    void refreshNuxtData("settings");
+    await flush();
+    await last().answer(change);
+  };
+  /** "Bestellungen pausieren" fails: new = the read after it fails too, held = it says that the shop is still open. */
+  const fail = async (page: Card, error: string) => {
+    void page.save({ orderingOpen: false }, "Pausiert.");
+    await last().fail();
+    await (error === "new" ? last().fail() : last().answer(lead(30)));
+    expect(page.message()).toBe(ERROR);
+  };
+  const events: [string, "stays" | "goes", "stays" | "goes", (page: Card) => Promise<unknown>][] = [
+    ["read: paused after all", "goes", "goes", () => poll({ ...lead(30), ...paused })],
+    ["read: still open", "stays", "stays", () => poll(lead(30))],
+    ["read: only a lead time differs", "stays", "stays", () => poll(lead(60))],
+    ["read: only the hours differ", "stays", "stays", () => poll({ ...lead(30), opening: null })],
+    // what was asked for is a pause without an end
+    ["read: another pause", "stays", "goes", () => poll({ ...lead(30), ...pausedUntil })],
+    [
+      "read failed",
+      "stays",
+      "stays",
+      async () => {
+        void refreshNuxtData("settings");
+        await flush();
+        await last().fail();
+      },
+    ],
+    ["another branch, read", "goes", "goes", (page) => page.switchTo("sued").answer({})],
+    ["another branch, read failed", "goes", "goes", (page) => page.switchTo("sued").fail()],
+    [
+      "another branch and back at once",
+      "goes",
+      "goes",
+      async (page) => {
+        page.switchTo("sued");
+        await page.switchTo("nord").answer(lead(30));
+      },
+    ],
+    [
+      "another branch, and back with the same state",
+      "goes",
+      "goes",
+      async (page) => {
+        await page.switchTo("sued").answer({});
+        await page.switchTo("nord").answer(lead(30));
+      },
+    ],
+    [
+      "a branch was picked, but the switch did not work",
+      "stays",
+      "stays",
+      async () => {
+        useBranch().picked.value = "sued";
+        await flush();
+        useBranch().picked.value = null;
+        await poll(lead(30));
+      },
+    ],
+    ["logout", "goes", "goes", async () => (void endSession(), await flush())],
+  ];
+  const rows = events.flatMap(([name, asNew, asHeld, happen]) => [
+    ["new", name, asNew, happen] as const,
+    ["held", name, asHeld, happen] as const,
+  ]);
+  it.each(rows)("%s, %s: %s", async (error, _name, then, happen) => {
+    const page = await card(lead(30));
+    await fail(page, error);
+    await happen(page);
+    expect(page.message()).toBe(then === "stays" ? ERROR : null);
+  });
+
+  it.each(["new", "held"])("%s, leaving the page: goes", async (error) => {
+    const first = await card(lead(30));
+    await fail(first, error);
+    await first.leave();
+    expect((await card(lead(30))).message()).toBeNull();
+  });
+
+  it("held, next tap: goes", async () => {
+    const page = await card(lead(30));
+    await fail(page, "held");
+    expect(await page.tap()).toBe(true);
+    expect(page.message()).not.toBe(ERROR);
+  });
+
+  it("is gone after a switch and back, also when no read has worked since the save", async () => {
+    const page = await card();
+    await fail(page, "new");
+    await page.switchTo("sued").fail();
+    const read = page.switchTo("nord");
+    expect(page.message()).toBeNull();
+    await read.answer({});
+    expect(page.message()).toBeNull();
+  });
+
+  it("of a lead time outlives the end of a timed pause", async () => {
+    const { save, message, settings } = await card({ ...lead(30), ...pausedUntil });
+    void save({ leadTimes: { ["a".repeat(32)]: 45 } }, "Lieferzeit: 45 Minuten.");
+    await last().fail();
+    await last().answer({ ...lead(30), ...pausedUntil });
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer(lead(30));
+    expect(settings.value!.orderingOpen).toBe(true);
+    expect(message()).toBe(ERROR);
+  });
+
+  it("of the end of a timed pause gives way to the good news when the pause ends by itself", async () => {
+    const { save, message } = await card(pausedUntil);
+    void save({ orderingOpen: true }, "Offen.");
+    await last().fail();
+    await last().answer(pausedUntil);
+    expect(message()).toBe(ERROR);
+    await vi.advanceTimersByTimeAsync(POLL);
+    await last().answer({});
+    expect(message()).toBe("Shop ist wieder offen.");
+  });
+
   it("goes when a later read ends the doubt", async () => {
     const { save, message } = await card();
     void save({ pauseUntilTonight: true }, "Pausiert.");
@@ -385,9 +521,9 @@ describe("switching the branch while a save waits", () => {
   });
 
   it.each([
-    ["its message", "Pausiert.", (patch: SettingsRequest) => patch.answer(paused)],
-    ["a refusal", "Das hat nicht geklappt", (patch: SettingsRequest) => patch.fail()],
-  ])("shows neither the wait nor %s on the other branch, but still on its own", async (_name, text, settle) => {
+    ["its message", "Pausiert.", paused, (patch: SettingsRequest) => patch.answer(paused)],
+    ["a refusal", "Das hat nicht geklappt", {}, (patch: SettingsRequest) => patch.fail()],
+  ])("shows neither the wait nor %s on the other branch, but still on its own", async (_name, text, after, settle) => {
     const { save, saving, message, switchTo } = await card();
     const done = save({ orderingOpen: false }, "Pausiert.");
     const patch = last();
@@ -398,7 +534,7 @@ describe("switching the branch while a save waits", () => {
     await last().answer({});
     await done;
     expect(message()).toBeNull();
-    await switchTo("nord").answer(paused);
+    await switchTo("nord").answer(after);
     expect(message()).toBe(text);
   });
 
