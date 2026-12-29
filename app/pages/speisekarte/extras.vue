@@ -23,11 +23,12 @@ const { data, error, refresh } = await useBranchData<ExtraGroupList>("extra-grou
  * list came with a save, a create, a delete | newest stored state  | stays, "Nicht gespeichert"
  *   of another group, or was read again     |                      |
  * own save stored                           | what was stored      | typed since the tap: stays
- * own save failed                           | stays                | stays
+ * own save failed, or no answer in 30 s     | stays                | stays
  * group deleted, or read-only by now        | draft goes           | draft goes, nobody can save it
  * another branch                            | new page (app.vue), no draft moves on
  *
- * One write at a time (`busy`), else a late answer could bring the list from before another save.
+ * While the page is open only one write runs at a time (`busy`), else a late answer could bring the list from before
+ * another save. The answer to a write that outlives the page is not shown (`left`).
  */
 type Draft = Pick<ExtraGroup, "name" | "productIds">;
 const drafts = ref<Record<string, Draft>>({});
@@ -46,7 +47,8 @@ watch(
       return [
         group.id,
         {
-          name: draft.name === from.name ? fresh.name : draft.name,
+          // a space at the end is no change (`changed`), but it stays while somebody may go on typing after it
+          name: draft.name.trim() === from.name.trim() && fresh.name !== from.name ? fresh.name : draft.name,
           productIds: sameTicks(draft, from) ? fresh.productIds : draft.productIds,
         },
       ];
@@ -82,19 +84,31 @@ async function run(key: string, action: () => Promise<string>) {
   busy.value = null;
 }
 
+// a write without an answer must not block the buttons for good
+const TIMEOUT = 30_000;
+let left = false;
+onUnmounted(() => (left = true));
+const show = (list: Partial<ExtraGroupList>) => {
+  if (!left) data.value = { ...data.value!, ...list };
+};
+
 const save = (group: ExtraGroup) =>
   run(group.id, async () => {
     const sent = copy(drafts.value[group.id]!);
-    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "PUT", body: sent });
+    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, {
+      method: "PUT",
+      body: sent,
+      timeout: TIMEOUT,
+    });
     taken[group.id] = sent;
-    data.value = { ...data.value!, groups };
+    show({ groups });
     return `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`;
   });
 
 const remove = (group: ExtraGroup) =>
   run(group.id, async () => {
-    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE" });
-    data.value = { ...data.value!, groups };
+    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE", timeout: TIMEOUT });
+    show({ groups });
     return `${group.name} gelöscht`;
   });
 
@@ -105,8 +119,13 @@ const create = () =>
     const { id, groups } = await api<{ id: string; groups: ExtraGroup[] }>("/api/extra-groups", {
       method: "POST",
       body: { name, productIds: [] },
+      timeout: TIMEOUT,
+    }).catch(async (error) => {
+      // it may be stored all the same: show it before the next tap creates it a second time
+      if (!left) await api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).then(show, () => {});
+      throw error;
     });
-    data.value = { ...data.value!, groups };
+    show({ groups });
     newName.value = "";
     open.value.add(id);
     await nextTick();

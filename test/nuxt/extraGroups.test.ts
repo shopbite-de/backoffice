@@ -1,11 +1,14 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clearNuxtData, clearNuxtState, nextTick, refreshNuxtData, useAuthState } from "#imports";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearNuxtData, clearNuxtState, nextTick, refreshNuxtData, useAuthState, useRouter } from "#imports";
 import App from "../../app/app.vue";
 import type { ExtraGroup, ExtraProduct } from "../../shared/types/backoffice";
 import { flush, loggedIn, server } from "./server";
 
-/* What is typed in one extras group while something else happens: the table at `drafts` in extras.vue. */
+/*
+ * What is typed in one extras group while something else happens: the table at `drafts` in extras.vue.
+ * "guard": worked before the table was written and must stay so.
+ */
 const PATH = "/api/extra-groups";
 const candidates: ExtraProduct[] = ["Oliven", "Käse", "Mais"].map((name) => ({ id: name, number: name, name }));
 const group = (id: string, name: string, productIds: string[] = [], change: Partial<ExtraGroup> = {}): ExtraGroup => ({
@@ -146,6 +149,7 @@ describe("what is typed in another group stays", () => {
     expectB();
   });
 
+  // guard
   it("after a save that fails", async () => {
     await editB();
     await type("a", "Pizza groß");
@@ -199,6 +203,7 @@ describe("what is typed while the save of the same group is on its way stays", (
     expect(unsaved("a")).toBe(false);
   });
 
+  // guard
   it("also when the save fails", async () => {
     await type("a", "Pizza groß");
     server.data[`${PATH}/a`] = refuse;
@@ -229,6 +234,7 @@ describe("a group that was changed elsewhere", () => {
     await tap("a", "Speichern");
   };
 
+  // guard
   it("shows the newest state when nobody edits it", async () => {
     change("b", { name: "Salat neu", productIds: ["Mais"] });
     await saveA();
@@ -246,6 +252,16 @@ describe("a group that was changed elsewhere", () => {
     expect(unsaved("b")).toBe(true);
   });
 
+  // guard
+  it("takes the new name when only a space was typed", async () => {
+    await type("b", "Salat Extras ");
+    change("b", { name: "Salat neu" });
+    await saveA();
+    expect(name("b")).toBe("Salat neu");
+    expect(unsaved("b")).toBe(false);
+  });
+
+  // guard
   it("goes when it was deleted, and one with rules of its own by now drops what was typed", async () => {
     await type("b", "Salat groß");
     await type("c", "Voll");
@@ -259,6 +275,7 @@ describe("a group that was changed elsewhere", () => {
   });
 });
 
+// guard
 it("another branch shows its own groups only, also one with the same id, and so does the way back", async () => {
   const choose = async (branch: string) => {
     await app.get("#filiale-sidebar").setValue(branch);
@@ -276,4 +293,73 @@ it("another branch shows its own groups only, also one with the same id, and so 
   await choose("nord");
   expect(name("a")).toBe("Pizza Extras");
   expect(unsaved("a")).toBe(false);
+});
+
+describe("a write that gets no answer", () => {
+  /** Taps with a server that never answers, and lets the time until the app gives up pass. */
+  async function giveUp(path: string, write: () => Promise<void>) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      server.hold.set(path, new Promise(() => {}));
+      await write();
+      expect(createButton().attributes("disabled")).toBeDefined();
+      server.data[PATH] = () => ({ groups: stored.nord, candidates });
+      const reads = () => server.calls.filter((c) => c.startsWith(`GET ${PATH}`)).length;
+      const before = reads();
+      // the read after a failed create is answered
+      if (path === PATH) setTimeout(() => server.hold.delete(path), 29_999);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle();
+      return reads() - before;
+    } finally {
+      server.hold.clear();
+      vi.useRealTimers();
+    }
+  }
+  const createButton = () => app.findAll("main button").find((b) => b.text() === "Anlegen")!;
+
+  it("a save gives the buttons back and keeps every draft", async () => {
+    await type("a", "Pizza groß");
+    await type("b", "Salat groß");
+    await giveUp(`${PATH}/a`, () => tap("a", "Speichern"));
+    expect(app.find("main [role=alert]").exists()).toBe(true);
+    for (const id of ["a", "b"]) {
+      expect(button(id, "Speichern").attributes("disabled")).toBeUndefined();
+      expect(unsaved(id)).toBe(true);
+    }
+    expect([name("a"), name("b")]).toEqual(["Pizza groß", "Salat groß"]);
+    await tap("b", "Speichern");
+    expect(unsaved("b")).toBe(false);
+    expect(createButton().attributes("disabled")).toBeUndefined();
+  });
+
+  it("a create that was stored all the same shows the group, and the typed name and every draft stay", async () => {
+    await type("b", "Salat groß");
+    expect(await giveUp(PATH, () => create("Nudel Extras"))).toBe(1);
+    expect(app.findAll("main button[aria-expanded]").map((b) => b.text())).toContainEqual(
+      expect.stringContaining("Nudel Extras"),
+    );
+    expect(app.get<HTMLInputElement>("#neu").element.value).toBe("Nudel Extras");
+    expect(createButton().attributes("disabled")).toBeUndefined();
+    expect(name("b")).toBe("Salat groß");
+    expect(unsaved("b")).toBe(true);
+  });
+});
+
+it("an answer that comes after the page was left and opened again does not bring its old list", async () => {
+  const go = async (path: string) => {
+    await useRouter().push(path);
+    await settle();
+    await settle();
+  };
+  await type("a", "Pizza groß");
+  const answer = late(`${PATH}/a`);
+  await tap("a", "Speichern");
+  await go("/speisekarte/abschnitte");
+  change("b", { name: "Salat neu" });
+  await go("/speisekarte/extras");
+  expect(app.get("main").text()).toContain("Salat neu");
+  await answer();
+  expect(app.get("main").text()).toContain("Salat neu");
+  expect(app.get("main").text()).toContain("Pizza groß");
 });
