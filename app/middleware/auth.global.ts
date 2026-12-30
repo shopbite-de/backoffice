@@ -5,6 +5,8 @@ declare module "#app" {
   interface PageMeta {
     /** role capability the page needs; others are sent to "Heute" */
     capability?: Capability;
+    /** the page takes the whole width, and on tablets the whole height: its parts scroll, not the page */
+    fills?: boolean;
   }
 }
 

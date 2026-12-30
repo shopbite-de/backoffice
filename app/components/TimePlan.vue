@@ -1,0 +1,371 @@
+<script setup lang="ts">
+import { Check, Clock, TriangleAlert, UtensilsCrossed } from "@lucide/vue";
+import { useElementSize } from "@vueuse/core";
+import type { DayTable, PlanView, Reservation, ReservationDay } from "#shared/types/backoffice";
+import type { Bar, Gap, PlanSlot, RowItem, VisitPreview } from "~/utils/timePlan";
+
+/**
+ * The plan of a day: a row per table, the time runs to the right. A tap on a bar opens it, a tap on a free place starts
+ * a new entry there. For screen readers it is a list per table, whose entries say everything the bars show.
+ *
+ * | key                | what happens                                                                          |
+ * | ------------------ | ------------------------------------------------------------------------------------- |
+ * | Tab                | into the plan and out of it: one place of it is in the order                          |
+ * | left, right        | the bar or gap before and after; within a gap from one half hour to the next          |
+ * | up, down           | the table above or below, at about the same time                                      |
+ * | Enter, Space       | opens the bar, or starts the entry at the time that is shown                          |
+ */
+const props = defineProps<{
+  day: ReservationDay;
+  view: PlanView;
+  selected?: string | null;
+  preview?: VisitPreview | null;
+}>();
+const emit = defineEmits<{ open: [r: Reservation]; create: [table: DayTable, slot: PlanSlot] }>();
+
+const span = computed(() => props.view.to - props.view.from);
+const x = (at: number) => ((at - props.view.from) / span.value) * 100;
+const box = (from: number, to: number) => ({ left: `${x(from)}%`, width: `${x(to) - x(from)}%` });
+const now = computed(() => props.day.now?.at ?? null);
+const showsNow = computed(() => now.value !== null && now.value >= props.view.from && now.value <= props.view.to);
+const past = computed(() => (now.value === null ? 0 : Math.min(100, Math.max(0, x(now.value)))));
+
+const rooms = computed(() =>
+  props.day.rooms.map((room) => ({
+    ...room,
+    rows: room.tables.map((table) => ({
+      table,
+      items: rowOf(table, props.day.reservations, props.view, now.value),
+    })),
+  })),
+);
+const rows = computed(() => rooms.value.flatMap((r) => r.rows));
+
+/** an hour is never narrower than this, then the plan scrolls to the side */
+const MIN_HOUR = 62;
+const lineWidth = computed(() => `${Math.round((span.value / 60) * MIN_HOUR)}px`);
+const style = computed(() => {
+  const first = props.view.ticks[0]?.at ?? props.view.from;
+  return {
+    "--hour": `calc(100% * ${60 / span.value})`,
+    "--first-hour": `calc(100% * ${(first - props.view.from) / span.value})`,
+  };
+});
+/** the hours, but none under the time of now */
+const line = useTemplateRef<HTMLElement>("line");
+const { width: linePixels } = useElementSize(line);
+const LABEL = 47;
+const ticks = computed(() => {
+  const near = (LABEL / Math.max(linePixels.value, (span.value / 60) * MIN_HOUR)) * span.value;
+  return props.view.ticks.filter((t) => !showsNow.value || Math.abs(t.at - now.value!) > near);
+});
+
+// the place that the keyboard is on
+const active = ref<string | null>(null);
+const cursor = ref<{ key: string; slot: PlanSlot } | null>(null);
+const all = computed(() => rows.value.flatMap((r) => r.items));
+const activeKey = computed(() =>
+  all.value.some((i) => i.key === active.value) ? active.value : (all.value[0]?.key ?? null),
+);
+/** The time that a tap would take: under the pointer, or where the keyboard is. */
+const slotOf = (gap: Gap): PlanSlot => {
+  const at = cursor.value?.key === gap.key ? gap.slots.find((s) => s.at === cursor.value!.slot.at) : undefined;
+  return at ?? stopsOf(gap)[0]!;
+};
+const plan = useTemplateRef<HTMLElement>("plan");
+async function go(item: RowItem | undefined, slot?: PlanSlot) {
+  if (!item) return;
+  active.value = item.key;
+  if (item.kind === "gap") cursor.value = { key: item.key, slot: slot ?? slotOf(item) };
+  await nextTick();
+  plan.value?.querySelector<HTMLElement>(`[data-key="${item.key}"]`)?.focus();
+}
+function onKey(event: KeyboardEvent, table: DayTable, item: RowItem) {
+  const r = rows.value.findIndex((row) => row.table.id === table.id);
+  const { items } = rows.value[r]!;
+  const i = items.indexOf(item);
+  const at = item.kind === "gap" ? slotOf(item).at : item.from;
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    if (item.kind === "gap") {
+      const stops = stopsOf(item);
+      const next = stops[stops.findIndex((s) => s.at >= at) + step];
+      if (next) return void go(item, next);
+    }
+    const next = items[i + step];
+    const stops = next?.kind === "gap" ? stopsOf(next) : [];
+    return void go(next, step > 0 ? stops[0] : stops.at(-1));
+  }
+  for (let n = r + step; rows.value[n]; n += step) {
+    const others = rows.value[n]!.items;
+    if (!others.length) continue;
+    const near = others.findLast((o) => o.from <= at) ?? others[0]!;
+    return void go(near, near.kind === "gap" ? slotAt({ slots: stopsOf(near) }, at) : undefined);
+  }
+}
+
+/** where the pointer is on the gap; -1 = the keyboard has pressed it */
+function pointed(event: MouseEvent, gap: Gap) {
+  const { left, width } = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  return slotAt(gap, gap.from + ((event.clientX - left) / width) * (gap.to - gap.from));
+}
+function hover(event: PointerEvent, gap: Gap) {
+  if (event.pointerType === "mouse") cursor.value = { key: gap.key, slot: pointed(event, gap) };
+}
+const create = (event: MouseEvent, table: DayTable, gap: Gap) =>
+  emit("create", table, event.detail ? pointed(event, gap) : slotOf(gap));
+/** as far as an entry there would reach at least, so that it can be seen where it goes */
+const ghostOf = (gap: Gap) => {
+  const { at } = slotOf(gap);
+  const width = gap.to - gap.from;
+  const to = Math.min(gap.to, at + 90);
+  return { left: `${((at - gap.from) / width) * 100}%`, width: `${((to - at) / width) * 100}%` };
+};
+const previewOn = (table: DayTable) => {
+  const p = props.preview;
+  if (!p?.from || !p.tableIds.includes(table.id)) return null;
+  const to = Math.min(p.to ?? p.from + 120, props.view.to);
+  return p.from < props.view.to && to > props.view.from ? box(Math.max(p.from, props.view.from), to) : null;
+};
+
+const WORDS = { booked: "reserviert", seated: "Gäste sind da", late: "überfällig", past: "" };
+const partners = (r: Reservation, table: DayTable) => r.tables.filter((t) => t.id !== table.id).map((t) => t.name);
+/** the second line of a bar (the first is the name, or how many when there is none): what matters first, the rest is there when it fits */
+function details(r: Reservation, table: DayTable): string {
+  const more = partners(r, table);
+  return [
+    r.name ? `${r.people} Pers.` : "ohne Reservierung",
+    r.phase === "late" && r.said,
+    r.phase === "missed" && "nicht abgehakt",
+    r.blockedBy && "Tisch noch besetzt",
+    r.phase === "over" && `geplant bis ${r.until}`,
+    r.phase === "gone" && "gegangen",
+    more.length && `mit ${more.join(", ")}`,
+    r.note,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+const spoken = (r: Reservation, table: DayTable) =>
+  [
+    `${guestName(r)}, ${r.time} bis ${r.until}`,
+    r.timeNote,
+    personsLabel(r.people),
+    partners(r, table).length && `zusammen mit ${partners(r, table).join(", ")}`,
+    r.said || WORDS[lookOf(r)],
+    r.blockedBy?.said,
+    r.note,
+  ]
+    .filter(Boolean)
+    .join(", ");
+const isSelected = (bar: Bar) => bar.reservation.id === props.selected;
+
+// the view that has begun opens at now, not at its beginning
+const scroller = useTemplateRef<HTMLElement>("scroller");
+async function showNow() {
+  await nextTick();
+  const el = scroller.value;
+  if (!el || el.scrollWidth <= el.clientWidth) return;
+  const line = el.querySelector<HTMLElement>("ul");
+  const place = props.preview?.from ?? (showsNow.value ? now.value! : null);
+  if (!line || place === null) return void (el.scrollLeft = 0);
+  const names = line.offsetLeft - 24;
+  // a new entry shows as much of itself as it can, now has some of what was before it
+  const before = (el.clientWidth - names) * (props.preview?.from ? 0.06 : 0.35);
+  el.scrollLeft = Math.max(0, (x(place) / 100) * line.offsetWidth + 24 - before);
+}
+watch([() => props.view.label, () => props.day.day, () => props.preview?.from], showNow, { immediate: true });
+/** a list of many tables: the place that is meant comes into view, wherever it was chosen */
+async function showPlace() {
+  await nextTick();
+  const at = props.preview ? "[data-ghost]" : `[data-open="${props.selected}"]`;
+  scroller.value?.querySelector(at)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+}
+watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => props.selected], showPlace);
+</script>
+
+<template>
+  <section
+    ref="plan"
+    aria-label="Zeitplan der Tische"
+    class="flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card"
+    :style="{ maxHeight: `${rows.length * 72 + rooms.length * 28 + 42}px` }"
+  >
+    <div
+      ref="scroller"
+      class="flex min-h-0 flex-1 scroll-pt-10 scroll-pl-24 overflow-auto overscroll-contain lg:scroll-pl-28"
+      :style="style"
+    >
+      <div class="flex w-max min-w-full flex-none flex-col min-h-full">
+        <!-- the time axis, read by nobody: every entry says its time -->
+        <div aria-hidden="true" class="sticky top-0 z-30 flex h-10 shrink-0 border-b bg-card">
+          <div class="sticky left-0 z-10 w-24 shrink-0 border-r bg-card lg:w-28" />
+          <div ref="line" class="relative mx-6 flex-1 text-sm text-muted-foreground" :style="{ minWidth: lineWidth }">
+            <span
+              v-for="t in ticks"
+              :key="t.at"
+              class="absolute top-2.5 -translate-x-1/2"
+              :style="{ left: `${x(t.at)}%` }"
+              >{{ t.label }}</span
+            >
+            <span
+              v-if="showsNow"
+              class="absolute top-1.5 -translate-x-1/2 rounded-md bg-late-line px-1.5 py-0.5 font-semibold text-card"
+              :style="{ left: `${past}%` }"
+              >{{ day.now!.label }}</span
+            >
+          </div>
+        </div>
+
+        <template v-for="room in rooms" :key="room.id">
+          <h3 class="flex h-7 shrink-0 items-center border-b bg-muted text-sm font-semibold text-muted-foreground">
+            <span class="sticky left-0 max-w-full truncate px-3" :title="room.name">{{ room.name }}</span>
+          </h3>
+          <div
+            v-for="{ table, items } in room.rows"
+            :key="table.id"
+            class="flex min-h-12 flex-1 shrink-0 basis-12 border-b last:border-b-0"
+          >
+            <div
+              :id="`tisch-${table.id}`"
+              class="sticky left-0 z-20 flex w-24 shrink-0 flex-col justify-center border-r bg-card px-3 lg:w-28"
+            >
+              <span
+                class="line-clamp-2 leading-tight font-semibold wrap-anywhere"
+                :class="tableTitle(table).length > 9 ? 'text-sm' : 'text-base'"
+                :title="table.name"
+                >{{ tableTitle(table) }}</span
+              >
+              <span
+                v-if="tableTitle(table).length <= 18"
+                class="truncate text-[0.8125rem] leading-tight text-muted-foreground"
+                >{{ table.active ? `${seatsLabel(table)} Pers.` : "ausgeschaltet" }}</span
+              >
+            </div>
+            <ul
+              :aria-labelledby="`tisch-${table.id}`"
+              class="plan-hours relative mx-6 flex-1"
+              :style="{ minWidth: lineWidth }"
+            >
+              <li
+                v-if="past > 0"
+                aria-hidden="true"
+                class="absolute inset-y-0 left-0 bg-foreground/4"
+                :style="{ width: `${past}%` }"
+              />
+              <li
+                v-if="showsNow"
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0 -ml-px w-0.5 bg-late-line"
+                :style="{ left: `${past}%` }"
+              />
+              <template v-for="item in items" :key="item.key">
+                <li
+                  v-if="item.kind === 'gap'"
+                  class="absolute inset-y-0 focus-within:z-10"
+                  :style="box(item.from, item.to)"
+                >
+                  <button
+                    type="button"
+                    class="group relative block size-full cursor-pointer outline-none"
+                    :data-key="item.key"
+                    :tabindex="item.key === activeKey ? 0 : -1"
+                    @focus="active = item.key"
+                    @keydown="onKey($event, table, item)"
+                    @pointermove="hover($event, item)"
+                    @click="create($event, table, item)"
+                  >
+                    <span class="sr-only"
+                      >Frei ab {{ item.slots[0]!.label }}, neue Reservierung um {{ slotOf(item).label }} Uhr</span
+                    >
+                    <span
+                      aria-hidden="true"
+                      class="absolute inset-y-0.5 hidden min-w-fit items-center justify-center rounded-lg border-2 border-dashed border-primary bg-accent px-1.5 text-sm font-semibold whitespace-nowrap text-accent-foreground group-focus-visible:flex group-focus-visible:border-solid [@media(hover:hover)]:group-hover:flex"
+                      :style="ghostOf(item)"
+                      >+ {{ slotOf(item).label }}</span
+                    >
+                  </button>
+                </li>
+                <template v-else>
+                  <li
+                    v-if="item.reservation.stays"
+                    aria-hidden="true"
+                    class="plan-longer absolute inset-y-0.5 rounded-r-lg border border-l-0 border-seated-line"
+                    :style="box(Math.max(item.to, view.from), Math.min(item.reservation.stays, view.to))"
+                  />
+                  <li class="absolute inset-y-0.5" :style="box(item.from, item.to)">
+                    <button
+                      type="button"
+                      class="relative block size-full min-w-6 cursor-pointer rounded-lg border text-left focus-visible:z-10"
+                      :class="[
+                        LOOKS[lookOf(item.reservation)],
+                        item.isCut.start && 'rounded-l-none border-l-0',
+                        item.isCut.end && 'rounded-r-none border-r-0',
+                        isSelected(item) && 'ring-2 ring-foreground',
+                      ]"
+                      :data-key="item.key"
+                      :data-open="item.reservation.id"
+                      :tabindex="item.key === activeKey ? 0 : -1"
+                      :aria-current="isSelected(item) || undefined"
+                      :aria-label="spoken(item.reservation, table)"
+                      :title="spoken(item.reservation, table)"
+                      @focus="active = item.key"
+                      @keydown="onKey($event, table, item)"
+                      @click="emit('open', item.reservation)"
+                    >
+                      <!-- the text of a short visit goes on beside its bar, as far as the table is free -->
+                      <span
+                        class="pointer-events-none absolute inset-y-0 left-0 flex flex-col justify-center px-2"
+                        :style="{ width: `${((item.textTo - item.from) / (item.to - item.from)) * 100}%` }"
+                      >
+                        <span class="flex min-w-0 items-center gap-1 leading-tight font-semibold">
+                          <UtensilsCrossed
+                            v-if="lookOf(item.reservation) === 'seated'"
+                            class="size-3.5 shrink-0 text-success"
+                            aria-hidden="true"
+                          />
+                          <Clock
+                            v-else-if="lookOf(item.reservation) === 'late'"
+                            class="size-3.5 shrink-0 text-late-foreground"
+                            aria-hidden="true"
+                          />
+                          <Check
+                            v-else-if="lookOf(item.reservation) === 'past'"
+                            class="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <TriangleAlert
+                            v-if="item.reservation.blockedBy"
+                            class="size-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span class="truncate text-[0.9375rem]">{{
+                            item.reservation.name || `${item.reservation.people} Pers.`
+                          }}</span>
+                        </span>
+                        <span class="truncate text-[0.8125rem] leading-tight">{{
+                          details(item.reservation, table)
+                        }}</span>
+                      </span>
+                    </button>
+                  </li>
+                </template>
+              </template>
+              <li
+                v-if="previewOn(table)"
+                data-ghost
+                aria-hidden="true"
+                class="pointer-events-none absolute inset-y-0.5 z-10 flex items-center justify-center overflow-hidden rounded-lg border-2 border-dashed border-primary bg-accent px-1.5 text-sm font-semibold text-accent-foreground"
+                :style="previewOn(table)!"
+              >
+                <span class="truncate">{{ preview!.label || "Neu" }}</span>
+              </li>
+            </ul>
+          </div>
+        </template>
+      </div>
+    </div>
+  </section>
+</template>

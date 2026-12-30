@@ -54,7 +54,9 @@ describe("two tabs, the second one has switched to Süd", () => {
     expect((await call("GET", path.replace(":id", ID), { branch: NORD })).status).toBe(412);
     const { status, confirmed } = await call("GET", path.replace(":id", ID), { branch: SUED });
     // the fake Shopware has no dish, and tables are for a number of people
-    expect(status).toBe({ "/api/dishes/:id": 404, "/api/reservations/free-tables": 400 }[path] ?? 200);
+    expect(status).toBe(
+      { "/api/dishes/:id": 404, "/api/reservations/walk-in": 400, "/api/reservations/free-tables": 400 }[path] ?? 200,
+    );
     expect(confirmed).toBe(SUED);
   });
 

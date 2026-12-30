@@ -110,7 +110,13 @@ const refusal = (status?: number) =>
 function emptyBook(path: string) {
   if (path.endsWith("/tables")) return { revision: 0, rooms: [] };
   if (path.endsWith("/settings"))
-    return { reservations: "book", durations: [], deleteAfterDays: 30, deletion: { lastRunAt: null, overdue: false } };
+    return {
+      reservations: "book",
+      features: ["freeTimes", "walkIn", "restore", "resume"],
+      durations: [],
+      deleteAfterDays: 30,
+      deletion: { lastRunAt: null, overdue: false },
+    };
   const day = new Date().toISOString().slice(0, 10);
   return { days: [day, day].map((d) => ({ day: d, holiday: false, services: [] })), reservations: [] };
 }

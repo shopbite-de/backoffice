@@ -4,7 +4,7 @@ import type { RoomPlan } from "../shared/types/backoffice";
 import { call, ID, logIn, NORD, pick, reset, shopware } from "./browser";
 
 /* The reservation book on the server: the tables in server/utils/reservations.ts, and the routes in front of the plugin. */
-const { isAsSent, phaseOf, tablesNow, toReservation, toReservationDay, toTimes, todayOf } =
+const { isAsSent, partsOf, phaseOf, tablesNow, toReservation, toReservationDay, toTimes, toWalkIn, todayOf, viewsOf } =
   await import("../server/utils/reservations");
 const { stretches } = await import("../server/utils/holidays");
 type Row = Parameters<typeof toReservation>[0];
@@ -14,7 +14,7 @@ const BERLIN = "Europe/Berlin";
 const at = (time: string, day = "2027-01-02") => Date.parse(`${day}T${time}:00+01:00`);
 const T1 = "1".repeat(32);
 const T2 = "2".repeat(32);
-const STEPS = ["cancel", "seat", "no-show", "free", "change"];
+const STEPS = ["cancel", "seat", "no-show", "free", "change", "restore", "resume"];
 const row = (change: Partial<Row> = {}): Row => ({
   id: ID,
   revision: 1,
@@ -57,37 +57,31 @@ describe("where a reservation stands, and its steps", () => {
     ["18:59", {}, "expected", "In 1 Min.", "seat change cancel"],
     ["19:00", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
     ["19:09", {}, "due", "Jetzt erwartet", "seat change no-show cancel"],
-    ["19:10", {}, "late", "Seit 10 Min. überfällig", "seat no-show change cancel"],
-    // entered as "Jetzt" at 19:12, on the quarter before
+    ["19:10", {}, "late", "10 Min. zu spät", "seat no-show change cancel"],
+    // entered at 19:12, for a time that had begun
     ["19:12", { createdAt: "2027-01-02T19:12:30+01:00" }, "due", "Jetzt erwartet", "seat change no-show cancel"],
-    [
-      "19:23",
-      { createdAt: "2027-01-02T19:12:30+01:00" },
-      "late",
-      "Seit 10 Min. überfällig",
-      "seat no-show change cancel",
-    ],
-    ["20:05", {}, "late", "Seit 1 Std. 5 Min. überfällig", "seat no-show change cancel"],
+    ["19:23", { createdAt: "2027-01-02T19:12:30+01:00" }, "late", "10 Min. zu spät", "seat no-show change cancel"],
+    ["20:05", {}, "late", "1 Std. 5 Min. zu spät", "seat no-show change cancel"],
     ["21:00", {}, "missed", "Zeit vorbei, nicht abgehakt", "no-show seat change cancel"],
     ["18:30", seated, "seated", "Am Tisch bis etwa 21:00", "free change no-show"],
     ["20:59", seated, "seated", "Am Tisch bis etwa 21:00", "free change no-show"],
     ["21:00", seated, "over", "Länger als geplant (21:00)", "free change no-show"],
     ["23:59", seated, "over", "Länger als geplant (21:00)", "free change no-show"],
-    ["20:55", { ...seated, freedAt: "2027-01-02T20:50:00+01:00" }, "gone", "Gegangen um 20:50", ""],
+    ["20:55", { ...seated, freedAt: "2027-01-02T20:50:00+01:00" }, "gone", "Gegangen um 20:50", "resume"],
     ["19:30", { state: "no_show", stateChangedBy: "Tom Theke" }, "noShow", "Nicht gekommen (Tom Theke)", "seat"],
     [
       "19:30",
       { state: "cancelled", stateChangedAt: "2027-01-02T12:00:00+01:00", stateChangedBy: "Tom Theke" },
       "cancelled",
       "Storniert am Samstag, 2. Januar um 12:00 Uhr (Tom Theke)",
-      "",
+      "restore",
     ],
     [
       "19:30",
       { state: "requested" },
       "other",
       "Unbekannter Stand, bitte das Backoffice aktualisieren",
-      "seat free change no-show cancel",
+      "seat free change no-show cancel restore resume",
     ],
   ])("%s %j: %s", (time, change, phase, said, steps) => {
     const seen = toReservation(row(change), at(time), BERLIN);
@@ -165,8 +159,8 @@ describe("the tables at this moment", () => {
   it("a table that is switched off shows only while it is taken", () => {
     const off = structuredClone(plan);
     off.rooms[0]!.tables[1]!.active = false;
-    expect(tablesNow(off, [], at("19:00"), BERLIN).map((t) => t.name)).toEqual(["T1"]);
-    expect(tablesNow(off, [row(seated)], at("19:00"), BERLIN).map((t) => t.name)).toEqual(["T1", "T2"]);
+    expect(tablesNow(off, [], at("19:00"), BERLIN).map((t) => t.id)).toEqual([T1]);
+    expect(tablesNow(off, [row(seated)], at("19:00"), BERLIN).map((t) => t.id)).toEqual([T1, T2]);
   });
 });
 
@@ -192,9 +186,9 @@ it("guests of yesterday who still have their table come with today", () => {
     hours: "00:00 bis 23:59",
     previous: "2027-01-01",
   });
-  const before = toReservationDay(answer, "2027-01-01", "2027-01-02", null, at("00:15"), BERLIN);
+  const before = toReservationDay(answer, "2027-01-01", "2027-01-02", plan, at("00:15"), BERLIN);
   expect(before.reservations).toHaveLength(2);
-  expect(before.tables).toEqual([]);
+  expect(before.rooms[0]!.tables.map((t) => t.now)).toEqual([null, null]);
 });
 
 it("names the hours of a day in their order", () => {
@@ -202,40 +196,183 @@ it("names the hours of a day in their order", () => {
   const noon = service("2027-01-02T11:30:00+01:00", "2027-01-02T14:30:00+01:00");
   const day = { day: "2027-01-02", holiday: false, services: [evening, noon] };
   const answer = { days: [day], reservations: [] };
-  expect(toReservationDay(answer, day.day, day.day, null, at("10:00"), BERLIN).hours).toBe(
+  expect(toReservationDay(answer, day.day, day.day, plan, at("10:00"), BERLIN).hours).toBe(
     "11:30 bis 14:30 und 17:00 bis 23:30",
   );
 });
 
+const evening = service("2027-01-02T17:00:00+01:00", "2027-01-02T23:00:00+01:00");
+const noon = service("2027-01-02T11:30:00+01:00", "2027-01-02T14:30:00+01:00");
+const daily = (...services: Day["services"]): Day => ({ day: "2027-01-02", holiday: false, services });
+
+describe("the parts of a day", () => {
+  const span = (from: string, to: string) => service(`2027-01-02T${from}:00+01:00`, `2027-01-02T${to}:00+01:00`);
+  it.each<[string, Day["services"], string[]]>([
+    ["noon and evening", [evening, noon], ["Mittag 11:30-14:30", "Abend 17:00-23:00"]],
+    ["one opening", [evening], ["Abend 17:00-23:00"]],
+    ["open all day", [span("11:00", "22:00")], ["Mittag 11:00-16:00", "Abend 16:00-22:00"]],
+    ["eight hours are shown at once", [span("12:00", "20:00")], ["Mittag 12:00-20:00"]],
+    ["nothing to cut off before 16:00", [span("15:30", "23:45")], ["Abend 15:30-23:45"]],
+    ["breakfast", [span("07:00", "11:00")], ["Vormittag 07:00-11:00"]],
+    [
+      "two of the same name go by their hours",
+      [span("11:00", "13:00"), span("13:30", "15:00")],
+      ["11:00 bis 13:00 11:00-13:00", "13:30 bis 15:00 13:30-15:00"],
+    ],
+    ["past midnight", night.services, ["Abend 18:00-02:00"]],
+    ["closed", [], []],
+  ])("%s", (_name, services, parts) => {
+    const time = (at: number) => new Date(at + 60 * 60_000).toISOString().slice(11, 16);
+    expect(partsOf(daily(...services), BERLIN).map((p) => `${p.label} ${time(p.opens)}-${time(p.closes)}`)).toEqual(
+      parts,
+    );
+  });
+});
+
+describe("the plan of a day", () => {
+  const views = (day: Day, now: string, ...visits: [string, string][]) =>
+    viewsOf(
+      day,
+      visits.map(([from, to]) => ({ from: at(from), to: at(to) })),
+      at(now),
+      BERLIN,
+    );
+  const ends = (view: { from: number; to: number }) => [view.from, view.to].map((m) => timeOf(m));
+  const timeOf = (minute: number) => new Date(minute * 60_000 + 60 * 60_000).toISOString().slice(11, 16);
+
+  it("has the full hours, and a place for a new entry every quarter that is still ahead", () => {
+    const [first, second] = views(daily(noon, evening), "17:50");
+    expect(first!.ticks.map((t) => t.label)).toEqual(["12:00", "13:00", "14:00"]);
+    expect(first!.slots).toEqual([]);
+    expect(second!.slots[0]).toEqual({
+      at: at("18:00") / 60_000,
+      startsAt: "2027-01-02T17:00:00.000Z",
+      label: "18:00",
+      clock: "18:00",
+    });
+    expect(second!.slots.at(-1)!.label).toBe("22:45");
+  });
+  it("a visit outside of the hours makes the nearest part longer", () => {
+    const [first, second] = views(daily(noon, evening), "10:00", ["15:10", "16:20"]);
+    expect([ends(first!), ends(second!)]).toEqual([
+      ["11:30", "17:00"],
+      ["17:00", "23:00"],
+    ]);
+  });
+  it("a day that is closed by now shows its visits, without a place for new ones", () => {
+    const [only] = views(daily(), "10:00", ["19:10", "21:00"]);
+    expect([only!.label, ends(only!), only!.slots]).toEqual(["Tag", ["19:00", "21:00"], []]);
+    expect(viewsOf({ ...daily(evening), holiday: true }, [], at("10:00"), BERLIN)[0]!.slots).toEqual([]);
+  });
+
+  const today = (now: string, ...rows: Partial<Row>[]) =>
+    toReservationDay(
+      { days: [daily(noon, evening)], reservations: rows.map(row) },
+      "2027-01-02",
+      "2027-01-02",
+      plan,
+      at(now),
+      BERLIN,
+    );
+  it("begins with the part that runs or comes next", () => {
+    expect(["10:00", "14:29", "14:30", "23:30"].map((time) => today(time).view)).toEqual([0, 0, 1, 1]);
+  });
+  it("a bar begins when they sat down before their time, and goes on while they stay", () => {
+    const [early, over] = today(
+      "21:20",
+      { ...seated, stateChangedAt: "2027-01-02T18:40:00+01:00" },
+      { ...seated, id: "e".repeat(32), startsAt: "2027-01-02T20:00:00+01:00", endsAt: "2027-01-02T22:00:00+01:00" },
+    ).reservations;
+    expect([timeOf(early!.from), timeOf(early!.to), timeOf(early!.stays!)]).toEqual(["18:40", "21:00", "21:20"]);
+    expect(over!.stays).toBeNull();
+  });
+  it("a table that is switched off stays while a visit of the day is at it", () => {
+    const off = structuredClone(plan);
+    off.rooms[0]!.tables.forEach((t) => (t.active = false));
+    const answer = { days: [daily(evening)], reservations: [row()] };
+    const { rooms } = toReservationDay(answer, "2027-01-02", "2027-01-02", off, at("12:00"), BERLIN);
+    expect(rooms[0]!.tables.map((t) => [t.name, t.active])).toEqual([["T2", false]]);
+  });
+
+  describe("says who still sits at the table of the next guests", () => {
+    const next = {
+      id: "e".repeat(32),
+      name: "Nächste",
+      startsAt: "2027-01-02T21:00:00+01:00",
+      endsAt: "2027-01-02T23:00:00+01:00",
+    };
+    const said = (time: string, ...rows: Partial<Row>[]) =>
+      today(time, next, ...rows).reservations.find((r) => r.name === "Nächste")!.blockedBy;
+    it.each<[string, string, Partial<Row>[], string | null]>([
+      ["not before the planned end", "20:59", [seated], null],
+      ["at the planned end", "21:00", [seated], "Tisch T2 ist noch besetzt (Anna Muster, geplant bis 21:00)"],
+      ["guests without a name", "21:05", [{ ...seated, name: "" }], "Tisch T2 ist noch besetzt (geplant bis 21:00)"],
+      ["they have left", "21:05", [{ ...seated, freedAt: "2027-01-02T21:01:00+01:00" }], null],
+      ["at another table", "21:05", [{ ...seated, tables: [{ id: T1, name: "T1", roomName: "Gastraum" }] }], null],
+    ])("%s", (_name, time, rows, text) => {
+      expect(said(time, ...rows)?.said ?? null).toBe(text);
+    });
+    it("also within the hour before, but not earlier", () => {
+      const long = { ...seated, endsAt: "2027-01-02T19:30:00+01:00" };
+      expect(said("20:05", long)).toMatchObject({ id: ID });
+      expect(said("19:59", long)).toBeNull();
+    });
+  });
+});
+
 describe("the times to choose from", () => {
-  const labels = (day: Day, now: number) => toTimes(day, "2027-01-02", now, BERLIN).times.map((t) => t.label);
+  const FIRST = "2027-01-01";
+  const times = (day: Day, now: number, today = FIRST) => toTimes(day, [], null, today, now, BERLIN);
+  const labels = (day: Day, now: number) => times(day, now).times.map((t) => t.label);
   it("begin with the opening, go on every quarter of an hour, and end before the closing", () => {
     const day = { ...night, services: [service("2027-01-01T17:20:00+01:00", "2027-01-01T18:00:00+01:00")] };
-    expect(labels(day, at("12:00", "2027-01-01"))).toEqual(["17:20", "17:30", "17:45"]);
+    expect(labels(day, at("12:00", FIRST))).toEqual(["17:20", "17:30", "17:45"]);
   });
   it("say which are after midnight, and leave out those that have passed", () => {
-    expect(labels(night, at("01:20"))).toEqual(["01:30 (nach Mitternacht)", "01:45 (nach Mitternacht)"]);
+    expect(times(night, at("01:20")).times.map((t) => [t.label, t.note, t.clock])).toEqual([
+      ["01:30", "nach Mitternacht", "25:30"],
+      ["01:45", "nach Mitternacht", "25:45"],
+    ]);
   });
-  it("offer this moment while the restaurant is open, on the quarter it is in", () => {
-    const now = (time: string) => toTimes(night, "2027-01-01", at(time), BERLIN).now;
-    expect(now("01:20")).toEqual({ startsAt: "2027-01-02T00:15:00.000Z", label: "Jetzt (01:15)" });
-    expect(now("01:15")!.startsAt).toBe("2027-01-02T00:15:00.000Z");
-    expect(now("01:29")!.startsAt).toBe("2027-01-02T00:15:00.000Z");
-    // never before the opening, the plugin would refuse it
-    const odd = { ...night, services: [service("2027-01-01T17:20:00+01:00", "2027-01-01T18:00:00+01:00")] };
-    expect(toTimes(odd, "2027-01-01", at("17:25", "2027-01-01"), BERLIN).now!.label).toBe("Jetzt (17:20)");
-    expect(toTimes(night, "2027-01-01", at("17:00", "2027-01-01"), BERLIN).now).toBeNull();
+  it("say which are full, how long a visit is, and in which part of the day they are", () => {
+    const found = ["12:00", "18:00", "19:00"].map((time) => ({
+      startsAt: `2027-01-02T${time}:00+01:00`,
+      endsAt: "2027-01-02T21:00:00+01:00",
+      free: time !== "19:00",
+    })) as Parameters<typeof toTimes>[2];
+    const seen = toTimes(daily(noon, evening), [], found, "2027-01-02", at("10:00"), BERLIN);
+    expect(seen.parts).toEqual(["Mittag", "Abend"]);
+    expect(seen.times.map((t) => [t.label, t.part, t.free, t.to! - t.at])).toEqual([
+      ["12:00", 0, true, 540],
+      ["18:00", 1, true, 180],
+      ["19:00", 1, false, 120],
+    ]);
+    // the plugin lists also what has begun; only the time of the changed one is kept of it
+    const labelsAt = (own?: string) =>
+      toTimes(daily(noon, evening), [], found, "2027-01-02", at("18:30"), BERLIN, own).times.map((t) => t.label);
+    expect(labelsAt()).toEqual(["19:00"]);
+    expect(labelsAt("2027-01-02T17:00:00Z")).toEqual(["18:00", "19:00"]);
+  });
+  it("name the next days, and which of them are closed", () => {
+    const days = ["2027-01-01", "2027-01-02", "2027-01-03", "2027-01-04", "2027-01-05", "2027-01-06", "2027-01-07"].map(
+      (day, i) => ({ ...daily(...(i === 3 ? [] : [evening])), day, holiday: i === 4 }),
+    );
+    const seen = toTimes(days[1]!, days, null, "2027-01-02", at("10:00"), BERLIN).days;
+    expect(seen.map((d) => `${d.name} ${d.closed ? "zu" : d.date}`)).toEqual([
+      "Heute 2.",
+      "Morgen 3.",
+      "Mo zu",
+      "Di zu",
+      "Mi 6.",
+    ]);
   });
   it("say why there are none", () => {
-    const before = at("12:00", "2027-01-01");
-    expect(toTimes({ ...night, holiday: true }, "2027-01-01", before, BERLIN)).toMatchObject({
-      closed: "holiday",
-      times: [],
-    });
-    expect(toTimes({ ...night, services: [] }, "2027-01-01", before, BERLIN).closed).toBe("closed");
-    expect(toTimes(night, "2027-01-01", at("03:00"), BERLIN).closed).toBe("over");
-    expect(toTimes(night, "2027-01-02", at("03:00"), BERLIN).closed).toBe("past");
-    expect(toTimes(night, "2027-01-01", before, BERLIN).closed).toBeNull();
+    const before = at("12:00", FIRST);
+    expect(times({ ...night, holiday: true }, before)).toMatchObject({ closed: "holiday", times: [] });
+    expect(times({ ...night, services: [] }, before).closed).toBe("closed");
+    expect(times(night, at("03:00")).closed).toBe("over");
+    expect(times(night, at("03:00"), "2027-01-02").closed).toBe("past");
+    expect(times(night, before).closed).toBeNull();
   });
   it("tell the hour apart that the clock change brings twice, and leave out the one it takes", () => {
     const back = {
@@ -243,18 +380,56 @@ describe("the times to choose from", () => {
       holiday: false,
       services: [service("2027-10-31T01:45:00+02:00", "2027-10-31T03:15:00+01:00")],
     };
-    const autumn = toTimes(back, "2027-10-30", at("12:00", "2027-10-30"), BERLIN).times.map((t) => t.label);
+    const autumn = times(back, at("12:00", "2027-10-30"), "2027-10-30").times;
     expect(autumn).toHaveLength(10);
-    expect(autumn[1]).toBe("02:00 (nach Mitternacht, Sommerzeit)");
-    expect(autumn[5]).toBe("02:00 (nach Mitternacht, Winterzeit)");
-    expect(new Set(autumn).size).toBe(10);
+    expect([autumn[1]!.label, autumn[1]!.note]).toEqual(["02:00", "nach Mitternacht, Sommerzeit"]);
+    expect([autumn[5]!.label, autumn[5]!.note]).toEqual(["02:00", "nach Mitternacht, Winterzeit"]);
+    expect(new Set(autumn.map((t) => t.at)).size).toBe(10);
     const on = {
       day: "2027-03-27",
       holiday: false,
       services: [service("2027-03-28T01:30:00+01:00", "2027-03-28T03:30:00+02:00")],
     };
-    const spring = toTimes(on, "2027-03-27", at("12:00", "2027-03-27"), BERLIN).times.map((t) => t.label.slice(0, 5));
+    const spring = times(on, at("12:00", "2027-03-27"), "2027-03-27").times.map((t) => t.label);
     expect(spring).toEqual(["01:30", "01:45", "03:00", "03:15"]);
+  });
+});
+
+describe("the tables for guests at the door", () => {
+  const table = (id: string, name: string) => ({
+    id,
+    name,
+    roomName: "Gastraum",
+    minPeople: 1,
+    maxPeople: 4,
+    fits: true,
+    stillSeated: null,
+  });
+  const offered = (now: string, tables: ReturnType<typeof table>[], ...rows: Partial<Row>[]) =>
+    toWalkIn(
+      {
+        startsAt: `2027-01-02T${now}:00+01:00`,
+        endsAt: "2027-01-02T20:00:00+01:00",
+        suggestedTableIds: tables.map((t) => t.id).slice(0, 1),
+        freeTables: tables,
+      } as Parameters<typeof toWalkIn>[0],
+      plan,
+      rows.map(row),
+      2,
+      at(now),
+      BERLIN,
+    ).tables.map((t) => [t.name, t.said, t.until]);
+  it("one that is free for the whole visit, and until when", () => {
+    expect(offered("18:00", [table(T1, "T1")])[0]).toEqual(["T1", "frei bis Ladenschluss", null]);
+  });
+  it("one whose next guests come before that, for the time until then", () => {
+    expect(offered("18:10", [table(T1, "T1")], {}).find(([name]) => name === "T2")).toEqual([
+      "T2",
+      "nur 50 Min., dann reserviert",
+      "2027-01-02T18:00:00.000Z",
+    ]);
+    expect(offered("18:40", [], {}).map(([name]) => name)).not.toContain("T2");
+    expect(offered("18:10", [], seated).map(([name]) => name)).not.toContain("T2");
   });
 });
 
@@ -339,6 +514,7 @@ describe("the routes", () => {
       reason: "taken",
       tableIds: [T2],
       free: {
+        until: null,
         suggested: [T1],
         tables: [{ id: T1, name: "T1", room: "Gastraum", minPeople: 1, maxPeople: 2, fits: false, stillSeated: true }],
       },
@@ -446,10 +622,43 @@ describe("the routes", () => {
     });
   });
 
+  it("a plugin whose book is older than this page counts as none, but its reservations are still named", async () => {
+    const old = {
+      reservations: "book",
+      durations: [],
+      deleteAfterDays: 30,
+      deletion: { lastRunAt: null, overdue: false },
+    };
+    shopware.answers[`${PLUGIN}/settings`] = () => ({ ...old, features: ["freeTimes", "walkIn"] });
+    const { json } = await call("GET", "/api/reservations/settings", { branch: NORD });
+    expect(json.mode).toBe("missing");
+  });
+
+  it("guests at the door are seated once, under the id of the choice", async () => {
+    let got: object = {};
+    shopware.answers[`${PLUGIN}/walk-in`] = (body) => ((got = body), row({ ...seated, name: "" }));
+    const body = { attemptId: "a".repeat(36), people: 2, tableIds: [T1], until: "2027-01-02T20:00:00+01:00" };
+    const { status, json } = await call("POST", "/api/reservations/walk-in", { branch: NORD, body });
+    expect([status, json.phase, got]).toEqual([200, json.phase, body]);
+    shopware.answers[`${PLUGIN}/walk-in`] = refuse(400, "SHOPBITE__RESERVATION_CLOSED");
+    const refused = await call("POST", "/api/reservations/walk-in", { branch: NORD, body });
+    expect(refused.json.statusMessage).toMatch(/^Gerade ist geschlossen/);
+  });
+
+  it.each(["restore", "resume"])("%s takes another table when the old one is gone", async (name) => {
+    let got: object = {};
+    shopware.answers[`${PLUGIN}/${ID}/${name}`] = (body) => ((got = body), row({ revision: 4 }));
+    expect((await step(name, { revision: 3, tableIds: [T1] })).status).toBe(200);
+    expect(got).toEqual({ revision: 3, tableIds: [T1] });
+    shopware.answers[`${PLUGIN}/${ID}/${name}`] = refuse(400, "SHOPBITE__RESERVATION_OVER", { reservation: row() });
+    expect((await step(name)).json.statusMessage).not.toMatch(/English|andere Zeit/);
+  });
+
   it("the settings go to the plugin under its names", async () => {
     let got: object = {};
     const answer = {
       reservations: "book",
+      features: ["freeTimes", "walkIn", "restore", "resume"],
       durations: [],
       deleteAfterDays: 14,
       deletion: { lastRunAt: null, overdue: false },

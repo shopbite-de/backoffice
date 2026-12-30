@@ -134,7 +134,10 @@ async function reservationsOf(event: H3Event, channel: SalesChannel, ahead: Holi
   try {
     const answers = await inTime(WAIT_MS, async () => {
       // asked first, because the plugin refuses the days of a branch without a book
-      if ((await loadReservationSettings(event, channel)).mode !== "book") return [];
+      const { mode, durations } = await loadReservationSettings(event, channel);
+      // a book that the pages here cannot show, because the plugin is older, has its reservations all the same
+      const isOldBook = mode === "missing" && durations.length > 0;
+      if (mode !== "book" && !isOldBook) return [];
       return Promise.all(stretches(ahead, today).map(({ from, until }) => loadDays(event, channel, from, until)));
     });
     return answers

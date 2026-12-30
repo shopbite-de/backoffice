@@ -73,8 +73,6 @@ export async function endSession() {
   useEndedSessions().value++;
   // a save still on its way reports to the old state, which nobody shows any more
   clearNuxtState("ordering-saves");
-  // names a guest
-  clearNuxtState("reservation-notice");
   useStorefrontStale().value = false;
   const { picked, elsewhere, error } = useBranch();
   picked.value = null;

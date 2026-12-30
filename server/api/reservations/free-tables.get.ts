@@ -26,5 +26,5 @@ export default defineEventHandler(async (event): Promise<FreeTables> => {
   if (reservation) asked.set("reservationId", reservation);
   if (seat || change) asked.set("step", seat ? "seat" : "change");
   const channel = await currentSalesChannel(event);
-  return toFreeTables(await reservationApi<FreeAnswer>(event, channel, `/free-tables?${asked}`));
+  return toFreeTables(await reservationApi<FreeAnswer>(event, channel, `/free-tables?${asked}`), channel.timeZone);
 });

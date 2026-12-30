@@ -59,22 +59,24 @@ export type StepResult =
  * | unknown | a step got no answer, and the day was not read since             | the same                       |
  * | settled | it looks different, or may stand elsewhere, for less than 0.8 s  | the same                       |
  *
- * A sheet, or the question before a cancellation, may send its step while the reservation is unknown or settled: it
- * names the revision it was opened with, and what it sends does not change under the finger.
+ * A form or "Rückgängig" may send its step while the reservation is unknown or settled: it names the revision it was
+ * opened with, and what it sends does not change under the finger.
  *
  * | event                                | what happens                                                                 |
  * | ------------------------------------ | ---------------------------------------------------------------------------- |
  * | tap on a step                        | idle → sending, with the revision that is shown                              |
- * | answered                             | → settled; the answer takes its place in the list, then the day is read      |
- * | a read shows another revision, phase | → settled: a finger on its way to "Gäste sind da" must not hit "Tisch ist     |
- * | or other steps than before           | frei", whoever has changed it                                                |
- * | a read or an answer shows others, in | all → settled: the cards have moved. A finished one stands in another list    |
- * | another order, or one is finished    |                                                                              |
+ * | answered                             | → settled; the answer takes its place in the list, then the day is read. What |
+ * |                                      | takes it back (`UNDO`) names the revision of the answer, so it works at once |
+ * | a read shows another revision, phase | → settled: a finger on its way to "Gäste sind da" must not hit "Gäste sind    |
+ * | or other steps than before           | weg", whoever has changed it                                                 |
+ * | a read or an answer shows others, in | all → settled: the list has moved. Who is there, and who is finished, stands  |
+ * | another order, or one has sat down   | in another list                                                              |
+ * | or is finished                       |                                                                              |
  * | anything else moves a card: a line   | → settled, each one that stands elsewhere on the page (`hasMoved`)           |
  * | above it, a message in another card  |                                                                              |
  * | the same step sent again             | the plugin answers with the present reservation: as answered                 |
  * | refused: somebody else was faster    | → settled; the present reservation takes its place, the message says so      |
- * | refused: a table is taken            | → idle; the page lets the person choose another one (`ReservationSheet`)      |
+ * | refused: a table is taken            | → idle; the page lets the person choose another one (`TableForm`)             |
  * | refused: it is gone                  | → idle, the day is read                                                      |
  * | no answer, or an outage              | → unknown, "vielleicht gespeichert"; a read that was sent before is dropped. |
  * |                                      | The next one that is answered says what is so, takes the message away and    |
@@ -90,8 +92,10 @@ export function useReservationDay(day: Ref<string | undefined>) {
   const data = shallowRef<ReservationDay | null>(null);
   const failure = shallowRef<unknown>(null);
   const off = ref<string | null>(null);
+  /** a plugin that is too old for this page answers the day all the same */
+  const isOld = computed(() => mode.value === "missing");
   const state = computed(() => {
-    if (off.value) return "off";
+    if (off.value || isOld.value) return "off";
     if (!data.value) return failure.value ? "failed" : "loading";
     return failure.value ? "stale" : "known";
   });
@@ -115,7 +119,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
         data.value = answer;
         failure.value = null;
         off.value = null;
-        if (mode.value !== "book") put(branch, "book");
+        if (mode.value === "off") put(branch, "book");
         for (const id of unanswered) {
           if (notes.get(id)?.kind === "error") notes.delete(id);
           settle(id);
@@ -174,9 +178,16 @@ export function useReservationDay(day: Ref<string | undefined>) {
     );
   }
   const looks = (r: Reservation) => [r.id, r.revision, r.phase, r.steps].join();
-  /** as on the page: the finished ones have a list of their own */
-  const order = (list: Reservation[]) =>
-    [...list.filter((r) => !isFinished(r)).map((r) => r.id), "|", ...list.filter(isFinished).map((r) => r.id)].join();
+  /** as on the page: who is there and who is finished have lists of their own */
+  const order = (list: Reservation[]) => {
+    const isHere = (r: Reservation) => r.phase === "seated" || r.phase === "over";
+    const lists = [
+      list.filter((r) => !isHere(r) && !isFinished(r)),
+      list.filter(isHere),
+      list.filter((r) => isFinished(r)),
+    ];
+    return lists.map((l) => l.map((r) => r.id).join()).join("|");
+  };
   function settleChanged(before: Reservation[] | undefined, now: Reservation[]) {
     if (!before) return;
     const haveMoved = order(before) !== order(now);
@@ -193,25 +204,25 @@ export function useReservationDay(day: Ref<string | undefined>) {
       ...data.value,
       reservations: list.map((r) =>
         r.id === reservation.id && r.revision <= reservation.revision
-          ? { ...reservation, fromYesterday: r.fromYesterday }
+          ? { ...reservation, fromYesterday: r.fromYesterday && !isFinished(reservation) }
           : r,
       ),
     };
     settleChanged(list, data.value.reservations);
   }
 
-  /** `sheet`: tapped in a sheet, which shows a refusal itself; `dialog`: in the question before it */
+  /** `form`: tapped in a form, which shows a refusal itself; `undo`: takes back what was just done */
   async function step(
     { id, revision }: Reservation,
     name: ReservationStep,
     change: StepChange = {},
-    from: "card" | "dialog" | "sheet" = "card",
+    from: "card" | "undo" | "form" = "card",
   ): Promise<StepResult> {
-    const sheet = from === "sheet";
+    const isForm = from === "form";
     if (sending.has(id) || (from === "card" && (unanswered.has(id) || settling.has(id)))) return { kind: "blocked" };
     sending.add(id);
     unanswered.delete(id);
-    if (!sheet) notes.set(id, { kind: "saving", message: "Speichert…" });
+    if (!isForm) notes.set(id, { kind: "saving", message: "Speichert…" });
     else notes.delete(id);
     try {
       const body = { revision, ...change };
@@ -236,9 +247,9 @@ export function useReservationDay(day: Ref<string | undefined>) {
       const message = isUnknown
         ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, es wird gerade nachgesehen."
         : errorMessage(error);
-      // a table is chosen in the sheet, which says why
-      if (!sheet && refusal?.reason !== "taken") notes.set(id, { kind: "error", message });
-      else if (!sheet) notes.delete(id);
+      // a table is chosen in the form, which says why
+      if (!isForm && refusal?.reason !== "taken") notes.set(id, { kind: "error", message });
+      else if (!isForm) notes.delete(id);
       if (isUnknown) {
         steps++;
         unanswered.add(id);
@@ -254,7 +265,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
     data,
     state,
     failure,
-    off,
+    off: computed(() => off.value ?? (isOld.value ? "missing" : null)),
     read,
     step,
     /** it stands elsewhere on the page, whatever the reason */
