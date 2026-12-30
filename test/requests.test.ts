@@ -87,6 +87,25 @@ describe("what a guest has asked for", () => {
     expect(seen("2027-01-16", "2027-01-04T17:30:00+01:00")).toEqual(["Sa. 16.1.", "Antwort bis Mo. 17:30"]);
   });
 
+  it("counts what is after midnight to the evening, for the visit, the end of the hold time and now", () => {
+    const seen = (now: string, day: string, start: string, holdUntil: string) => {
+      const startsAt = `${start}:00+01:00`;
+      const endsAt = new Date(Date.parse(startsAt) + 90 * 60_000).toISOString();
+      const request = { holdUntil: `${holdUntil}:00+01:00`, cancelledBy: null };
+      const answer = toReservation(row({ day, startsAt, endsAt, request }), Date.parse(`${now}:00+01:00`), BERLIN);
+      return [answer.request!.day, answer.request!.hold];
+    };
+    const tonight = ["2027-01-02", "2027-01-03T00:45", "2027-01-03T00:15"] as const;
+    expect(seen("2027-01-02T23:30", ...tonight)).toEqual(["Heute", "Antwort bis 00:15"]);
+    expect(seen("2027-01-03T00:05", ...tonight)).toEqual(["Heute", "Antwort bis 00:15"]);
+    expect(seen("2027-01-01T23:30", ...tonight)).toEqual(["Morgen", "Antwort bis morgen 00:15"]);
+    // another visit: its time to answer ends on the next day
+    expect(seen("2027-01-02T23:30", "2027-01-03", "2027-01-03T12:00", "2027-01-03T00:30")).toEqual([
+      "Morgen",
+      "Antwort bis morgen 00:30",
+    ]);
+  });
+
   it("is news when the guest has cancelled, until the visit would begin", () => {
     const news = (time: string, change: Partial<Row>) => toReservation(row(change), at(time), BERLIN).request!.isNews;
     expect(news("19:59", answered("cancelled", null, "guest"))).toBe(true);

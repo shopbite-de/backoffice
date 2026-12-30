@@ -220,17 +220,27 @@ function span(ms: number): string {
   return [hours && `${hours} Std.`, (rest || !hours) && `${rest} Min.`].filter(Boolean).join(" ");
 }
 
-/** "Heute", "Morgen", "Sa. 9.1." by the calendar of the restaurant */
-function dayName(at: number, now: number, timeZone: string): string {
-  const [day, today] = [dateOf(dayOf(at, timeZone)), dateOf(dayOf(now, timeZone))];
+/**
+ * The day a moment belongs to, as somebody means it who speaks of this visit. 00:45 in Friday's service is Friday's, and
+ * so is everything of that night: the end of the time to answer, and now.
+ */
+function dayFor({ day, startsAt, endsAt }: ReservationRow, at: number, timeZone: string): string {
+  const [calendar, night] = [dateOf(dayOf(at, timeZone)), dateOf(dayOf(Date.parse(startsAt), timeZone))];
+  return night > day && calendar === night && at <= Date.parse(endsAt) ? day : calendar;
+}
+/** "Heute", "Morgen", "Sa. 9.1." */
+function dayName(row: ReservationRow, day: string, now: number, timeZone: string): string {
+  const today = dayFor(row, now, timeZone);
   return day === today ? "Heute" : day === addDays(today, 1) ? "Morgen" : shortDay(day, now);
 }
 /** "bis 18:50", "bis morgen 17:30", "bis Fr. 17:30"; "bis heute 18:50" when the visit is on another day */
-function holdUntil({ request, day: visit }: ReservationRow, now: number, timeZone: string): string {
-  if (!request?.holdUntil) return "";
-  const at = Date.parse(request.holdUntil);
-  const day = dayName(at, now, timeZone).replace("Morgen", "morgen").replace("Heute", "heute");
-  const isSameDay = day === "heute" && dayName(Date.parse(`${visit}T12:00:00Z`), now, timeZone) === "Heute";
+function holdUntil(row: ReservationRow, now: number, timeZone: string): string {
+  if (!row.request?.holdUntil) return "";
+  const at = Date.parse(row.request.holdUntil);
+  const day = dayName(row, dayFor(row, at, timeZone), now, timeZone)
+    .replace("Morgen", "morgen")
+    .replace("Heute", "heute");
+  const isSameDay = day === "heute" && dayName(row, row.day, now, timeZone) === "Heute";
   return ["bis", !isSameDay && day, timeLabel(at, timeZone)].filter(Boolean).join(" ");
 }
 function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZone: string): RequestState | null {
@@ -257,8 +267,7 @@ function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, ti
     }
   };
   return {
-    // 00:30 in Friday's service is Friday's
-    day: dayName(Date.parse(`${row.day}T12:00:00Z`), now, timeZone),
+    day: dayName(row, row.day, now, timeZone),
     hold:
       phase === "asked" ? `Antwort ${holdUntil(row, now, timeZone)}` : phase === "unanswered" ? "Zeit vorbei" : null,
     isUrgent,
