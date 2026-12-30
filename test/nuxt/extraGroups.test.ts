@@ -6,7 +6,7 @@ import type { ExtraGroup, ExtraProduct } from "../../shared/types/backoffice";
 import { flush, loggedIn, server } from "./server";
 
 /*
- * What is typed in one extras group while something else happens: the table at `drafts` in extras.vue.
+ * What is typed in one extras group while something else happens: the table at `useDrafts`.
  * "guard": worked before the table was written and must stay so.
  */
 const PATH = "/api/extra-groups";

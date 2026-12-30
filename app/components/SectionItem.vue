@@ -2,10 +2,12 @@
 import { ArrowDown, ArrowUp } from "@lucide/vue";
 import type { MenuSectionDetail } from "#shared/types/backoffice";
 import type { SaveState } from "~/composables/useSaveState";
+import type { SectionDraft } from "~/utils/sectionDraft";
 
 /**
  * One section or sub-section on the sections page: order, visibility, name, SEO and
- * where it belongs. Changes go to the page, which saves and reloads the tree.
+ * where it belongs. Changes go to the page, which saves and reloads the tree; it also keeps
+ * what is typed (`draft`) and whether the form is open, because another place mounts this anew.
  */
 const props = defineProps<{
   section: MenuSectionDetail;
@@ -15,32 +17,16 @@ const props = defineProps<{
   parents: { id: string; name: string }[];
   /** feedback of the last change to this section, shown right here */
   status: SaveState | null;
+  /** a write is on its way: the page takes no other one */
+  busy?: boolean;
 }>();
-const emit = defineEmits<{ patch: [body: Record<string, unknown>, message: string] }>();
-
-const draft = ref({ name: "", title: "", description: "", path: "" });
-watchEffect(() => {
-  draft.value = {
-    name: props.section.name,
-    title: props.section.seo.title,
-    description: props.section.seo.description,
-    path: props.section.seo.path,
-  };
-});
+const emit = defineEmits<{ patch: [body: Record<string, unknown>, message: string]; save: [] }>();
+const draft = defineModel<SectionDraft>("draft", { required: true });
+const open = defineModel<boolean>("open");
 const isSub = computed(() => props.section.parentId !== null);
 // a section with sub-sections stays a section (two levels, like the storefront)
 const canMove = computed(() => isSub.value || props.section.children.length === 0);
 
-function save() {
-  emit(
-    "patch",
-    {
-      name: draft.value.name,
-      seo: { title: draft.value.title, description: draft.value.description, path: draft.value.path },
-    },
-    `${draft.value.name} gespeichert`,
-  );
-}
 function moveTo(value: unknown) {
   const parentId = value === "" ? null : String(value);
   const target = parentId ? props.parents.find((p) => p.id === parentId)?.name : "die Karte";
@@ -57,6 +43,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
           variant="outline"
           size="icon"
           :disabled="first"
+          :aria-disabled="busy"
           @click="emit('patch', { move: 'up' }, `${section.name} nach oben verschoben`)"
         >
           <ArrowUp aria-hidden="true" /><span class="sr-only">{{ section.name }} nach oben</span>
@@ -65,6 +52,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
           variant="outline"
           size="icon"
           :disabled="last"
+          :aria-disabled="busy"
           @click="emit('patch', { move: 'down' }, `${section.name} nach unten verschoben`)"
         >
           <ArrowDown aria-hidden="true" /><span class="sr-only">{{ section.name }} nach unten</span>
@@ -82,7 +70,9 @@ const id = (part: string) => `${part}-${props.section.id}`;
         </Label>
         <Switch
           :id="id('sichtbar')"
+          class="aria-disabled:cursor-default aria-disabled:opacity-50"
           :model-value="section.visible"
+          :aria-disabled="busy"
           @update:model-value="
             emit(
               'patch',
@@ -94,11 +84,11 @@ const id = (part: string) => `${part}-${props.section.id}`;
       </div>
     </div>
     <SaveStatus :state="status" />
-    <details>
+    <details :open="open" @toggle="open = ($event.target as HTMLDetailsElement).open">
       <summary class="min-h-8 pointer-coarse:min-h-11 cursor-pointer py-2 text-sm text-muted-foreground">
         Bearbeiten<span class="sr-only"> ({{ section.name }}: Name, Ort, Google)</span>
       </summary>
-      <form class="mt-2 grid gap-4" @submit.prevent="save">
+      <form class="mt-2 grid gap-4" @submit.prevent="emit('save')">
         <div class="grid gap-2">
           <Label :for="id('n')">Name</Label>
           <Input :id="id('n')" v-model="draft.name" required />
@@ -108,6 +98,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
           <NativeSelect
             :id="id('ort')"
             class="w-full"
+            :disabled="busy"
             :model-value="section.parentId ?? ''"
             @update:model-value="moveTo"
           >
@@ -133,7 +124,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
           <Textarea :id="id('d')" v-model="draft.description" maxlength="255" rows="2" />
         </div>
         <div>
-          <Button type="submit"
+          <Button type="submit" :aria-disabled="busy"
             >Speichern<span class="sr-only">{{ ` ${section.name}` }}</span></Button
           >
         </div>

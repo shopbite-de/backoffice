@@ -87,7 +87,14 @@ describe("a space stands before the hidden end of a button's name", () => {
       seo: { title: "", description: "", path: "", pathIsCustom: false },
     };
     const item = await mountSuspended(SectionItem, {
-      props: { section, first: true, last: true, parents: [], status: null },
+      props: {
+        section,
+        draft: { name: "Pizza", title: "", description: "", path: "" },
+        first: true,
+        last: true,
+        parents: [],
+        status: null,
+      },
     });
     expect(names(item)).toContain("Speichern Pizza");
   });

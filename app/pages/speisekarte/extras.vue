@@ -7,57 +7,23 @@ useHead({ title: "Extras-Gruppen" });
 const api = useBranchApi();
 // feedback at the group that changed, "neu" at the create form
 const saves = useSaveState();
+// only one write at a time, and no answer after the page was left (`left`): see useDrafts
 const busy = ref<string | null>(null);
 // groups are closed by default: the name and what is in them is enough to find the right one
 const open = ref(new Set<string>());
 const toggleOpen = (id: string) => (open.value.has(id) ? open.value.delete(id) : open.value.add(id));
 const { data, error, refresh } = await useBranchData<ExtraGroupList>("extra-groups", "/api/extra-groups");
 
-/*
- * Every group is edited on its own copy (draft) and saved on its own. The list of groups comes anew with every answer.
- * Name and ticks are two fields; a field is edited while it differs from what it was taken from (`taken`: the stored
- * state, after an own save what was sent).
- *
- * event                                     | field not edited     | field edited
- * ------------------------------------------|----------------------|--------------------------------
- * list came with a save, a create, a delete | newest stored state  | stays, "Nicht gespeichert"
- *   of another group, or was read again     |                      |
- * own save stored                           | what was stored      | typed since the tap: stays
- * own save failed, or no answer in 30 s     | stays                | stays
- * group deleted, or read-only by now        | draft goes           | draft goes, nobody can save it
- * another branch                            | new page (app.vue), no draft moves on
- *
- * While the page is open only one write runs at a time (`busy`), else a late answer could bring the list from before
- * another save. The answer to a write that outlives the page is not shown (`left`).
- */
+// every group is edited on its own copy: the table at useDrafts; a read-only one has none
 type Draft = Pick<ExtraGroup, "name" | "productIds">;
-const drafts = ref<Record<string, Draft>>({});
-let taken: Record<string, Draft> = {};
-const copy = ({ name, productIds }: Draft): Draft => ({ name, productIds: [...productIds] });
-const sameTicks = (a: Draft, b: Draft) => a.productIds.join("|") === b.productIds.join("|");
-watch(
-  data,
-  (list) => {
-    const groups = list?.groups ?? [];
-    const next = groups.map((group): [string, Draft] => {
-      const draft = drafts.value[group.id];
-      const from = taken[group.id];
-      const fresh = copy(group);
-      if (!draft || !from || !group.editable) return [group.id, fresh];
-      return [
-        group.id,
-        {
-          // a space at the end is no change (`changed`), but it stays while somebody may go on typing after it
-          name: draft.name.trim() === from.name.trim() && fresh.name !== from.name ? fresh.name : draft.name,
-          productIds: sameTicks(draft, from) ? fresh.productIds : draft.productIds,
-        },
-      ];
-    });
-    drafts.value = Object.fromEntries(next);
-    taken = Object.fromEntries(groups.map((group) => [group.id, copy(group)]));
-  },
-  { immediate: true },
+const { drafts, toSend, saved } = useDrafts<Draft>(() =>
+  Object.fromEntries(
+    (data.value?.groups ?? [])
+      .filter((group) => group.editable)
+      .map(({ id, name, productIds }) => [id, { name, productIds }]),
+  ),
 );
+const sameTicks = (a: Draft, b: Draft) => a.productIds.join("|") === b.productIds.join("|");
 const changed = (group: ExtraGroup) => {
   const draft = drafts.value[group.id];
   return !!draft && (draft.name.trim() !== group.name || !sameTicks(draft, group));
@@ -94,13 +60,13 @@ const show = (list: Partial<ExtraGroupList>) => {
 
 const save = (group: ExtraGroup) =>
   run(group.id, async () => {
-    const sent = copy(drafts.value[group.id]!);
+    const sent = toSend(group.id);
     const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, {
       method: "PUT",
       body: sent,
       timeout: TIMEOUT,
     });
-    taken[group.id] = sent;
+    saved(group.id, sent);
     show({ groups });
     return `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`;
   });
