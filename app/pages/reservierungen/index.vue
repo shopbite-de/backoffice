@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarOff, DoorOpen, Plus, Settings2, TriangleAlert } from "@lucide/vue";
+import { CalendarOff, DoorOpen, Plus, TriangleAlert } from "@lucide/vue";
 import { useMediaQuery, useOnline } from "@vueuse/core";
 import type { DayTable, FreeTables, Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { Notice } from "~/components/DayNotice.vue";
@@ -359,11 +359,6 @@ const TITLES: Record<Panel["kind"], string> = {
   tableCard: "Tisch",
 };
 const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes(panel.value.kind));
-const LEGEND = [
-  ["reserviert", LOOKS.booked],
-  ["Gäste sind da", LOOKS.seated],
-  ["überfällig", LOOKS.late],
-];
 </script>
 
 <template>
@@ -434,7 +429,7 @@ const LEGEND = [
         :class="
           isForm
             ? 'md:grid-rows-1'
-            : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(16rem,1fr)] lg:grid-cols-[minmax(0,1fr)_18.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
+            : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(12rem,1fr)] lg:grid-cols-[minmax(0,1fr)_19.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
         "
       >
         <LoadError v-if="state === 'failed'" :error="failure as Error" :retry="read" />
@@ -461,14 +456,7 @@ const LEGEND = [
               @open="(table) => show({ kind: 'tableCard', id: table.id })"
             />
             <VisitList v-else :day="data" :is-blocked="isBlocked" :note="note" quick @open="open" @step="tap" />
-            <nav v-if="maySetUp" aria-label="Einrichtung" class="mt-5 flex flex-wrap gap-2 border-t pt-3">
-              <Button variant="ghost" size="touch-sm" class="font-medium text-muted-foreground" as-child>
-                <NuxtLink to="/reservierungen/tische"><Settings2 aria-hidden="true" />Räume und Tische</NuxtLink>
-              </Button>
-              <Button variant="ghost" size="touch-sm" class="font-medium text-muted-foreground" as-child>
-                <NuxtLink to="/reservierungen/einstellungen">Einstellungen</NuxtLink>
-              </Button>
-            </nav>
+            <SetupLinks v-if="maySetUp" />
           </div>
         </template>
         <div
@@ -499,6 +487,8 @@ const LEGEND = [
           :view="view"
           :selected="selected"
           :preview="preview"
+          :legend="!isForm"
+          :may-edit="maySetUp && !isForm"
           @open="open"
           @create="create"
         />
@@ -590,7 +580,8 @@ const LEGEND = [
           <template #rest>
             <div
               ref="list"
-              class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5 [scrollbar-gutter:stable]"
+              class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-3 [scrollbar-width:thin]"
+              :class="notice && 'pb-32'"
             >
               <VisitList v-if="data" :day="data" :is-blocked="isBlocked" :note="note" @open="open" @step="tap" />
             </div>
@@ -598,31 +589,25 @@ const LEGEND = [
         </SidePanel>
       </div>
 
-      <!-- below the plan: what the last tap did, else what the colours mean -->
-      <div v-if="isWide" v-show="!isForm || notice || isStale" class="flex min-h-12 items-center gap-x-5 gap-y-1">
+      <!-- over the end of the list, or of the plan beside a form: so the plan needs no room for it, and nothing moves -->
+      <div
+        v-if="isWide"
+        class="absolute bottom-0 z-20 p-2 empty:hidden"
+        :class="[
+          isForm ? 'right-[24.75rem] left-0' : 'inset-x-0 lg:left-auto lg:w-[19.5rem] 2xl:w-[23rem]',
+          !notice && !isStale && 'sr-only',
+        ]"
+      >
         <DayNotice
           ref="noticeLine"
-          class="max-w-3xl"
-          :class="(notice || isStale) && 'flex-1'"
+          class="rounded-xl shadow-lg"
+          :class="isStale && !notice && 'border border-warning-border bg-warning p-3'"
           :notice="notice"
           :stale="isStale"
           :busy="isUndoing"
           @undo="undo"
           @close="notice = null"
         />
-        <ul v-if="!notice && !isStale && view" class="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted-foreground">
-          <li v-for="[name, look] in LEGEND" :key="name" class="flex items-center gap-1.5">
-            <span class="size-3.5 rounded border" :class="look" />{{ name }}
-          </li>
-        </ul>
-        <nav v-if="maySetUp && !isForm" aria-label="Einrichtung" class="ml-auto flex">
-          <Button variant="ghost" size="touch-sm" class="font-medium text-muted-foreground" as-child>
-            <NuxtLink to="/reservierungen/tische"><Settings2 aria-hidden="true" />Tische</NuxtLink>
-          </Button>
-          <Button variant="ghost" size="touch-sm" class="font-medium text-muted-foreground" as-child>
-            <NuxtLink to="/reservierungen/einstellungen">Einstellungen</NuxtLink>
-          </Button>
-        </nav>
       </div>
 
       <!-- phones: the two buttons are always within reach of the thumb -->

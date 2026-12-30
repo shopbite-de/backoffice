@@ -33,16 +33,20 @@ const sections = computed(() => {
     .map((v, i) => ({ title: v.label, list: open.filter((r) => partOf(r) === i) }))
     .filter((s) => s.list.length);
 });
+/** who is due and first in time: their button leads the eye */
+const first = computed(
+  () => props.day.reservations.find((r) => ["due", "late"].includes(r.phase) && r.steps[0] === "seat")?.id,
+);
 const finished = computed(() => props.day.reservations.filter(isFinished));
 </script>
 
 <template>
-  <div class="@container space-y-4">
+  <div class="@container space-y-3.5">
     <section v-for="s in sections" :key="s.title" :aria-label="s.title">
-      <h2 class="mb-2 flex items-baseline justify-between gap-2 text-lg font-semibold">
+      <h2 class="mb-1.5 flex items-baseline justify-between gap-2 text-lg font-semibold">
         {{ s.title }}<span class="text-sm font-normal text-muted-foreground">{{ people(s.list) }}</span>
       </h2>
-      <ul class="grid gap-2 @xl:grid-cols-2 @xl:items-start">
+      <ul class="grid gap-1 @min-[20.5rem]:gap-1.5 @xl:grid-cols-2 @xl:items-start">
         <VisitItem
           v-for="r in s.list"
           :key="r.id"
@@ -50,6 +54,8 @@ const finished = computed(() => props.day.reservations.filter(isFinished));
           :blocked="isBlocked(r.id)"
           :note="note(r.id)"
           :quick="quick"
+          :first="r.id === first"
+          :now="day.now?.at"
           @open="emit('open', r)"
           @step="emit('step', r, $event)"
         />

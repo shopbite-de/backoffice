@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, Plus } from "@lucide/vue";
+import { ArrowLeft, Plus, Settings2 } from "@lucide/vue";
 import type { DiningRoom, DiningTable, RoomPlan } from "#shared/types/backoffice";
 
 /**
@@ -22,6 +22,9 @@ const isOff = computed(() => {
   return ["off", "missing"].includes(refusalOf(cause)?.reason ?? "");
 });
 const count = computed(() => plan.value?.rooms.reduce((sum, r) => sum + r.tables.length, 0) ?? 0);
+/** the book has just been switched on: the way on stands at the end of the page */
+const isFirstSetup = ref(false);
+watch(plan, (now) => now && !count.value && (isFirstSetup.value = true), { immediate: true });
 
 type TableForm = DiningTable & { kind: "table"; roomId: string; position: number; isNew: boolean };
 type RoomForm = Omit<DiningRoom, "tables"> & { kind: "room"; position: number; isNew: boolean };
@@ -182,7 +185,12 @@ async function remove() {
       <Button variant="ghost" size="touch-sm" class="-ml-3" as-child>
         <NuxtLink to="/reservierungen"><ArrowLeft aria-hidden="true" />Reservierungen</NuxtLink>
       </Button>
-      <h1 class="text-2xl font-semibold">Räume und Tische</h1>
+      <div class="flex flex-wrap items-center justify-between gap-x-3">
+        <h1 class="text-2xl font-semibold">Räume und Tische</h1>
+        <Button variant="ghost" size="touch-sm" class="-mx-3 text-muted-foreground" as-child>
+          <NuxtLink to="/reservierungen/einstellungen"><Settings2 aria-hidden="true" />Einstellungen</NuxtLink>
+        </Button>
+      </div>
       <p v-if="count" class="text-base text-muted-foreground">
         Bei gleich gut passenden Tischen schlägt die Reservierung den vor, der hier weiter vorne steht.
       </p>
@@ -254,12 +262,14 @@ async function remove() {
           </li>
         </ul>
       </section>
-      <Button v-if="rooms.length" variant="outline" size="touch" class="mr-2 bg-card" @click="newRoom"
-        ><Plus aria-hidden="true" />Raum hinzufügen</Button
-      >
-      <Button v-if="count" size="touch" class="w-full sm:w-auto" as-child>
-        <NuxtLink to="/reservierungen">Zu den Reservierungen</NuxtLink>
-      </Button>
+      <div v-if="rooms.length" class="flex flex-wrap gap-2">
+        <Button variant="outline" size="touch" class="bg-card" @click="newRoom"
+          ><Plus aria-hidden="true" />Raum hinzufügen</Button
+        >
+        <Button v-if="isFirstSetup && count" size="touch" as-child>
+          <NuxtLink to="/reservierungen">Zu den Reservierungen</NuxtLink>
+        </Button>
+      </div>
     </template>
 
     <Sheet :open="!!form" @update:open="$event || (form = null)">

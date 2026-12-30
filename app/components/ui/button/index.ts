@@ -13,7 +13,7 @@ export const buttonVariants = cva(
         secondary: 'bg-secondary text-secondary-foreground not-aria-disabled:hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
         ghost: 'not-aria-disabled:hover:bg-muted not-aria-disabled:hover:text-foreground dark:not-aria-disabled:hover:bg-muted/50 aria-expanded:bg-muted aria-expanded:text-foreground',
         destructive: 'bg-destructive/10 not-aria-disabled:hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/20 text-destructive focus-visible:border-destructive/40 dark:not-aria-disabled:hover:bg-destructive/30',
-        go: 'bg-success text-card not-aria-disabled:hover:bg-success/85',
+        go: 'bg-go text-go-foreground not-aria-disabled:hover:bg-go/85',
         link: 'text-primary underline-offset-4 not-aria-disabled:hover:underline',
       },
       size: {

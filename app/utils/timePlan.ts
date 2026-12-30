@@ -24,6 +24,8 @@ export interface Bar {
   isCut: { start: boolean; end: boolean };
   /** its text may go on beyond a short bar, until the next thing on the table */
   textTo: PlanMinute;
+  /** no room for more than the name and a number */
+  isShort: boolean;
 }
 export type RowItem = Bar | Gap;
 
@@ -40,6 +42,8 @@ export interface VisitPreview {
 
 /** minutes; the bar of a shorter visit has no room for its name */
 const SHORT = 45;
+/** minutes behind a short bar that are worth it for its text to leave the bar */
+const ROOM = 60;
 const PHASES_OFF: Reservation["phase"][] = ["noShow", "cancelled"];
 /** Nobody comes for less, and a finger does not hit it. */
 const SHORTEST_GAP = 30;
@@ -72,6 +76,7 @@ export function rowOf(table: DayTable, reservations: Reservation[], view: PlanVi
     addGap(Math.min(reservation.from, view.to), reservation.id);
     const from = Math.max(reservation.from, view.from);
     const to = Math.min(reservation.to, view.to);
+    const next = Math.min(visits[i + 1]?.from ?? view.to, view.to);
     items.push({
       kind: "bar",
       key: `${table.id}-${reservation.id}-bar`,
@@ -79,7 +84,8 @@ export function rowOf(table: DayTable, reservations: Reservation[], view: PlanVi
       from: Math.min(from, view.to - 1),
       to: Math.max(to, from + 1),
       isCut: { start: reservation.from < view.from, end: reservation.to > view.to },
-      textTo: to - from > SHORT ? to : Math.max(to, Math.min(visits[i + 1]?.from ?? view.to, view.to)),
+      isShort: to - from <= SHORT,
+      textTo: to - from <= SHORT && next - to >= ROOM ? next : to,
     });
     free = Math.max(free, reservation.to, reservation.stays ?? 0);
   });

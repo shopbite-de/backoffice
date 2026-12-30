@@ -264,7 +264,7 @@ afterEach(() => void (window.matchMedia = matchMedia));
 describe("the plan", () => {
   const plan = () => document.querySelector<HTMLElement>("[aria-label='Zeitplan der Tische']")!;
   const places = (name: string) =>
-    [...plan().querySelectorAll("ul")]
+    [...plan().querySelectorAll("ul[aria-labelledby]")]
       .find((ul) => document.getElementById(ul.getAttribute("aria-labelledby")!)!.textContent.includes(name))!
       .querySelectorAll<HTMLElement>("[data-key]");
   const key = async (name: string) => {
@@ -285,15 +285,33 @@ describe("the plan", () => {
     expect([...plan().querySelectorAll("h3")].map((h) => h.textContent.trim())).toEqual(["Gastraum"]);
     const [before, bar] = places("T2");
     expect(before!.textContent).toContain("Frei ab 17:00, neue Reservierung um 17:00 Uhr");
-    expect(bar!.getAttribute("aria-label")).toBe("Anna Muster, 19:00 bis 21:00, 4 Personen, 20 Min. zu spät");
+    expect(bar!.querySelector(".sr-only")!.textContent).toBe("Anna Muster, 4 Pers., 19:00 bis 21:00, 20 Min. zu spät");
+  });
+
+  it("only the first one who is due has the filled button, who comes later has none", async () => {
+    const later = (name: string, more: Partial<Reservation>) => reservation({ id: name.repeat(32), name, ...more });
+    server.data[DAY] = () =>
+      dayOf([reservation(), later("b", { phase: "due" }), later("c", { phase: "expected", from: at(23), to: at(24) })]);
+    await open(Tag);
+    const seat = buttons().filter((b) => label(b) === "Sind da");
+    expect(seat.map((b) => b.dataset.variant)).toEqual(["go", "outline"]);
+  });
+
+  it("explains the hatching only while somebody stays longer than planned", async () => {
+    const colours = () => label(plan().querySelector("[aria-label=Farben]")!);
+    await open(Tag);
+    expect(colours()).not.toContain("bleiben länger");
+    server.data[DAY] = () => dayOf([seated({ phase: "over", stays: at(22) })]);
+    await poll();
+    expect(colours()).toContain("bleiben länger");
   });
 
   it("a group is at each of its tables and says which belong together", async () => {
     const tables = ["t2", "t3"].map((id) => ({ id, name: id.toUpperCase(), room: "Gastraum" }));
     server.data[DAY] = () => dayOf([reservation({ tables })]);
     await open(Tag);
-    expect(places("T2")[1]!.getAttribute("aria-label")).toContain("zusammen mit T3");
-    expect(places("T3")[1]!.getAttribute("aria-label")).toContain("zusammen mit T2");
+    expect(places("T2")[1]!.textContent).toContain("zusammen mit T3");
+    expect(places("T3")[1]!.textContent).toContain("zusammen mit T2");
     await press(places("T2")[1]);
     expect(plan().querySelectorAll("[aria-current=true]")).toHaveLength(2);
   });
@@ -374,7 +392,7 @@ describe("a day", () => {
 
   it("says who is late with one button, the opened one has all steps", async () => {
     expect(label(row())).toContain("20 Min. zu spät");
-    expect([...row().querySelectorAll("button")].map(label).at(-1)).toBe("Gäste sind da");
+    expect([...row().querySelectorAll("button")].map(label).at(-1)).toBe("Sind da");
     await openRow();
     for (const text of ["Gäste sind da", "Nicht gekommen", "Ändern", "Stornieren"]) expect(button(text)).toBeTruthy();
     expect(document.querySelector<HTMLAnchorElement>("a[href^='tel:']")!.getAttribute("href")).toBe("tel:0123456");
@@ -383,7 +401,7 @@ describe("a day", () => {
   it("a step names the revision that is shown, and its answer takes its place at once", async () => {
     server.data[SEAT] = () => seated();
     const release = hold(DAY);
-    await tap("Gäste sind da");
+    await tap("Sind da");
     expect(sent(SEAT)).toEqual([{ revision: 1 }]);
     expect(label(row())).toContain("bis 21:00");
     // where it says what was done, not on a button that now means something else
@@ -512,7 +530,7 @@ describe("a day", () => {
   it("the list has moved: all of it is deaf for a moment", async () => {
     server.data[DAY] = () => dayOf([reservation({ id: "a".repeat(32), name: "Neu" }), reservation()]);
     await poll();
-    const names = buttons().filter((b) => label(b) === "Gäste sind da");
+    const names = buttons().filter((b) => label(b) === "Sind da");
     expect(names.map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
   });
 
@@ -528,22 +546,22 @@ describe("a day", () => {
     it("after the own step: the second tap does nothing", async () => {
       server.data[SEAT] = () => seated();
       const release = hold(DAY);
-      await tap("Gäste sind da");
-      expect(deaf("Gäste sind da")).toBe(true);
-      await tap("Gäste sind da");
+      await tap("Sind da");
+      expect(deaf("Sind da")).toBe(true);
+      await tap("Sind da");
       expect(sent(`${ENTRY}/${BEN}/seat`)).toEqual([]);
       server.data[DAY] = () => dayOf([seated(), ben()]);
       await release();
       await pass(800);
-      expect(deaf("Gäste sind da")).toBe(false);
+      expect(deaf("Sind da")).toBe(false);
     });
 
     it("after the step of another device", async () => {
       server.data[DAY] = () =>
         dayOf([reservation({ revision: 2, phase: "noShow", steps: ["seat"], said: "Nicht gekommen" }), ben()]);
       await poll();
-      expect(deaf("Gäste sind da")).toBe(true);
-      await tap("Gäste sind da");
+      expect(deaf("Sind da")).toBe(true);
+      await tap("Sind da");
       expect(sent(`${ENTRY}/${BEN}/seat`)).toEqual([]);
     });
   });
@@ -555,13 +573,13 @@ describe("a day", () => {
       await poll();
       await poll();
       await pass(800);
-      expect(deaf("Gäste sind da")).toBe(false);
+      expect(deaf("Sind da")).toBe(false);
       top = 160;
       await poll();
       await settle();
-      expect(deaf("Gäste sind da")).toBe(true);
+      expect(deaf("Sind da")).toBe(true);
       await pass(800);
-      expect(deaf("Gäste sind da")).toBe(false);
+      expect(deaf("Sind da")).toBe(false);
     } finally {
       place.mockRestore();
     }
@@ -586,8 +604,8 @@ describe("a day", () => {
   it("two taps before the answer are one", async () => {
     server.data[SEAT] = () => seated();
     const release = hold(SEAT);
-    await tap("Gäste sind da");
-    await tap("Gäste sind da");
+    await tap("Sind da");
+    await tap("Sind da");
     expect(sent(SEAT)).toHaveLength(1);
     await release();
   });
@@ -596,7 +614,7 @@ describe("a day", () => {
     const release = hold(DAY);
     await poll();
     server.data[SEAT] = () => seated();
-    await tap("Gäste sind da");
+    await tap("Sind da");
     // the answer to it was made before the step
     server.data[DAY] = () => dayOf([seated()]);
     const before = reads();
@@ -609,7 +627,7 @@ describe("a day", () => {
   it("without an answer it says that it may be stored, and the next read says what is so", async () => {
     server.data[SEAT] = () => refusal(504, "Shopware ist gerade nicht erreichbar");
     const release = hold(DAY);
-    await tap("Gäste sind da");
+    await tap("Sind da");
     expect(seen()).toContain("Vielleicht ist es trotzdem gespeichert");
     // the same again is safe: the plugin knows the revision
     server.data[DAY] = () => dayOf([seated()]);
@@ -623,7 +641,7 @@ describe("a day", () => {
     const now = reservation({ revision: 2, phase: "cancelled", steps: [], said: "Storniert" });
     server.data[SEAT] = () => refusal(409, "Jemand anderes war schneller.", { reason: "changed", reservation: now });
     server.data[DAY] = () => dayOf([now]);
-    await tap("Gäste sind da");
+    await tap("Sind da");
     expect(seen()).toContain("Jemand anderes war schneller.");
     expect(label(row())).toContain("Storniert");
   });
@@ -631,7 +649,7 @@ describe("a day", () => {
   it("a table that is not free yet leads to the free ones, and the guests sit down there", async () => {
     server.data[`${FREE}?reservation=${ID}&seat=1`] = () => free("t3", "t4");
     server.data[SEAT] = () => refusal(409, "Vergeben", { reason: "taken", tableIds: ["t2"], free: free("t3", "t4") });
-    await tap("Gäste sind da");
+    await tap("Sind da");
     expect(label(panel())).toContain("An welchen Tisch?");
     expect(label(panel())).toContain("Tisch T2 ist gerade nicht frei.");
     server.data[SEAT] = () => seated({ tables: [{ id: "t3", name: "T3", room: "Gastraum" }] });
@@ -717,7 +735,7 @@ describe("on a phone", () => {
 
   it("the guests have their next step in the list, and there is no plan", async () => {
     expect(document.querySelector("[aria-label='Zeitplan der Tische']")).toBeNull();
-    expect([...row().querySelectorAll("button")].map(label).at(-1)).toBe("Gäste sind da");
+    expect([...row().querySelectorAll("button")].map(label).at(-1)).toBe("Sind da");
     server.data[`${ENTRY}/${VOGEL}/free`] = () => ({ ...vogel(), revision: 3, phase: "gone", steps: ["resume"] });
     await tap("Sind weg");
     expect(sent(`${ENTRY}/${VOGEL}/free`)).toEqual([{ revision: 2 }]);
