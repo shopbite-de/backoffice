@@ -309,8 +309,9 @@ const saveDurations = () =>
             </div>
           </div>
           <p class="text-sm text-muted-foreground">
-            Die Zeit zum Antworten zählt nur, während Sie geöffnet haben, und endet spätestens 30 Minuten vor dem
-            Besuch. Danach ist der Tisch wieder frei, Sie können aber noch zusagen, wenn er frei geblieben ist.
+            Die Zeit zum Antworten zählt nur, während Sie geöffnet haben, und endet 30 Minuten vor dem Besuch. Nur wer
+            vor der Öffnung für kurz danach fragt, hat den Tisch bis zum Besuch. Danach ist der Tisch wieder frei, Sie
+            können aber noch zusagen, wenn er frei geblieben ist.
           </p>
           <div class="flex flex-wrap items-center gap-3">
             <Button type="submit" size="touch">Regeln speichern</Button>

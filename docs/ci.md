@@ -33,6 +33,7 @@ Im Backoffice steht das Logo klein über dem Namen des Restaurants: Das Restaura
 | `--go` / `--go-foreground` | `#15803d` / `#ffffff` | der eine Knopf, der jetzt dran ist („Sind da“) | 5,0:1 |
 | `--booked` / `--booked-line` | `#ffeedf` / `#d2691e` | Balken und Karten im Zeitplan: reserviert, dazu immer ein Wort oder Symbol | Text 9,6:1, Rahmen 3,6:1 |
 | `--seated` / `--seated-line` | `#e2f4e8` / `#2c8a51` | Balken und Karten im Zeitplan: Gäste sind da, dazu immer ein Wort oder Symbol | Text 9,5:1, Rahmen 4,3:1 |
+| `--seated-foreground` | `#166534` | Schrift auf `--seated` („Zusagen“ in der Liste der Anfragen) | 6,2:1 |
 | `--late` / `--late-line` / `--late-foreground` | `#fde4e2` / `#c8322b` / `#9f1f19` | Balken und Karten im Zeitplan: überfällig, dazu immer ein Wort oder Symbol | Text 9,0:1, Rahmen 5,3:1, Schrift 6,5:1 |
 | `--segment` / `--segment-on` / `--chip-line` | `#ececec` / `#ffffff` / `#cfcfcf` | Umschalter und Auswahlknöpfe (`SegmentedChoice`, `chip`) | Text auf Umschalter 5,7:1 |
 
@@ -55,6 +56,7 @@ Folgt der Einstellung des Geräts, umschaltbar (wie Gerät, Hell, Dunkel), gespe
 | `--go` / `--go-foreground` | `#1f7a45` / `#ffffff` (gedämpft, damit er im dunklen Raum nicht blendet) | 5,3:1 |
 | `--booked` / `--booked-line` | `#40291a` / `#d98142` | Text 11,6:1, Rahmen 5,7:1 |
 | `--seated` / `--seated-line` | `#17331f` / `#4fae75` | Text 11,7:1, Rahmen 6,1:1 |
+| `--seated-foreground` | `#4ade80` | 7,9:1 |
 | `--late` / `--late-line` / `--late-foreground` | `#4a1d1c` / `#e8645c` / `#ffa49d` | Text 12,1:1, Rahmen 5,1:1, Schrift 7,4:1 |
 | `--segment` / `--segment-on` / `--chip-line` | `#333333` / `#5a5a5a` / `#4d4d4d` | Text auf Umschalter 5,0:1 |
 

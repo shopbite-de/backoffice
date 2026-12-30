@@ -25,3 +25,9 @@ it.each([
   const ground = card.map((c, i) => line[i]! * input + c * (1 - input));
   expect(contrast(channels(token(block, "destructive")), ground)).toBeGreaterThanOrEqual(4.5);
 });
+
+it.each([":root", ".dark"])('the light "Zusagen" can be read (%s)', (block) => {
+  const item = readFileSync(new URL("../app/components/RequestItem.vue", import.meta.url), "utf8");
+  const [, ground, word] = item.match(/bg-(seated) text-([a-z-]+)/)!;
+  expect(contrast(channels(token(block, word!)), channels(token(block, ground!)))).toBeGreaterThanOrEqual(4.5);
+});
