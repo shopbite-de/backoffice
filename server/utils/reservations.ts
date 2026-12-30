@@ -356,14 +356,25 @@ function quartersOf({ opens, closes }: Pick<Part, "opens" | "closes">): number[]
 }
 
 /**
- * What the plan shows at once: the parts of the day, on half hours. A visit that is in none of them (the opening hours
- * were changed, or the day is closed by now) makes the nearest part longer, so every bar is on the plan.
+ * What the plan shows at once: the parts of the day, on half hours, and as much more as its visits need:
+ *
+ * | a visit                                                         | the plan                                      |
+ * | --------------------------------------------------------------- | --------------------------------------------- |
+ * | is in a part, and ends after the closing or begins before it    | reaches to its end, not into the next part    |
+ * | is in none (the hours were changed, or the day is closed)       | the nearest part becomes longer               |
  */
 export function viewsOf(row: DayRow, visits: { from: number; to: number }[], now: number, timeZone: string) {
   const parts = partsOf(row, timeZone);
   const spans = parts.map((p) => ({ label: p.label, from: down(p.opens, HALF_HOUR), to: up(p.closes, HALF_HOUR) }));
   for (const { from, to } of visits) {
-    if (spans.some((s) => from < s.to && to > s.from)) continue;
+    const own = parts.findIndex((p) => from < p.closes && to > p.opens);
+    if (own >= 0) {
+      const span = spans[own]!;
+      const [before, after] = [parts[own - 1]?.closes ?? -Infinity, parts[own + 1]?.opens ?? Infinity];
+      span.from = Math.min(span.from, Math.max(down(from, HALF_HOUR), before));
+      span.to = Math.max(span.to, Math.min(up(to, HALF_HOUR), after));
+      continue;
+    }
     const [first, last] = [down(from, HOUR), up(to, HOUR)];
     const distance = (s: (typeof spans)[number]) => Math.max(s.from - to, from - s.to);
     const nearest = spans.toSorted((a, b) => distance(a) - distance(b))[0];

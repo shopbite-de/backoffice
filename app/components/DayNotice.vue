@@ -26,14 +26,20 @@ defineExpose({ focus: () => line.value?.focus({ preventScroll: true }) });
     <div
       :class="
         notice && [
-          'flex min-h-12 items-center gap-2 rounded-xl py-0.5 pr-0.5 pl-3.5',
+          'flex min-h-12 flex-wrap items-center justify-end gap-x-2 rounded-xl py-0.5 pr-0.5 pl-3.5',
           notice.kind === 'done'
             ? 'bg-foreground text-background'
             : 'border border-destructive bg-card text-destructive',
         ]
       "
     >
-      <p ref="line" role="status" tabindex="-1" class="min-w-0 flex-1 text-base leading-snug font-medium outline-none">
+      <p
+        ref="line"
+        role="status"
+        tabindex="-1"
+        class="min-w-0 flex-[1_1_9rem] text-base leading-snug font-medium outline-none"
+        :class="notice && 'py-1.5'"
+      >
         {{ notice?.message }}
       </p>
       <Button

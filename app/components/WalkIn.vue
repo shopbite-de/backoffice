@@ -165,7 +165,7 @@ const lead = computed(() => (props.table ? `${tableTitle(props.table)}. ` : ""))
           <button
             v-else
             type="button"
-            class="flex min-h-17 w-full cursor-pointer flex-col justify-center rounded-xl bg-success px-4 py-2 text-left text-card aria-disabled:opacity-60"
+            class="flex min-h-17 w-full cursor-pointer flex-col justify-center rounded-xl bg-go px-4 py-2 text-left text-go-foreground aria-disabled:opacity-60"
             :aria-disabled="!!sending"
             @click="seat(best)"
           >

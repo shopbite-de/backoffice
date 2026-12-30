@@ -259,6 +259,18 @@ describe("the plan of a day", () => {
       ["17:00", "23:00"],
     ]);
   });
+  it.each<[string, [string, string], [string, string], [string, string]]>([
+    [
+      "reaches to the end of a visit that ends after the closing",
+      ["21:30", "23:40"],
+      ["11:30", "14:30"],
+      ["17:00", "00:00"],
+    ],
+    ["and from its beginning before the opening", ["16:40", "18:00"], ["11:30", "14:30"], ["16:30", "23:00"]],
+    ["but not into the next part", ["13:30", "17:30"], ["11:30", "17:00"], ["17:00", "23:00"]],
+  ])("%s", (_, visit, first, second) => {
+    expect(views(daily(noon, evening), "10:00", visit).map(ends)).toEqual([first, second]);
+  });
   it("a day that is closed by now shows its visits, without a place for new ones", () => {
     const [only] = views(daily(), "10:00", ["19:10", "21:00"]);
     expect([only!.label, ends(only!), only!.slots]).toEqual(["Tag", ["19:00", "21:00"], []]);

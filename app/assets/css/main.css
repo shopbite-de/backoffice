@@ -42,6 +42,8 @@
   --warning-border: #ca8a04;
   /* "Gespeichert" next to a change */
   --success: #15803d;
+  --go: #15803d;
+  --go-foreground: #ffffff;
   /* reservations: expected, at the table, late (docs/ci.md); the line is 3:1 on a card */
   --segment: #ececec;
   --segment-on: #ffffff;
@@ -82,6 +84,8 @@
   --warning-foreground: #fde68a;
   --warning-border: #a16207;
   --success: #4ade80;
+  --go: #1f7a45;
+  --go-foreground: #ffffff;
   --segment: #333333;
   --segment-on: #5a5a5a;
   --chip-line: #4d4d4d;
@@ -124,6 +128,8 @@
   --color-warning-foreground: var(--warning-foreground);
   --color-warning-border: var(--warning-border);
   --color-success: var(--success);
+  --color-go: var(--go);
+  --color-go-foreground: var(--go-foreground);
   --color-segment: var(--segment);
   --color-segment-on: var(--segment-on);
   --color-booked: var(--booked);
@@ -191,6 +197,21 @@
     var(--border) var(--first-hour) calc(var(--first-hour) + 1px),
     transparent calc(var(--first-hour) + 1px) calc(var(--first-hour) + var(--hour))
   );
+}
+/* one fact after the other on a bar, with a dot between them */
+.plan-facts > * {
+  white-space: nowrap;
+}
+.plan-facts > * + *:not(.plan-note)::before {
+  content: "·";
+  margin-inline: 0.2em;
+}
+.plan-note {
+  margin-left: 0.25em;
+}
+/* a name that has no room ends softly */
+.plan-fade {
+  mask-image: linear-gradient(to right, black calc(100% - 0.5rem), transparent);
 }
 /* guests who stay longer than planned */
 .plan-longer {
