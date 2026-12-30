@@ -4,7 +4,7 @@ import type { Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { FailedStep } from "~/composables/useReservationDay";
 
 /**
- * A request of a guest: three lines (one more when others have the same number) and the two answers. A tap on the lines opens it, to choose another table or time.
+ * A request of a guest: three lines, more for long names and when others have the same number, and the two answers. A tap on the lines opens it, to choose another table or time.
  *
  * | it                                    | below the lines                                                         |
  * | ------------------------------------- | ----------------------------------------------------------------------- |
@@ -13,7 +13,9 @@ import type { FailedStep } from "~/composables/useReservationDay";
  * | was answered, or the guest cancelled  | what became of it, and the telephone number                             |
  * | a "no" or a yes did not work          | the button of that step says "Noch einmal …", only that one             |
  *
- * It is as high in every state, so that nothing below it moves.
+ * It is as high in every state, so that nothing below it moves. A long table name, a note and a long telephone number
+ * take a line of their own, which depends on nothing that an answer or the clock changes: the time to answer has the
+ * same width whatever it says, also when it is gone. A request that was changed moves the others (`hasMoved`).
  */
 const props = defineProps<{
   reservation: Reservation;
@@ -60,24 +62,26 @@ const outcome = computed(() =>
       <span class="whitespace-nowrap" :class="request?.day === 'Heute' ? 'text-muted-foreground' : 'font-medium'">{{
         request?.day
       }}</span>
-      <!-- the table keeps its room, the note takes what is left -->
-      <span class="grid grid-cols-[minmax(0,max-content)_minmax(1rem,1fr)] gap-x-2 text-muted-foreground">
-        <span class="truncate" data-table>{{ reservation.people }} Pers. · {{ tablesLabel(reservation.tables) }}</span>
-        <span v-if="reservation.note" class="flex min-w-0 items-center gap-1"
+      <!-- never cut the table; the note takes what is left beside it, or the next line -->
+      <span class="flex min-w-0 flex-wrap gap-x-2 text-muted-foreground">
+        <span class="max-w-full wrap-anywhere" data-table
+          >{{ reservation.people }} Pers. · {{ tablesLabel(reservation.tables) }}</span
+        >
+        <span v-if="reservation.note" class="flex min-w-0 flex-[1_1_7rem] items-center gap-1" data-note
           ><MessageSquareText class="size-4 shrink-0" aria-hidden="true" /><span class="sr-only">Notiz: </span
           ><span class="truncate"
             ><bdi>{{ reservation.note }}</bdi></span
           ></span
         >
       </span>
-      <span class="col-span-2 flex h-[1.1875rem] justify-between gap-2 text-[0.8125rem] leading-[1.1875rem]">
+      <span class="col-span-2 flex flex-wrap gap-x-2 text-[0.8125rem] leading-[1.1875rem]">
         <span
-          v-if="waits && request?.hold"
-          class="shrink-0"
-          :class="request.isUrgent ? 'font-semibold text-late-foreground' : 'text-muted-foreground'"
-          >{{ request.hold }}</span
+          class="h-[1.1875rem] min-w-[10.25rem] whitespace-nowrap"
+          data-hold
+          :class="request?.isUrgent ? 'font-semibold text-late-foreground' : 'text-muted-foreground'"
+          >{{ waits ? request?.hold : "" }}</span
         >
-        <span class="ml-auto truncate text-muted-foreground"
+        <span class="ml-auto max-w-full wrap-anywhere text-muted-foreground" data-phone
           ><bdi>{{ reservation.phone }}</bdi></span
         >
       </span>
