@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { FetchError } from "ofetch";
 import type { ReservationDay } from "../shared/types/backoffice";
-import { answerOf, awaitsAnswer, isBooked, isFinished, takesTable } from "../shared/utils/reservations";
+import {
+  answerOf,
+  awaitsAnswer,
+  isBooked,
+  isFinished,
+  sameNumberLabel,
+  takesTable,
+} from "../shared/utils/reservations";
 import { call, ID, logIn, NORD, pick, reset, shopware, SUED } from "./browser";
 
 /* What guests ask for in the shop, on the server: the table at `requestOf` in server/utils/reservations.ts and the routes. */
@@ -83,6 +90,17 @@ describe("what a guest has asked for", () => {
     expect(news("19:59", answered("cancelled", null, "guest"))).toBe(true);
     expect(news("20:00", answered("cancelled", null, "guest"))).toBe(false);
     expect(news("19:59", answered("cancelled", "chef", "staff"))).toBe(false);
+  });
+
+  it("names other requests with the same number only while it waits, and none when the plugin does not say", () => {
+    const seen = (change: Partial<Row>, sameNumber?: number) => {
+      const { request } = row(change);
+      const r = toReservation(row({ ...change, request: { ...request!, sameNumber } }), at("18:00"), BERLIN);
+      return sameNumberLabel(r);
+    };
+    expect(seen({}, 2)).toBe("2 weitere Anfragen mit dieser Nummer");
+    expect(seen(expired, 1)).toBe("1 weitere Anfrage mit dieser Nummer");
+    expect([seen({}, 0), seen({}), seen(answered("confirmed", "theke"), 2)]).toEqual(["", "", ""]);
   });
 
   it("is nothing for a reservation that the staff has entered", () => {

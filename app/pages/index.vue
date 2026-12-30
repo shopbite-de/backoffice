@@ -98,6 +98,7 @@ const bell = useBell();
 const { newOrders, soundOn, needsTap } = useNewOrderAlert(orders, bell);
 // and when a guest asks for a table; the number is at "Reservierungen" in the navigation
 useNewRequestAlert(bell);
+const { requests } = useReservationMode();
 useHead({ title: () => (newOrders.value ? `(${newOrders.value}) Heute` : "Heute") });
 // kitchen tablet: the screen stays on while "Heute" is open (per device, on by default on tablets)
 const { supported: canKeepAwake, enabled: keepAwake } = useScreenAwake();
@@ -355,7 +356,9 @@ const revenue = computed(() =>
     <div class="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm pointer-coarse:text-base">
       <div class="flex items-center gap-2">
         <Switch id="ton" v-model="soundOn" />
-        <Label for="ton" class="font-normal">Ton bei neuer Bestellung</Label>
+        <Label for="ton" class="font-normal"
+          >Ton bei neuer Bestellung{{ requests === "on" ? " und Tischanfrage" : "" }}</Label
+        >
       </div>
       <p v-if="soundOn && needsTap" role="status" class="flex items-center gap-1.5 text-muted-foreground">
         <Volume2 class="size-4" aria-hidden="true" />Einmal auf die Seite tippen, dann ist der Ton an.

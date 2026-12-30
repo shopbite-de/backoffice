@@ -64,6 +64,11 @@ const outcome = computed(() =>
         </span>
         <span class="flex h-[1.1875rem] min-w-0 gap-1.5 text-muted-foreground">
           <span class="shrink-0">{{ reservation.phone }}</span>
+          <span v-if="waits && request?.sameNumber" class="shrink-0 font-semibold text-foreground"
+            ><span aria-hidden="true"
+              >+{{ request.sameNumber }} {{ request.sameNumber === 1 ? "Anfrage" : "Anfragen" }}</span
+            ><span class="sr-only">, {{ sameNumberLabel(reservation) }}</span></span
+          >
           <span v-if="reservation.note" class="flex min-w-0 items-center gap-1"
             ><MessageSquareText class="size-4 shrink-0" aria-hidden="true" /><span class="sr-only">Notiz: </span
             ><span class="truncate">{{ reservation.note }}</span></span

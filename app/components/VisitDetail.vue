@@ -87,6 +87,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
           <p v-if="reservation.note" class="flex items-start gap-2 text-base wrap-anywhere">
             <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
           </p>
+          <p v-if="sameNumberLabel(reservation)" class="text-base font-semibold">{{ sameNumberLabel(reservation) }}</p>
           <p v-if="online" class="text-sm text-muted-foreground">{{ online }}</p>
         </div>
         <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column, and beside them right after the name where the column is low (upright tablets) -->

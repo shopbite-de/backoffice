@@ -131,7 +131,12 @@ export interface ReservationRow {
   stateChangedBy: string | null;
   steps: string[];
   /** only of one that a guest has asked for in the shop */
-  request?: { holdUntil: string | null; cancelledBy: string | null };
+  request?: {
+    holdUntil: string | null;
+    cancelledBy: string | null;
+    /** how many other unanswered requests have the same telephone number; missing = the plugin does not say */
+    sameNumber?: number;
+  };
 }
 /** `GET /requests`: requested, and expired while the visit has not begun. The least urgent comes first (`byUrgency`). */
 export interface RequestsAnswer {
@@ -260,6 +265,7 @@ function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, ti
           ? "Zeit vorbei"
           : null,
     isUrgent,
+    sameNumber: ["requested", "expired"].includes(row.state) ? (row.request.sameNumber ?? 0) : 0,
     answer: answer(),
     by: ["requested", "expired"].includes(row.state)
       ? null

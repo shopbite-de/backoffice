@@ -43,7 +43,16 @@ const ask = (name: string, { request, ...change }: Change = {}): Reservation => 
   steps: ["confirm", "change", "decline"],
   said: "Anfrage, Tisch gehalten bis 18:50",
   fromYesterday: false,
-  request: { day: "Heute", hold: "bis 18:50", isUrgent: false, answer: null, by: null, isNews: false, ...request },
+  request: {
+    day: "Heute",
+    hold: "bis 18:50",
+    isUrgent: false,
+    sameNumber: 0,
+    answer: null,
+    by: null,
+    isNews: false,
+    ...request,
+  },
   ...change,
 });
 const became = (phase: Reservation["phase"], answer: string, by: string | null, more: Change = {}): Change => ({
@@ -241,6 +250,16 @@ describe("which list is shown", () => {
     await settle();
     expect(card("Gast")).not.toBeNull();
     expect(card("Berg")).toBeNull();
+  });
+  it("says in the card and opened when others have the same number; what a guest typed is plain text", async () => {
+    requests = [ask("Berg", { request: { sameNumber: 2 }, note: "<b>fett</b>" }), ask("Adam")];
+    await openAll(Tag);
+    expect(card("Berg")!.textContent).toContain("2 weitere Anfragen mit dieser Nummer");
+    expect(card("Berg")!.textContent).toContain("<b>fett</b>");
+    expect(card("Adam")!.textContent).not.toContain("weitere");
+    card("Berg")!.querySelector<HTMLElement>("[data-open]")!.click();
+    await settle();
+    expect(panel().textContent).toContain("2 weitere Anfragen mit dieser Nummer");
   });
   it("opens with the guests when none waits; one that comes changes only the number", async () => {
     guests = [guest("Gast")];
@@ -631,6 +650,16 @@ describe("the bell and the number", () => {
     await poll();
     await poll();
     expect(server.calls.filter((c) => c.includes(WAITING))).toHaveLength(before + 2);
+  });
+  it("the switch for the sound names them only while guests can ask", async () => {
+    await openAll(Heute, "/");
+    expect(document.querySelector("label[for=ton]")!.textContent).toBe("Ton bei neuer Bestellung und Tischanfrage");
+    pages.forEach((page) => page.unmount());
+    pages = [];
+    clearNuxtState("reservation-mode");
+    server.data[SETTINGS] = () => settings(null);
+    await openAll(Heute, "/");
+    expect(document.querySelector("label[for=ton]")!.textContent).toBe("Ton bei neuer Bestellung");
   });
   it("on the reservation page nobody asks for the number besides", async () => {
     await openAll(Tag);
