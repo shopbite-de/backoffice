@@ -1,6 +1,6 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearNuxtData, clearNuxtState, nextTick, useAuthState, useRouter } from "#imports";
+import { clearNuxtData, clearNuxtState, nextTick, useAuthState, useRouter, useState } from "#imports";
 import Layout from "../../app/layouts/default.vue";
 import Heute from "../../app/pages/index.vue";
 import Einstellungen from "../../app/pages/reservierungen/einstellungen.vue";
@@ -197,6 +197,10 @@ async function tap(root: Element | null, text: string) {
 const body = () => document.body;
 const panel = () => document.querySelector<HTMLElement>("aside, [role=dialog]")!;
 const message = () => [...document.querySelectorAll("p[role=status]")].map((p) => p.textContent.trim()).join("");
+/** what the layout says of a "no" that did not work, above everything */
+const report = () =>
+  document.querySelector<HTMLElement>("[data-report]")?.textContent.replace(/\s+/g, " ").trim() ?? "";
+const closeReport = () => tap(document.querySelector("[data-report]"), "Verstanden");
 const tab = (name: string) =>
   [...document.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => label(b).startsWith(name));
 const isTab = (name: string) => tab(name)?.getAttribute("aria-pressed") === "true";
@@ -451,7 +455,7 @@ describe("an answer", () => {
     await tap(card("Adam"), "Ablehnen");
     fail();
     await settle();
-    expect(message()).toContain("Berg:");
+    expect(report()).toContain("Berg");
     expect(message()).toContain("Adam wird abgelehnt");
     await pass(5000);
     expect(answers()).toEqual(["decline Berg 1"]);
@@ -472,13 +476,105 @@ describe("an answer", () => {
       await pass(1000);
       pages.pop()!.unmount();
       await settle();
-      const alert = document.querySelector("[role=alert]")!;
-      expect(alert.textContent).toContain(said);
-      expect(alert.textContent).not.toContain("Berg");
-      await tap(alert, "Verstanden");
-      expect(document.querySelector("[role=alert]")).toBeNull();
+      expect(report()).toContain(said);
+      expect(report()).not.toContain("Berg");
+      expect(JSON.stringify(useState("decline-failures").value)).not.toMatch(/Berg|0123/);
+      await pass(900);
+      await closeReport();
+      expect(report()).toBe("");
     },
   );
+  it.each<["the logout" | "the switch of the branch", () => void | Promise<void>]>([
+    [
+      "the logout",
+      () => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Abmelden"))!.click(),
+    ],
+    ["the switch of the branch", () => tapBranch()],
+  ])(
+    "a no refused at once during %s, while the page is still there, is said until it is tapped away",
+    async (_n, leave) => {
+      requests = [ask("Berg")];
+      takes("Berg", "decline", () => refusal(409, "Schon zugesagt", { reason: "changed" }));
+      server.hold.set("/api/auth/logout", new Promise<void>(() => {}));
+      server.hold.set("/api/channels/active", new Promise<void>(() => {}));
+      await openAll(Tag);
+      await tap(card("Berg"), "Ablehnen");
+      await pass(1000);
+      await leave();
+      await settle();
+      expect(answers()).toEqual(["decline Berg 1"]);
+      expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+      pages.pop()!.unmount();
+      await settle();
+      expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+      expect(report()).not.toContain("Berg");
+    },
+  );
+  it("a no that fails while something else is done stays beside the message of that, once for each request", async () => {
+    requests = [ask("Adam"), ask("Berg"), ask("Carl")];
+    does("Adam", "confirm");
+    takes("Berg", "decline", () => refusal(400, "Gerade ist viel los"));
+    takes("Carl", "decline", () => refusal(400, "Gerade ist viel los"));
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(1000);
+    await tap(card("Adam"), "Zusagen");
+    expect(message()).toContain("Zugesagt: Adam");
+    expect(message()).not.toContain("Berg");
+    expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+    await tap(card("Carl"), "Ablehnen");
+    await pass(9000);
+    expect(report()).toContain("2 Tischanfragen wurden nicht abgelehnt");
+    // the same one once more: it works, and is said no longer
+    does("Berg", "decline");
+    await tap(card("Berg"), "Noch einmal ablehnen");
+    await pass(9000);
+    expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+    await pass(900);
+    await closeReport();
+    expect(report()).toBe("");
+  });
+  it("on a phone a no sent by opening a form is said above the form, and tapping it away leaves the form", async () => {
+    window.matchMedia = (query) =>
+      ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+    requests = [ask("Berg")];
+    takes("Berg", "decline", () => refusal(400, "Gerade ist viel los"));
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(1000);
+    document.getElementById("neu")!.click();
+    await pass(900);
+    await pass(900);
+    const box = document.querySelector<HTMLElement>("[data-report]")!;
+    expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+    expect(box.closest("[role=dialog]")).toBeNull();
+    expect(box.closest("[aria-hidden=true]")).toBeNull();
+    const button = buttonIn(box, "Verstanden")!;
+    for (const name of ["pointerdown", "focusin"]) button.dispatchEvent(new Event(name, { bubbles: true }));
+    button.click();
+    await settle();
+    expect(report()).toBe("");
+    expect(document.querySelector("[role=dialog]")).not.toBeNull();
+    expect(document.querySelector("[role=alertdialog]")).toBeNull();
+  });
+  it("opened after a no that failed, that is what it says and what is as large as Zusagen", async () => {
+    requests = [ask("Berg")];
+    takes("Berg", "decline", () => refusal(504, "Shopware ist gerade nicht erreichbar"));
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(8100);
+    await pass(900);
+    await openCard("Berg");
+    expect(panel().textContent).toContain("Die Absage ist nicht gespeichert.");
+    expect(panel().textContent).not.toContain("noch einmal tippen");
+    const again = buttonIn(panel(), "Noch einmal ablehnen")!;
+    expect(again.className).toContain("h-13");
+    const after = (one: Element, other: Element) =>
+      !!(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(buttonIn(panel(), "Zusagen")!, again) && after(again, buttonIn(panel(), "0123 456")!)).toBe(true);
+    expect(buttonIn(panel(), "Zusagen")).toBeDefined();
+    expect(buttonIn(panel(), "Ändern")).toBeDefined();
+  });
   it("a no that hangs keeps nobody from logging out for more than 3 seconds", async () => {
     requests = [ask("Berg")];
     server.hold.set(`/api/reservations/${idOf("Berg")}/decline`, new Promise<void>(() => {}));
@@ -575,7 +671,9 @@ describe("somebody else, the guest or the clock is faster", () => {
     requests = [];
     answered = [ask("Berg", confirmed)];
     await pass(5000);
-    expect(message()).toContain("Berg: Nicht abgelehnt. Zugesagt (theke, 18:31).");
+    expect(message()).not.toContain("Berg");
+    expect(report()).toContain("Eine Tischanfrage wurde nicht abgelehnt");
+    expect(report()).toContain("Berg, heute 20:00: Zugesagt (theke, 18:31)");
     await pass(9000);
     expect(answers()).toEqual([]);
   });
@@ -684,7 +782,8 @@ describe("no answer from the server", () => {
     await openAll(Tag);
     await tap(card("Berg"), "Ablehnen");
     await pass(8100);
-    expect(message()).toContain("Berg: Keine Antwort");
+    expect(report()).toContain("Eine Tischanfrage wurde vielleicht nicht abgelehnt");
+    expect(report()).toContain("Berg, heute 20:00");
   });
 });
 
@@ -704,6 +803,14 @@ describe("not all of them are known", () => {
     requestsAre = "known";
     await poll();
     expect(body().textContent).not.toContain("nicht laden");
+  });
+  it("no number is shown while nobody knows whether there is one", async () => {
+    requestsAre = "failed";
+    await openAll(Tag);
+    expect(label(tab("Anfragen")!)).toBe("Anfragen");
+    requestsAre = "known";
+    await poll();
+    expect(label(tab("Anfragen")!)).toMatch(/^Anfragen ?0$/);
   });
   it("the plugin names only the first of the late ones: a line says so", async () => {
     requests = [ask("Berg")];
@@ -746,7 +853,20 @@ describe("nothing moves under a finger", () => {
     await poll();
     expect(card("Berg")!.textContent).toContain("1 weitere Anfrage mit dieser Nummer");
   });
-  it("the table is never the word that is cut for a note", async () => {
+  it("neither the table nor the telephone number is cut, and no answer changes their lines", async () => {
+    const tables = [{ id: "t2", name: "Stammtisch am Fenster", room: "Gastraum" }];
+    requests = [ask("Berg", { tables, note: "Kinderstuhl", phone: "+49 170 12345678" })];
+    does("Berg", "decline");
+    await openAll(Tag);
+    const line = (of: string) => card("Berg")!.querySelector<HTMLElement>(`[data-${of}]`)!;
+    for (const of of ["table", "phone"]) expect(line(of).closest(".truncate, [class*=line-clamp]")).toBeNull();
+    const width = line("hold").className.match(/min-w-\S+/)?.[0];
+    expect(width).toBeDefined();
+    await tap(card("Berg"), "Ablehnen");
+    expect(line("hold").textContent).toBe("");
+    expect(line("hold").className).toContain(width!);
+  });
+  it("the note has no part in the words of the table", async () => {
     requests = [ask("Berg", { people: 12, note: "x".repeat(200) })];
     await openAll(Tag);
     const table = card("Berg")!.querySelector("[data-table]")!;

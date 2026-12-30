@@ -78,8 +78,9 @@ function onOpen() {
       class="gap-0 text-base motion-reduce:animate-none"
       :class="
         isFull
-          ? 'inset-auto top-[var(--seen-top,0px)] left-0 h-[var(--seen,100dvh)]! w-full border-0'
-          : 'max-h-[92dvh] rounded-t-2xl pb-[env(safe-area-inset-bottom)] ' + (isForm ? 'min-h-[62dvh]' : '')
+          ? 'inset-auto top-[calc(var(--seen-top,0px)+var(--report,0px))] left-0 h-[calc(var(--seen,100dvh)-var(--report,0px))]! w-full border-0'
+          : 'max-h-[min(92dvh,calc(100dvh-var(--report,0px)))] rounded-t-2xl pb-[env(safe-area-inset-bottom)] ' +
+            (isForm ? 'min-h-[62dvh]' : '')
       "
       @open-auto-focus.prevent="onOpen"
       @close-auto-focus.prevent
