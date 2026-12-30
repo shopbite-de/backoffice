@@ -243,6 +243,8 @@ export interface RequestState {
   hold: string | null;
   /** its table is held for less than half an hour more, or no longer */
   isUrgent: boolean;
+  /** how many other requests with the same telephone number wait as well */
+  sameNumber: number;
   /** what became of it: "Zugesagt", "Vom Gast storniert"; null while nobody has answered */
   answer: string | null;
   /** who and when, "theke, 18:31"; null when nothing is known of it */

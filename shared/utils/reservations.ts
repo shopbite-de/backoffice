@@ -42,6 +42,11 @@ export const awaitsAnswer = ({ phase, steps }: Pick<Reservation, "phase" | "step
 /** "Zugesagt (theke, 18:31)"; empty while nobody has answered */
 export const answerOf = (request: RequestState | null | undefined) =>
   request?.answer ? `${request.answer}${request.by ? ` (${request.by})` : ""}` : "";
+/** "2 weitere Anfragen mit dieser Nummer"; empty when there is no other */
+export const sameNumberLabel = ({ request }: Reservation) =>
+  request?.sameNumber
+    ? `${request.sameNumber} weitere ${request.sameNumber === 1 ? "Anfrage" : "Anfragen"} mit dieser Nummer`
+    : "";
 /** Nothing is left to do with it. */
 export const isFinished = (r: Pick<Reservation, "phase" | "steps">) =>
   ["gone", "noShow", "cancelled", "declined"].includes(r.phase) || (r.phase === "unanswered" && !awaitsAnswer(r));
