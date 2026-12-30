@@ -80,7 +80,7 @@ const STILL_SEATED = 3 * 60 * MINUTE;
  * | --------- | --------------------------------------- | ----------------------------------- | -------------------------------- |
  * | requested | half an hour or more is left            | "bis 18:50", "bis morgen 17:30",    |                                  |
  * |           |                                         | "bis Fr. 17:30"                     |                                  |
- * | requested | less                                    | "noch 12 Min.", urgent              |                                  |
+ * | requested | less                                    | "bis 18:50", urgent                 |                                  |
  * | expired   |                                         | "Zeit vorbei", urgent               |                                  |
  * | confirmed |                                         |                                     | "Zugesagt" (theke, 18:31)        |
  * | declined  |                                         |                                     | "Abgelehnt" (…)                  |
@@ -256,14 +256,7 @@ function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, ti
   return {
     // 00:30 in Friday's service is Friday's
     day: dayName(Date.parse(`${row.day}T12:00:00Z`), now, timeZone),
-    hold:
-      phase === "asked"
-        ? isUrgent
-          ? `noch ${span(Math.max(MINUTE, left + MINUTE - 1))}`
-          : holdUntil(row, now, timeZone)
-        : phase === "unanswered"
-          ? "Zeit vorbei"
-          : null,
+    hold: phase === "asked" ? holdUntil(row, now, timeZone) : phase === "unanswered" ? "Zeit vorbei" : null,
     isUrgent,
     sameNumber: ["requested", "expired"].includes(row.state) ? (row.request.sameNumber ?? 0) : 0,
     answer: answer(),
