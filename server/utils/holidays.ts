@@ -59,7 +59,7 @@ export async function withOrders(event: H3Event, holidays: Holiday[]): Promise<H
   const isAhead = (h: Holiday) => Date.parse(h.end) >= today;
   const ahead = holidays.filter(isAhead);
   const [orders, reservations] = await Promise.all([
-    ordersOf(event, channel, ahead, now, today),
+    ahead.length ? ordersAhead(event, channel, now) : [],
     reservationsOf(event, channel, ahead, now, dateOf(today)),
   ]);
   return holidays.map((h) => ({
@@ -74,9 +74,11 @@ export async function withOrders(event: H3Event, holidays: Holiday[]): Promise<H
   }));
 }
 
-async function ordersOf(event: H3Event, channel: SalesChannel, ahead: Holiday[], now: number, today: number) {
+/** Orders with a wished moment that are still to be made, today or later, by that moment (the table above). */
+export async function ordersAhead(event: H3Event, channel: SalesChannel, now: number) {
+  const today = dayOf(now, channel.timeZone);
   const session = await useShopwareSession(event);
-  if (!ahead.length || !session.data.capabilities?.includes("orders")) return [];
+  if (!session.data.capabilities?.includes("orders")) return [];
   try {
     const found = await inTime(WAIT_MS, (signal) => searchOrders(event, [channel.id], wishedFilter(now), signal));
     const orders = found.flatMap((order): { day: number; at: number; order: HolidayOrder }[] => {

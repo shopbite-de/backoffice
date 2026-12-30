@@ -26,6 +26,10 @@ vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("loadBusinessHours", async () => ({ channel, hours: [] }));
 vi.stubGlobal("loadHolidays", async () => ({ channel, holidays: [holiday] }));
 vi.stubGlobal("toStored", (day: string) => `${day}T12:00:00.000Z`);
+vi.stubGlobal("MAX_PREORDER_DAYS", 14);
+vi.stubGlobal("loadPreorderSettings", async () => ({ days: 0, choices: [], orders: [] }));
+vi.stubGlobal("refusalOfDays", () => null);
+vi.stubGlobal("preorderDaysOf", () => 3);
 vi.stubGlobal("adminApi", async () => {
   if (failWrite) throw new Error("Shopware 500");
   return { orderingOpen: false, shippingMethods: [] };
@@ -39,6 +43,7 @@ const load = async (path: string) => (await import(path)).default as Handler;
 const writes: [string, Handler, unknown][] = [
   ["settings", await load("../server/api/settings/index.patch"), { orderingOpen: false }],
   ["pause until tonight", await load("../server/api/settings/index.patch"), { pauseUntilTonight: true }],
+  ["days ahead", await load("../server/api/preorder-days/index.patch"), { days: 3, was: 0, told: 0 }],
   [
     "hours",
     await load("../server/api/hours/index.put"),

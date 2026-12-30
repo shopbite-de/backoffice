@@ -378,7 +378,19 @@ export interface ShopSettings {
   afterPause: AfterPause | null;
   /** "Bis heute Abend" can be offered: the plugin knows timed pauses, and today has a service left or nobody knows */
   canPauseUntilTonight: boolean;
+  /** how far ahead guests can order, "bis Mittwoch, 6. Januar" or "aus"; missing = the plugin does not know it */
+  preorders?: string;
   shippingMethods: ShippingMethodLeadTime[];
+}
+
+/** How many days ahead guests can order, as the management sets it (tables: server/utils/preorderDays.ts). */
+export interface PreorderSettings {
+  /** 0 = only for today; null = the installed plugin does not know it */
+  days: number | null;
+  /** what each choice from 0 to 14 days means, "Gäste können bis Mittwoch, 6. Januar bestellen." */
+  choices: string[];
+  /** still to be made after today: how many days ahead, "Sa., 2. Januar", how many; null = could not be checked */
+  orders: { ahead: number; day: string; count: number }[] | null;
 }
 
 /** A dish with everything the restaurant edits; mapped onto Shopware in server/utils/dishes.ts. */
