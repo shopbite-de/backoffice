@@ -10,25 +10,55 @@ const saves = useSaveState();
 const { data: sections, error, refresh } = await useBranchData<MenuSectionDetail[]>("sections", "/api/sections");
 const parents = computed(() => (sections.value ?? []).map((s) => ({ id: s.id, name: s.name })));
 
-function patch(section: MenuSectionDetail, body: Record<string, unknown>, message: string) {
-  return saves.run(
-    section.id,
+const { drafts, toSend, saved } = useDrafts<SectionDraft>(() =>
+  Object.fromEntries(
+    (sections.value ?? [])
+      .flatMap((section) => [section, ...section.children])
+      .map(({ id, name, seo: { title, description, path } }) => [id, { name, title, description, path }]),
+  ),
+);
+// forms that are open stay so when their section moves to another place
+const open = ref<Record<string, boolean>>({});
+
+// Only one write at a time, and no answer after the page was left: see useDrafts. The buttons are aria-disabled
+// meanwhile, never disabled, so that the used one does not lose the keyboard focus.
+const busy = ref(false);
+// a write without an answer must not block the buttons for good
+const TIMEOUT = 30_000;
+let left = false;
+onUnmounted(() => (left = true));
+const show = (list: MenuSectionDetail[]) => {
+  if (!left) sections.value = list;
+};
+
+async function write(key: string, url: string, method: string, body: object, message: string, stored = () => {}) {
+  if (busy.value) return false;
+  busy.value = true;
+  const done = await saves.run(
+    key,
     async () => {
-      sections.value = await api<MenuSectionDetail[]>(`/api/sections/${section.id}`, { method: "PATCH", body });
+      const list = await api<MenuSectionDetail[]>(url, { method, body, timeout: TIMEOUT }).catch(async (error) => {
+        // it may be stored all the same: show it before the next tap creates or moves a second time
+        if (!left) await api<MenuSectionDetail[]>("/api/sections", { timeout: TIMEOUT }).then(show, () => {});
+        throw error;
+      });
+      stored();
+      show(list);
     },
     message,
   );
+  busy.value = false;
+  return done;
 }
-
-function create(name: string, parentId?: string) {
-  return saves.run(
-    "neu",
-    async () => {
-      sections.value = await api<MenuSectionDetail[]>("/api/sections", { method: "POST", body: { name, parentId } });
-    },
-    `${name} angelegt`,
-  );
+const patch = (section: MenuSectionDetail, body: object, message: string, stored?: () => void) =>
+  write(section.id, `/api/sections/${section.id}`, "PATCH", body, message, stored);
+function save(section: MenuSectionDetail) {
+  const sent = toSend(section.id);
+  const { name, ...seo } = sent;
+  return patch(section, { name, seo }, `${name} gespeichert`, () => saved(section.id, sent));
 }
+const create = (name: string, parentId?: string) =>
+  write("neu", "/api/sections", "POST", { name, parentId }, `${name} angelegt`);
 
 const newName = ref("");
 const newSub = ref<Record<string, string>>({});
@@ -72,12 +102,16 @@ async function createSub(parent: MenuSectionDetail) {
         <Card>
           <CardContent class="space-y-3">
             <SectionItem
+              v-model:draft="drafts[section.id]!"
+              v-model:open="open[section.id]"
               :section="section"
               :first="i === 0"
               :last="i === (sections?.length ?? 0) - 1"
               :parents="parents"
               :status="saves.state(section.id)"
+              :busy="busy"
               @patch="(body, message) => patch(section, body, message)"
+              @save="save(section)"
             />
             <ol
               v-if="section.children.length"
@@ -86,12 +120,16 @@ async function createSub(parent: MenuSectionDetail) {
             >
               <li v-for="(child, j) in section.children" :key="child.id">
                 <SectionItem
+                  v-model:draft="drafts[child.id]!"
+                  v-model:open="open[child.id]"
                   :section="child"
                   :first="j === 0"
                   :last="j === section.children.length - 1"
                   :parents="parents"
                   :status="saves.state(child.id)"
+                  :busy="busy"
                   @patch="(body, message) => patch(child, body, message)"
+                  @save="save(child)"
                 />
               </li>
             </ol>
@@ -107,7 +145,7 @@ async function createSub(parent: MenuSectionDetail) {
                 >
                 <Input :id="`neu-${section.id}`" v-model="newSub[section.id]" required placeholder="z. B. Spaghetti" />
               </div>
-              <Button type="submit">Anlegen</Button>
+              <Button type="submit" :aria-disabled="busy">Anlegen</Button>
               <Button type="button" variant="ghost" @click="addingTo = null">Abbrechen</Button>
               <SaveStatus class="basis-full" :state="saves.state('neu')" />
             </form>
@@ -126,7 +164,7 @@ async function createSub(parent: MenuSectionDetail) {
             <Label for="neu">Neuer Abschnitt</Label>
             <Input id="neu" v-model="newName" required placeholder="z. B. Mittagstisch" />
           </div>
-          <Button type="submit">Anlegen</Button>
+          <Button type="submit" :aria-disabled="busy">Anlegen</Button>
           <SaveStatus class="basis-full" :state="saves.state('neu')" />
         </form>
       </CardContent>
