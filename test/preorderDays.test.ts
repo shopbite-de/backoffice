@@ -121,40 +121,40 @@ describe("what a choice means", () => {
       "a holiday",
       2,
       () => hours(daily(), [["2027-01-01"]]),
-      "bis Donnerstag, 31. Dezember bestellen, am Tag danach ist geschlossen",
+      "bis Donnerstag, 31. Dezember bestellen, am Tag danach geht es nicht",
     ],
     [
       "a holiday and closing days",
       5,
       () => hours(without(1), [["2027-01-02", "2027-01-03"]]),
-      "bis Freitag, 1. Januar bestellen, an den 3 Tagen danach ist geschlossen",
+      "bis Freitag, 1. Januar bestellen, an den 3 Tagen danach geht es nicht",
     ],
     ["a holiday inside the range", 3, () => hours(daily(), [["2027-01-01"]]), "bis Samstag, 2. Januar bestellen"],
     [
       "nothing but closed days",
       2,
       () => hours(daily(), [["2026-12-31", "2027-01-05"]]),
-      "nur für heute bestellen, an den 2 Tagen danach ist geschlossen",
+      "nur für heute bestellen, an den 2 Tagen danach geht es nicht",
     ],
-    ["no opening hours at all", 1, () => hours([]), "nur für heute bestellen, am Tag danach ist geschlossen"],
+    ["no opening hours at all", 1, () => hours([]), "nur für heute bestellen, am Tag danach geht es nicht"],
     [
       "a service that is shorter than the lead time",
       1,
       () => hours(daily("17:00", "18:00"), [], [90]),
-      "nur für heute bestellen, am Tag danach ist geschlossen",
+      "nur für heute bestellen, am Tag danach geht es nicht",
     ],
     ["the shortest lead time counts", 1, () => hours(daily("17:00", "18:00"), [], [90, 60]), "bis Donnerstag, 31. Dez"],
     [
       "a time that would be 24:00, which nobody can choose",
       1,
       () => hours(daily("23:30", "24:00")),
-      "nur für heute bestellen, am Tag danach ist geschlossen",
+      "nur für heute bestellen, am Tag danach geht es nicht",
     ],
     [
       "hours after midnight, which belong to the evening before",
       2,
       () => hours([[4, "18:00", "02:00"]]),
-      "bis Donnerstag, 31. Dezember bestellen, am Tag danach ist geschlossen",
+      "bis Donnerstag, 31. Dezember bestellen, am Tag danach geht es nicht",
     ],
     [
       "the same, entered as two rows",
@@ -164,13 +164,23 @@ describe("what a choice means", () => {
           [4, "18:00", "24:00"],
           [5, "00:00", "02:00"],
         ]),
-      "bis Donnerstag, 31. Dezember bestellen, am Tag danach ist geschlossen",
+      "bis Donnerstag, 31. Dezember bestellen, am Tag danach geht es nicht",
     ],
     [
       "open around the clock",
       2,
       () => hours(daily("00:00", "24:00")),
       "Gäste können bis Freitag, 1. Januar bestellen.",
+    ],
+    [
+      "a day around the clock after an evening up to 24:00 is a day of its own",
+      3,
+      () =>
+        hours([
+          [5, "18:00", "24:00"],
+          [6, "00:00", "24:00"],
+        ]),
+      "Gäste können bis Samstag, 2. Januar bestellen.",
     ],
     ["hours that cannot be read", 7, () => hours(null), "Gäste können bis zu 7 Tage vorher bestellen."],
     ["the same for one day", 1, () => hours(null), "Gäste können bis zu 1 Tag vorher bestellen."],
@@ -213,6 +223,17 @@ describe("orders that are placed already", () => {
     hours(daily("18:00", "02:00"));
     order("2027-01-02T00:30:00+01:00");
     expect((await read()).orders).toEqual([{ ahead: 2, day: "Sa., 2. Januar", count: 1 }]);
+  });
+
+  it("one on a day around the clock belongs to that day, also after an evening up to 24:00", async () => {
+    hours([
+      [5, "18:00", "24:00"],
+      [6, "00:00", "24:00"],
+    ]);
+    order("2027-01-02T13:00:00+01:00");
+    expect((await read()).orders).toEqual([{ ahead: 3, day: "Sa., 2. Januar", count: 1 }]);
+    expect((await save(2, 7, 0)).status).toBe(409);
+    expect(written).toEqual([]);
   });
 
   it("could not be read: says so, the rest is there", async () => {
