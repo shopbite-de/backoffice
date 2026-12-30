@@ -210,7 +210,12 @@ async function showPlace() {
   const at = props.preview ? "[data-ghost]" : `[data-open="${props.selected}"]`;
   scroller.value?.querySelector(at)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
 }
-watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => props.selected], showPlace);
+/** a new entry is chosen before the day that has it was read */
+const isThere = computed(() => all.value.some((i) => i.kind === "bar" && i.reservation.id === props.selected));
+watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => props.selected, isThere], showPlace, {
+  // the plan of another day comes anew, with the entry that was just made on it
+  immediate: true,
+});
 </script>
 
 <template>

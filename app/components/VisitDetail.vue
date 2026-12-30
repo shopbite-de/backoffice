@@ -39,7 +39,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
     </template>
     <div class="@container">
       <div class="grid gap-3.5 @xl:grid-cols-2 @xl:gap-5">
-        <div class="space-y-3.5">
+        <div class="space-y-3.5 @xl:col-start-1">
           <h2
             id="feld-titel"
             ref="name"
@@ -73,8 +73,8 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
           </p>
         </div>
-        <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column -->
-        <div class="space-y-2 empty:hidden md:order-last @xl:order-none @xl:col-start-1">
+        <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column, and first of all beside them, where the column is low (upright tablets) -->
+        <div class="space-y-2 empty:hidden md:order-last @xl:order-first @xl:col-start-1">
           <div
             v-if="reservation.blockedBy"
             class="space-y-2 rounded-xl border border-warning-border bg-warning p-3 text-warning-foreground"

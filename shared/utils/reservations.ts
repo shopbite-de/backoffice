@@ -46,6 +46,13 @@ export const seatsLabel = ({ minPeople, maxPeople }: { minPeople: number; maxPeo
 /** "19:00 Uhr", "02:15 Uhr (nach Mitternacht, Sommerzeit)" */
 export const timeOf = ({ time, timeNote }: Pick<Reservation, "time" | "timeNote">) =>
   `${time} Uhr${timeNote ? ` (${timeNote})` : ""}`;
+/** "Do.", and from a week on "Do. 14.1." */
+export function shortDay(day: string): string {
+  const at = new Date(`${day}T12:00:00Z`);
+  const name = `${at.toLocaleDateString("de-DE", { weekday: "short", timeZone: "UTC" }).replace(".", "")}.`;
+  const isNear = Math.abs(at.getTime() - Date.now()) < 6 * 864e5;
+  return isNear ? name : `${name} ${at.getUTCDate()}.${at.getUTCMonth() + 1}.`;
+}
 /** "1 Std. 30 Min." */
 export function minutesLabel(minutes: number): string {
   const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
