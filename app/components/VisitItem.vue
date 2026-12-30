@@ -34,6 +34,7 @@ const props = defineProps<{
 const emit = defineEmits<{ open: []; step: [step: ReservationStep] }>();
 const look = computed(() => lookOf(props.reservation));
 const EDGE = {
+  asked: "border-dashed border-booked-line bg-card",
   booked: "border-l-booked-line bg-card",
   seated: "border-l-seated-line bg-card",
   late: "border-l-late-line bg-late/60",
@@ -53,11 +54,14 @@ const button = computed(() => {
 });
 /** the time says it already for those who come later */
 const state = computed(() => {
-  const { phase, said, until, fromYesterday } = props.reservation;
+  const { phase, said, until, fromYesterday, request } = props.reservation;
+  if (request?.isNews) return request.answer!;
   const now = phase === "seated" ? `bis ${until}` : phase === "expected" && !isSoon.value ? "" : said;
   return `${fromYesterday ? "Von gestern. " : ""}${now}`;
 });
 const isDone = computed(() => isFinished(props.reservation));
+/** the guest has cancelled in the shop: it stands where the guests would come, until then */
+const isNews = computed(() => !!props.reservation.request?.isNews);
 </script>
 
 <template>
@@ -75,7 +79,7 @@ const isDone = computed(() => isFinished(props.reservation));
       <span class="flex flex-col" :class="button && 'pr-[5.375rem] @min-[20.5rem]:pr-29'">
         <span
           class="text-[1.0625rem] leading-5.5 wrap-anywhere"
-          :class="isDone ? 'text-muted-foreground' : 'font-semibold'"
+          :class="[isDone ? 'text-muted-foreground' : 'font-semibold', isNews && 'line-through']"
           >{{ guestName(reservation) }}</span
         >
         <span class="text-muted-foreground"
@@ -85,7 +89,13 @@ const isDone = computed(() => isFinished(props.reservation));
         <span
           v-if="state"
           :class="
-            look === 'late' ? 'font-semibold text-late-foreground' : isDone ? 'text-muted-foreground' : 'font-medium'
+            look === 'late'
+              ? 'font-semibold text-late-foreground'
+              : isNews
+                ? 'font-semibold'
+                : isDone
+                  ? 'text-muted-foreground'
+                  : 'font-medium'
           "
           class="relative"
           ><span :class="failed && 'invisible'">{{ state }}</span

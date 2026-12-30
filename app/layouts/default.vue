@@ -21,6 +21,7 @@ const guard = useLeaveGuard();
 /** counts the questions: the select shows the present branch again meanwhile */
 const asked = ref(0);
 function pickBranch(id: string) {
+  void unsent.value?.();
   if (guard.value?.(() => void switchTo(id))) asked.value++;
   else void switchTo(id);
 }
@@ -39,6 +40,11 @@ const LINKS: { to: string; label: string; short: string; icon: typeof Clock; cap
 // the role decides which areas a person sees (Shopware enforces it on top)
 const { mode: reservationMode } = useReservationMode();
 useReservationModeReads();
+useTableRequestReads();
+const { count: waiting } = useTableRequests();
+const unsent = useUnsent();
+/** requests of guests that nobody has answered yet */
+const countOf = (to: string) => (to === "/reservierungen" ? waiting.value : 0);
 const links = computed(() =>
   LINKS.filter(
     (l) =>
@@ -66,6 +72,7 @@ watch(
 const thisLogin = useThisLogin();
 async function logout() {
   const sameLogin = thisLogin();
+  await unsent.value?.();
   await $fetch("/api/auth/logout", { method: "POST" });
   // tapped twice: the second answer may come when somebody else is logged in
   if (sameLogin()) await endSession();
@@ -179,8 +186,11 @@ function decide(id: string) {
               :class="{ 'bg-accent font-semibold text-accent-foreground': isActive(link.to) }"
               :aria-current="isActive(link.to) ? 'page' : undefined"
             >
-              <component :is="link.icon" class="size-6" aria-hidden="true" />{{ link.short
-              }}<span class="sr-only">{{ link.short === link.label ? "" : ` (${link.label})` }}</span>
+              <span class="relative"
+                ><component :is="link.icon" class="size-6" aria-hidden="true" /><NavCount
+                  :count="countOf(link.to)"
+                  class="absolute -top-2 left-3.5" /></span
+              >{{ link.short }}<span class="sr-only">{{ link.short === link.label ? "" : ` (${link.label})` }}</span>
             </NuxtLink>
           </li>
         </ul>
@@ -240,7 +250,8 @@ function decide(id: string) {
                 :class="{ 'bg-accent text-accent-foreground': isActive(link.to) }"
                 :aria-current="isActive(link.to) ? 'page' : undefined"
               >
-                <component :is="link.icon" class="size-5" aria-hidden="true" />{{ link.label }}
+                <component :is="link.icon" class="size-5" aria-hidden="true" />{{ link.label
+                }}<NavCount :count="countOf(link.to)" class="ml-auto" />
               </NuxtLink>
             </li>
           </ul>
@@ -316,8 +327,11 @@ function decide(id: string) {
             :class="{ 'text-primary': isActive(link.to) }"
             :aria-current="isActive(link.to) ? 'page' : undefined"
           >
-            <component :is="link.icon" class="size-6" aria-hidden="true" />{{ link.short
-            }}<span class="sr-only">{{ link.short === link.label ? "" : ` (${link.label})` }}</span>
+            <span class="relative"
+              ><component :is="link.icon" class="size-6" aria-hidden="true" /><NavCount
+                :count="countOf(link.to)"
+                class="absolute -top-2 left-3.5" /></span
+            >{{ link.short }}<span class="sr-only">{{ link.short === link.label ? "" : ` (${link.label})` }}</span>
           </NuxtLink>
         </li>
       </ul>

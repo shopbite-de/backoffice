@@ -3,7 +3,11 @@ import { ChevronDown } from "@lucide/vue";
 import type { Reservation, ReservationDay, ReservationStep } from "#shared/types/backoffice";
 import type { FailedStep } from "~/composables/useReservationDay";
 
-/** The guests of a day in the order of time: today who comes next and who is there, else noon and evening. */
+/**
+ * The guests of a day in the order of time: today who comes next and who is there, else noon and evening. A request that
+ * waits for an answer has a list of its own (`RequestList`). One that the guest has cancelled in the shop stands where
+ * the guests would come, until then, so that the staff notices.
+ */
 const props = defineProps<{
   day: ReservationDay;
   isBlocked: (id: string) => boolean;
@@ -15,10 +19,10 @@ const emit = defineEmits<{ open: [r: Reservation]; step: [r: Reservation, step: 
 // the page measures what has moved, also when only the list was drawn anew
 onUpdated(() => emit("rendered"));
 
-const people = (list: Reservation[]) => personsLabel(list.reduce((sum, r) => sum + r.people, 0));
+const people = (list: Reservation[]) => personsLabel(list.filter(isBooked).reduce((sum, r) => sum + r.people, 0));
 const isHere = (r: Reservation) => r.phase === "seated" || r.phase === "over";
 const sections = computed(() => {
-  const open = props.day.reservations.filter((r) => !isFinished(r));
+  const open = props.day.reservations.filter((r) => (!isFinished(r) && !awaitsAnswer(r)) || r.request?.isNews);
   if (props.day.isToday)
     return [
       { title: "Als Nächstes", list: open.filter((r) => !isHere(r)) },
@@ -40,7 +44,7 @@ const sections = computed(() => {
 const first = computed(
   () => props.day.reservations.find((r) => ["due", "late"].includes(r.phase) && r.steps[0] === "seat")?.id,
 );
-const finished = computed(() => props.day.reservations.filter(isFinished));
+const finished = computed(() => props.day.reservations.filter((r) => isFinished(r) && !r.request?.isNews));
 </script>
 
 <template>

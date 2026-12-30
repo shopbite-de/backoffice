@@ -19,7 +19,14 @@ export function useBackofficeApi() {
       timeout,
       branch,
       ...options
-    }: { method?: string; body?: unknown; query?: Record<string, unknown>; timeout?: number; branch?: string } = {},
+    }: {
+      method?: string;
+      body?: unknown;
+      query?: Record<string, unknown>;
+      timeout?: number;
+      branch?: string;
+      keepalive?: boolean;
+    } = {},
   ) => {
     // not ofetch's own timeout: that one ends neither its repeated read nor a body that stops half way
     const limit = new AbortController();
@@ -72,7 +79,7 @@ export async function endSession() {
   useAuthState().value = { loggedIn: false };
   useEndedSessions().value++;
   // a save still on its way reports to the old state, which nobody shows any more
-  clearNuxtState(["ordering-saves", "preorder-saves"]);
+  clearNuxtState(["ordering-saves", "preorder-saves", "table-requests"]);
   useStorefrontStale().value = false;
   const { picked, elsewhere, error } = useBranch();
   picked.value = null;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { LogIn, LogOut, Phone, StickyNote, TriangleAlert } from "@lucide/vue";
+import { Check, LogIn, LogOut, Phone, StickyNote, TriangleAlert } from "@lucide/vue";
 import type { Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { SaveState } from "~/composables/useSaveState";
 
@@ -13,12 +13,26 @@ const props = defineProps<{
   /** the same of the guests who still sit at the table */
   blocker: { blocked: boolean; note: SaveState | null; sending: ReservationStep | null };
 }>();
+
+const day = computed(() => {
+  const { request } = props.reservation;
+  // it is opened from the list of requests as well, whatever day the page shows
+  return request && (asks.value || request.day !== "Heute") ? request.day : null;
+});
+/** a request that waits, and what became of one: the guest reads it only in the shop */
+const asks = computed(() => awaitsAnswer(props.reservation));
+const online = computed(() => {
+  const { request, phase } = props.reservation;
+  if (!request) return "";
+  if (asks.value) return "Ihre Antwort steht auf der Seite des Gastes im Shop. Eine Mail bekommt er nicht.";
+  return phase === "expected" && request.answer ? `Im Shop angefragt. ${answerOf(request)}.` : "Im Shop angefragt.";
+});
 const emit = defineEmits<{ close: []; step: [step: ReservationStep]; free: [id: string] }>();
 const frame = useTemplateRef<{ focus: () => void }>("frame");
 const name = useTemplateRef<HTMLElement>("name");
 defineExpose({ focus: () => name.value?.focus({ preventScroll: true }), isTyped: () => false });
 
-const LARGE: ReservationStep[] = ["seat", "free", "restore", "resume"];
+const LARGE: ReservationStep[] = ["confirm", "seat", "free", "restore", "resume"];
 /** the likely one, as in the lists; who is late past the end has two that are as likely */
 const main = computed(() => props.reservation.steps.find((s) => LARGE.includes(s)));
 const others = computed(() => props.reservation.steps.filter((s) => s !== main.value));
@@ -53,7 +67,8 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
               <dt class="sr-only">Zeit</dt>
               <dd class="text-xl leading-tight font-semibold">{{ reservation.time }}</dd>
               <dd class="text-sm text-muted-foreground">
-                bis {{ reservation.until }}<template v-if="reservation.timeNote">, {{ reservation.timeNote }}</template>
+                <template v-if="day">{{ day }}, </template>bis {{ reservation.until
+                }}<template v-if="reservation.timeNote">, {{ reservation.timeNote }}</template>
               </dd>
             </div>
             <div>
@@ -72,6 +87,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
           <p v-if="reservation.note" class="flex items-start gap-2 text-base wrap-anywhere">
             <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
           </p>
+          <p v-if="online" class="text-sm text-muted-foreground">{{ online }}</p>
         </div>
         <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column, and beside them right after the name where the column is low (upright tablets) -->
         <div class="space-y-2 empty:hidden md:order-last @xl:order-none @xl:row-start-2 @xl:col-start-1">
@@ -97,15 +113,17 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
         <div class="flex flex-wrap content-start gap-2 @xl:col-start-2 @xl:row-span-4 @xl:row-start-1">
           <Button
             v-if="main"
-            :variant="main === 'seat' || main === 'free' ? 'go' : 'outline'"
+            :variant="main === 'confirm' || main === 'seat' || main === 'free' ? 'go' : 'outline'"
             size="touch"
             class="h-13 w-full text-lg"
             :aria-disabled="blocked"
             @click="tap(main)"
-            ><LogIn v-if="main === 'seat'" aria-hidden="true" /><LogOut
-              v-else-if="main === 'free'"
+            ><Check v-if="main === 'confirm'" aria-hidden="true" /><LogIn
+              v-else-if="main === 'seat'"
               aria-hidden="true"
-            />{{ sending === main ? "Speichert…" : stepLabel(main, reservation.phase) }}</Button
+            /><LogOut v-else-if="main === 'free'" aria-hidden="true" />{{
+              sending === main ? "Speichert…" : stepLabel(main, reservation.phase)
+            }}</Button
           >
           <Button
             v-if="reservation.phone"
@@ -124,7 +142,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             variant="outline"
             size="touch"
             class="flex-auto px-3 font-medium"
-            :class="{ 'text-destructive': step === 'cancel' }"
+            :class="{ 'text-destructive': step === 'cancel' || step === 'decline' }"
             :aria-disabled="blocked"
             @click="tap(step)"
             >{{ sending === step ? "Speichert…" : stepLabel(step, reservation.phase) }}</Button

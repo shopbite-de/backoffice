@@ -5,7 +5,7 @@ import type { LateAnswer } from "~/composables/useReservationMode";
 
 /**
  * Only another table, for a step whose own one is taken: guests who sit down now, or who come back after a step was
- * taken back. Answers as in the table for a change (`VisitForm`).
+ * taken back, or a request whose table is no longer held. Answers as in the table for a change (`VisitForm`).
  *
  * | the refusal, for the table they had        | says                | chosen at first                    |
  * | ------------------------------------------ | ------------------- | ---------------------------------- |
@@ -45,7 +45,7 @@ const why = !own.length
   ? "Den bisherigen Tisch gibt es nicht mehr."
   : isSmall
     ? `${tablesLabel(own)} ${own.length > 1 ? "haben" : "hat"} nur ${seats} Plätze.`
-    : `${tablesLabel(own)} ${own.length > 1 ? "sind" : "ist"} gerade nicht frei.`;
+    : `${tablesLabel(own)} ${own.length > 1 ? "sind" : "ist"} ${step === "confirm" ? "zu dieser Zeit nicht mehr" : "gerade nicht"} frei.`;
 
 const error = ref<string | null>(null);
 let isClosed = false;
@@ -100,10 +100,18 @@ async function save() {
     <PanelFrame ref="frame" title="An welchen Tisch?" @close="emit('close')">
       <div class="space-y-3.5">
         <p class="text-base">
-          <strong class="font-semibold">{{ guestName(reservation) }}, {{ personsLabel(reservation.people) }}.</strong>
+          <strong class="font-semibold"
+            >{{ guestName(reservation) }},
+            <template v-if="step === 'confirm'">{{ reservation.request?.day }} {{ reservation.time }}, </template>
+            {{ personsLabel(reservation.people) }}.</strong
+          >
           {{ why }}
         </p>
+        <p v-if="step === 'confirm' && !free.tables.length" class="text-base">
+          Es ist auch kein anderer Tisch frei. Bitte rufen Sie den Gast an oder lehnen Sie die Anfrage ab.
+        </p>
         <VisitTable
+          v-else
           :choice="choice"
           :people="reservation.people"
           :time="null"
@@ -115,9 +123,22 @@ async function save() {
       </div>
       <template #foot>
         <div ref="box" tabindex="-1" class="outline-none empty:hidden"><ErrorAlert :message="error" /></div>
-        <Button type="submit" size="touch" class="h-13 w-full text-lg" :aria-disabled="sending">{{
-          sending ? "Speichert…" : step === "seat" ? "Hier sitzen sie" : "Diesen Tisch nehmen"
-        }}</Button>
+        <Button
+          v-if="step !== 'confirm' || free.tables.length"
+          type="submit"
+          size="touch"
+          class="h-13 w-full text-lg"
+          :aria-disabled="sending"
+          >{{
+            sending
+              ? "Speichert…"
+              : step === "seat"
+                ? "Hier sitzen sie"
+                : step === "confirm"
+                  ? "Mit diesem Tisch zusagen"
+                  : "Diesen Tisch nehmen"
+          }}</Button
+        >
       </template>
     </PanelFrame>
   </form>

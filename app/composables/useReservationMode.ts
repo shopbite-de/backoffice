@@ -11,31 +11,47 @@ import { FetchError } from "ofetch";
 const RETRY_MS = 30_000;
 const FRESH_MS = 5 * 60_000;
 
+type RequestMode = "on" | "off" | "missing";
+
 /**
  * Whether the shown branch keeps a reservation book, for the navigation. Asked by the layout and told by the pages.
  *
  * | known of the branch       | staff sees      | the management sees                      | asked again             |
  * | ------------------------- | --------------- | ---------------------------------------- | ----------------------- |
  * | nothing yet, or it failed | nothing         | nothing                                  | every 30 s              |
- * | missing (older plugin)    | nothing         | nothing                                  | with a page, every 5 min |
+ * | missing (older plugin)    | nothing         | nothing                                  | every 5 min             |
  * | off                       | nothing         | the settings, with what is set up rarely | the same                |
  * | book                      | "Reservierungen" | "Reservierungen"                        | the same                |
+ *
+ * `requests`: whether guests can ask for a table in the shop, `missing` when the plugin does not know that.
  *
  * A read that fails later changes nothing. An answer for the branch shown before is dropped.
  */
 export function useReservationMode() {
-  const known = useState<{ branch: string; mode: ReservationMode; overdue: boolean; at: number } | null>(
-    "reservation-mode",
-    () => null,
-  );
+  const known = useState<{
+    branch: string;
+    mode: ReservationMode;
+    overdue: boolean;
+    requests: RequestMode;
+    at: number;
+  } | null>("reservation-mode", () => null);
   const { current } = useBranch();
   const mode = computed(() => (known.value?.branch === current.value ? known.value.mode : null));
-  const put = (branch: string, next: ReservationMode, overdue = !!mode.value && known.value!.overdue) => {
-    if (branch === current.value) known.value = { branch, mode: next, overdue, at: Date.now() };
+  const requests = computed(() => (mode.value === "book" ? known.value!.requests : "missing"));
+  /** `settings`: read just now; the page of a day only knows the mode */
+  const put = (branch: string, next: ReservationMode, settings?: ReservationSettings) => {
+    if (branch !== current.value) return;
+    known.value = {
+      branch,
+      mode: next,
+      overdue: settings?.deletionOverdue ?? (!!mode.value && known.value!.overdue),
+      requests: settings ? (settings.online ? (settings.online.isOn ? "on" : "off") : "missing") : requests.value,
+      at: Date.now(),
+    };
   };
   /** old reservations are not deleted, though they should be */
   const isOverdue = computed(() => !!mode.value && known.value!.overdue);
-  return { mode, isOverdue, put, isFresh: () => !!mode.value && Date.now() - known.value!.at < FRESH_MS };
+  return { mode, requests, isOverdue, put, isFresh: () => !!mode.value && Date.now() - known.value!.at < FRESH_MS };
 }
 
 /** A refusal for a table, with where to go on: the message stands at the button, the tables above it. */
@@ -49,8 +65,8 @@ export function useReservationModeReads() {
   const api = useBackofficeApi();
   const session = useAuthState();
   const route = useRoute();
-  const { current, shown } = useBranch();
-  const { mode, put, isFresh } = useReservationMode();
+  const { shown } = useBranch();
+  const { put, isFresh } = useReservationMode();
   const mayAsk = computed(() => session.value?.loggedIn && session.value.capabilities.includes("reservations"));
   let running = "";
 
@@ -59,11 +75,8 @@ export function useReservationModeReads() {
     if (!mayAsk.value || !branch || running === branch || isFresh()) return;
     running = branch;
     try {
-      const { mode: next, deletionOverdue } = await api<ReservationSettings>("/api/reservations/settings", {
-        branch,
-        timeout: RETRY_MS,
-      });
-      put(branch, next, deletionOverdue);
+      const settings = await api<ReservationSettings>("/api/reservations/settings", { branch, timeout: RETRY_MS });
+      put(branch, settings.mode, settings);
     } catch {
       // nothing in the navigation depends on it any more than before
     } finally {
@@ -71,7 +84,7 @@ export function useReservationModeReads() {
     }
   }
   watch([shown, mayAsk, () => route.path], read, { immediate: true });
-  const timer = setInterval(() => !mode.value && current.value && void read(), RETRY_MS);
+  const timer = setInterval(() => void read(), RETRY_MS);
   onScopeDispose(() => clearInterval(timer));
 }
 

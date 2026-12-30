@@ -19,7 +19,7 @@ const [weekday, date] = [
 ];
 const isLong = computed(() => (props.day?.label.length ?? 0) > 20);
 const count = computed(() => {
-  const open = props.day?.reservations.filter((r) => !["noShow", "cancelled"].includes(r.phase)) ?? [];
+  const open = props.day?.reservations.filter(isBooked) ?? [];
   if (!open.length) return "";
   const people = personsLabel(open.reduce((sum, r) => sum + r.people, 0));
   return `${open.length === 1 ? "1 Reservierung" : `${open.length} Reservierungen`}, ${people}`;

@@ -94,7 +94,10 @@ function saveLeadTime(method: ShippingMethodLeadTime, minutes: number) {
 }
 
 // chime, vibration and the count on the app icon when a new order comes in, or one for another day is due
-const { newOrders, soundOn, needsTap } = useNewOrderAlert(orders);
+const bell = useBell();
+const { newOrders, soundOn, needsTap } = useNewOrderAlert(orders, bell);
+// and when a guest asks for a table; the number is at "Reservierungen" in the navigation
+useNewRequestAlert(bell);
 useHead({ title: () => (newOrders.value ? `(${newOrders.value}) Heute` : "Heute") });
 // kitchen tablet: the screen stays on while "Heute" is open (per device, on by default on tablets)
 const { supported: canKeepAwake, enabled: keepAwake } = useScreenAwake();

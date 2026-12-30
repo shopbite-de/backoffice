@@ -44,7 +44,6 @@ export interface VisitPreview {
 const SHORT = 45;
 /** minutes behind a short bar that are worth it for its text to leave the bar */
 const ROOM = 60;
-const PHASES_OFF: Reservation["phase"][] = ["noShow", "cancelled"];
 /** Nobody comes for less, and a finger does not hit it. */
 const SHORTEST_GAP = 30;
 const HALF_HOUR = 30;
@@ -56,13 +55,15 @@ const HALF_HOUR = 30;
  * | --------------------------- | ------------------------------------------------------------------------------------- |
  * | a visit                     | from its start to its end; the plugin never gives a table away twice                  |
  * | guests who stay longer      | to its planned end; behind it hatched until now (`stays`), below whoever is next      |
- * | not come, cancelled         | nothing, the table is free                                                            |
+ * | a request that waits        | the same, in a look of its own: it holds the table                                    |
+ * | not come, cancelled,        | nothing, the table is free                                                            |
+ * | declined, not answered      |                                                                                       |
  * | nothing, ahead of now       | a gap, when a visit can begin in it and it is half an hour or longer                  |
  * | nothing, in the past        | nothing                                                                               |
  */
 export function rowOf(table: DayTable, reservations: Reservation[], view: PlanView, now: PlanMinute | null): RowItem[] {
   const visits = reservations
-    .filter((r) => !PHASES_OFF.includes(r.phase) && r.tables.some((t) => t.id === table.id))
+    .filter((r) => takesTable(r) && r.tables.some((t) => t.id === table.id))
     .filter((r) => r.from < view.to && Math.max(r.to, r.stays ?? 0) > view.from)
     .sort((a, b) => a.from - b.from);
   const items: RowItem[] = [];
@@ -103,16 +104,20 @@ export const stopsOf = ({ slots }: Pick<Gap, "slots">) =>
   slots.filter((s, i) => i === 0 || (s.at - slots[0]!.at >= HALF_HOUR / 2 && /:[03]0$/.test(s.label)));
 
 /** How a reservation looks: never the colour alone, `said` or an icon says the same. */
-export type Look = "booked" | "seated" | "late" | "past";
-export const lookOf = ({ phase }: Pick<Reservation, "phase">): Look =>
-  phase === "seated" || phase === "over"
-    ? "seated"
-    : phase === "late" || phase === "missed"
-      ? "late"
-      : isFinished({ phase } as Reservation)
-        ? "past"
-        : "booked";
+export type Look = "asked" | "booked" | "seated" | "late" | "past";
+export const lookOf = ({ phase, steps }: Pick<Reservation, "phase" | "steps">): Look =>
+  phase === "asked" || awaitsAnswer({ phase, steps })
+    ? "asked"
+    : phase === "seated" || phase === "over"
+      ? "seated"
+      : phase === "late" || phase === "missed"
+        ? "late"
+        : isFinished({ phase, steps })
+          ? "past"
+          : "booked";
 export const LOOKS: Record<Look, string> = {
+  // not filled yet: nobody has said yes
+  asked: "border-dashed border-booked-line bg-card",
   booked: "border-booked-line bg-booked",
   seated: "border-seated-line bg-seated",
   late: "border-late-line bg-late",

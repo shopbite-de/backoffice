@@ -81,7 +81,10 @@ export function useBranchApi() {
   const api = useBackofficeApi();
   const { current, shown } = useBranch();
   const branch = current.value;
-  return async <T>(url: string, options: { method?: string; body?: unknown; timeout?: number } = {}) => {
+  return async <T>(
+    url: string,
+    options: { method?: string; body?: unknown; timeout?: number; keepalive?: boolean } = {},
+  ) => {
     if (options.method && shown.value !== branch) throw new BranchSwitching();
     return api<T>(url, { ...options, branch });
   };
