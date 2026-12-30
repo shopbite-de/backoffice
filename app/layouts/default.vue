@@ -43,14 +43,9 @@ useReservationModeReads();
 useTableRequestReads();
 const { count: waiting } = useTableRequests();
 const unsent = useUnsent();
-const { failure: declineFailure } = useDeclineReport();
+const { failures: declineFailures } = useDeclineReport();
 // the next person has nothing to do with it
-watch(auth, (now, before) => now && !before && (declineFailure.value = null));
-const declineFailedIn = computed(() => {
-  const channels = auth.value?.channels ?? [];
-  const { branch } = declineFailure.value ?? {};
-  return branch === auth.value?.channelId ? undefined : channels.find((c) => c.id === branch)?.name;
-});
+watch(auth, (now, before) => now && !before && (declineFailures.value = []));
 /** requests of guests that nobody has answered yet */
 const countOf = (to: string) => (to === "/reservierungen" ? waiting.value : 0);
 const links = computed(() =>
@@ -288,6 +283,12 @@ function decide(id: string) {
           : 'mx-auto w-full max-w-4xl px-4 pt-6 pb-[calc(var(--nav-bottom)+1.5rem)] md:px-8 md:py-8'
       "
     >
+      <!-- the room of the report, which lies over the top of the screen; on phones the bar with the name is there -->
+      <div
+        v-if="declineFailures.length"
+        class="shrink-0"
+        :class="auth ? 'h-[calc(var(--report,0px)-3.5rem)] md:h-[var(--report,0px)]' : 'h-[var(--report,0px)]'"
+      />
       <OfflineNotice class="mb-4 rounded-lg" />
       <ErrorAlert class="mb-4" :message="switchError" />
       <Alert
@@ -310,33 +311,6 @@ function decide(id: string) {
           </div>
         </AlertDescription>
       </Alert>
-      <Alert v-if="declineFailure" role="alert" class="mb-4 border-warning-border bg-warning text-warning-foreground">
-        <TriangleAlert aria-hidden="true" />
-        <AlertTitle class="wrap-anywhere"
-          >{{
-            declineFailure.kind === "refused"
-              ? "Eine Tischanfrage wurde nicht abgelehnt"
-              : "Eine Tischanfrage wurde vielleicht nicht abgelehnt"
-          }}<template v-if="declineFailedIn"> („{{ declineFailedIn }}“)</template></AlertTitle
-        >
-        <AlertDescription class="text-warning-foreground">
-          <p>Bitte bei den Anfragen nachsehen, wie sie jetzt steht.</p>
-          <div class="mt-3 flex flex-wrap gap-2">
-            <Button
-              v-if="auth && !declineFailedIn && route.path !== '/reservierungen'"
-              size="lg"
-              :class="CHOICE"
-              as-child
-              ><NuxtLink to="/reservierungen" class="no-underline!" @click="declineFailure = null"
-                >Zu den Reservierungen</NuxtLink
-              ></Button
-            >
-            <Button size="lg" variant="outline" :class="[CHOICE, 'text-foreground']" @click="declineFailure = null"
-              >Verstanden</Button
-            >
-          </div>
-        </AlertDescription>
-      </Alert>
       <Alert v-if="stale" role="status" class="mb-4 border-warning-border bg-warning text-warning-foreground">
         <TriangleAlert aria-hidden="true" />
         <AlertTitle>Gespeichert, im Shop eventuell erst später sichtbar</AlertTitle>
@@ -347,6 +321,8 @@ function decide(id: string) {
       </Alert>
       <slot />
     </main>
+
+    <DeclineFailure />
 
     <!-- phones: the areas within reach of the thumb -->
     <nav

@@ -160,6 +160,8 @@ useHead({ title: () => (waitingCount.value ? `(${waitingCount.value}) Reservieru
 const tabs = computed(() => {
   const open = data.value?.reservations.filter((r) => !isFinished(r) && isBooked(r)).length ?? 0;
   const free = data.value?.rooms.flatMap((r) => r.tables).filter((t) => t.now?.use === "free").length ?? 0;
+  // nobody knows of any, and nobody knows that there is none
+  const isUnknown = isWithoutRequests.value && !waitingCount.value;
   return [
     { value: "guests", label: "Gäste", count: open },
     ...(isWide.value
@@ -172,7 +174,14 @@ const tabs = computed(() => {
           },
         ]),
     ...(hasRequests.value
-      ? [{ value: "requests", label: "Anfragen", count: waitingCount.value, isLoud: waitingCount.value > 0 }]
+      ? [
+          {
+            value: "requests",
+            label: "Anfragen",
+            count: isUnknown ? undefined : waitingCount.value,
+            isLoud: waitingCount.value > 0,
+          },
+        ]
       : []),
   ];
 });
@@ -451,17 +460,17 @@ function undoOf(before: ReservationStep, now: Reservation): Undo | undefined {
 }
 
 /* "Ablehnen" waits for a moment, because it cannot be taken back: useDecline */
-const decline = useDecline(
-  (reservation) => step(reservation, "decline", {}, "undo"),
-  (reservation, result) => {
-    const isUnknown = result.kind === "unknown";
-    const why = isUnknown ? note(reservation.id)?.message : errorMessage((result as { error?: unknown }).error);
-    void say(`${shortName(reservation)}: ${why}`, {
-      kind: "error",
-      ...(isUnknown && { about: reservation.id }),
-    });
-  },
-);
+const decline = useDecline((reservation) => step(reservation, "decline", {}, "undo"));
+/* What did not work the layout says, and this page adds who it was. */
+const { describe } = useDeclineReport();
+const describeRequest = (id: string) => {
+  const { answered = [], reservations = [] } = data.value ?? {};
+  const now = [...requests.value, ...answered, ...reservations].find((r) => r.id === id);
+  if (!now) return null;
+  return [`${shortName(now)}, ${whenOf(now)}`, answerOf(now.request)].filter(Boolean).join(": ");
+};
+describe.value = describeRequest;
+onScopeDispose(() => describe.value === describeRequest && (describe.value = null));
 const declineNotice = computed<Notice | null>(() => {
   const now = decline.waiting.value;
   return now && { kind: "done", message: `${shortName(now)} wird abgelehnt`, canUndo: true };
@@ -480,9 +489,7 @@ watch(data, () => {
   const asked = decline.waiting.value;
   const now = asked && requests.value.find((r) => r.id === asked.id);
   if (!now || now.revision === asked.revision) return;
-  decline.drop();
-  const what = answerOf(now.request) || "Die Anfrage wurde gerade geändert, bitte noch einmal entscheiden";
-  void say(`${shortName(now)}: Nicht abgelehnt. ${what}.`, { kind: "error" });
+  decline.fail();
 });
 function declineSoon(reservation: Reservation) {
   if (isBlocked(reservation.id)) return;
@@ -887,6 +894,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               :blocked="isBlocked(opened.id)"
               :note="note(opened.id)"
               :sending="sending(opened.id)"
+              :failed="failed(opened.id)"
               :declining="isDecliningOpen"
               :blocker="blocker"
               @close="dismiss"
@@ -999,7 +1007,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
       <!-- phones: over the name of the restaurant, where no step is tapped. The buttons below keep their place -->
       <div
         v-if="!isWide"
-        class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 space-y-1 p-1 *:pointer-events-auto"
+        class="pointer-events-none fixed inset-x-0 top-[max(env(safe-area-inset-top),var(--report,0px))] z-40 space-y-1 p-1 *:pointer-events-auto"
       >
         <DayNotice
           ref="declineLine"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { Check, LogIn, LogOut, Phone, StickyNote, TriangleAlert, Undo2 } from "@lucide/vue";
 import type { Reservation, ReservationStep } from "#shared/types/backoffice";
+import type { FailedStep } from "~/composables/useReservationDay";
 import type { SaveState } from "~/composables/useSaveState";
 
 /** One reservation with everything that is known, and every step that is possible now. */
@@ -10,6 +11,8 @@ const props = defineProps<{
   /** what went wrong with the last step */
   note: SaveState | null;
   sending: ReservationStep | null;
+  /** only its button says so and stands out, the others keep their words */
+  failed?: FailedStep;
   /** a "no" that was tapped and is not sent yet (`useDecline`) */
   declining?: boolean;
   /** the same of the guests who still sit at the table */
@@ -38,8 +41,22 @@ defineExpose({ focus: () => name.value?.focus({ preventScroll: true }), isTyped:
 const LARGE: ReservationStep[] = ["confirm", "seat", "free", "restore", "resume"];
 /** the likely one, as in the lists; who is late past the end has two that are as likely */
 const main = computed(() => (props.declining ? undefined : props.reservation.steps.find((s) => LARGE.includes(s))));
-const others = computed(() => (props.declining ? [] : props.reservation.steps.filter((s) => s !== main.value)));
+/** a "no" that did not work is as large and next to it: else "Zusagen" would be the only thing to tap */
+const retry = computed(() => (props.failed?.step === "decline" && !props.declining ? "decline" : undefined));
+const others = computed(() =>
+  props.declining ? [] : props.reservation.steps.filter((s) => s !== main.value && s !== retry.value),
+);
 const tap = (step: ReservationStep) => props.blocked || emit("step", step);
+const AGAIN: Partial<Record<ReservationStep, string>> = {
+  confirm: "Noch einmal zusagen",
+  decline: "Noch einmal ablehnen",
+};
+function wordsOf(step: ReservationStep) {
+  if (props.sending === step) return "Speichert…";
+  const again = props.failed?.step === step && AGAIN[step];
+  if (!again) return stepLabel(step, props.reservation.phase);
+  return props.failed!.kind === "unsure" ? "Wird geprüft…" : again;
+}
 const said = computed(() => {
   const { said, dayLabel, fromYesterday } = props.reservation;
   if (props.declining) return "Wird abgelehnt";
@@ -97,7 +114,11 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
           <p v-if="online" class="text-sm text-muted-foreground">{{ online }}</p>
         </div>
         <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column, and beside them right after the name where the column is low (upright tablets) -->
-        <div class="space-y-2 empty:hidden md:order-last @xl:order-none @xl:row-start-2 @xl:col-start-1">
+        <!-- a "no" failed before this was opened: its message is above them at once, where it is seen without scrolling -->
+        <div
+          class="space-y-2 empty:hidden @xl:order-none @xl:row-start-2 @xl:col-start-1"
+          :class="!retry && 'md:order-last'"
+        >
           <div
             v-if="reservation.blockedBy"
             class="space-y-2 rounded-xl border border-warning-border bg-warning p-3 text-warning-foreground @xl:space-y-1.5 @xl:p-2.5"
@@ -131,9 +152,16 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             ><Check v-if="main === 'confirm'" aria-hidden="true" /><LogIn
               v-else-if="main === 'seat'"
               aria-hidden="true"
-            /><LogOut v-else-if="main === 'free'" aria-hidden="true" />{{
-              sending === main ? "Speichert…" : stepLabel(main, reservation.phase)
-            }}</Button
+            /><LogOut v-else-if="main === 'free'" aria-hidden="true" />{{ wordsOf(main) }}</Button
+          >
+          <Button
+            v-if="retry && reservation.steps.includes(retry)"
+            variant="outline"
+            size="touch"
+            class="h-13 w-full border-destructive text-lg text-destructive"
+            :aria-disabled="blocked"
+            @click="tap(retry)"
+            >{{ wordsOf(retry) }}</Button
           >
           <Button
             v-if="reservation.phone"
@@ -155,7 +183,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             :class="{ 'text-destructive': step === 'cancel' || step === 'decline' }"
             :aria-disabled="blocked"
             @click="tap(step)"
-            >{{ sending === step ? "Speichert…" : stepLabel(step, reservation.phase) }}</Button
+            >{{ wordsOf(step) }}</Button
           >
         </div>
       </div>

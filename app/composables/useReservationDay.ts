@@ -6,7 +6,14 @@ const POLL_MS = 20_000;
 const TIMEOUT = 30_000;
 /** After a step the buttons mean something else at the same place: a second tap of a nervous finger must not count. */
 const SETTLE_MS = 800;
-const NOT_STORED = "Keine Antwort, es ist nicht gespeichert. Bitte noch einmal tippen.";
+/** the two answers to a request stand side by side: the message names the one that was tapped */
+const ANSWERS: Partial<Record<ReservationStep, string>> = { confirm: "die Zusage", decline: "die Absage" };
+const notStored = (step: ReservationStep | undefined) => {
+  const what = step && ANSWERS[step];
+  return what
+    ? `${what.replace("d", "D")} ist nicht gespeichert.`
+    : "Keine Antwort, es ist nicht gespeichert. Bitte noch einmal tippen.";
+};
 
 /** The last step may be stored (`unsure`), or is not; only its own button says so. */
 export type FailedStep = { step: ReservationStep; kind: "unsure" | "refused" } | null;
@@ -135,7 +142,7 @@ export function useReservationDay(
         for (const [id, revision] of unanswered) {
           if (notes.has(id) && all.some((r) => r.id === id && r.revision === revision)) {
             unsaved.set(id, revision);
-            notes.set(id, { kind: "error", message: NOT_STORED });
+            notes.set(id, { kind: "error", message: notStored(tried.get(id)) });
           } else notes.delete(id);
           settle(id);
         }
@@ -284,13 +291,17 @@ export function useReservationDay(
         show(refusal.reservation);
       }
       const message = isUnknown
-        ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, es wird gerade nachgesehen."
-        : errorMessage(error);
+        ? `Keine Antwort. Vielleicht ist ${ANSWERS[name] ?? "es"} trotzdem gespeichert, es wird gerade nachgesehen.`
+        : !refusal && ANSWERS[name]
+          ? `${notStored(name)} ${errorMessage(error)}`
+          : errorMessage(error);
       // a table is chosen in the form, which says why
       if (!isForm && refusal?.reason !== "taken") {
         notes.set(id, { kind: "error", message });
         if (!isUnknown && !refusal?.reservation) unsaved.set(id, revision);
       }
+      // opened meanwhile, its button grows there
+      if (name === "decline") settle(id);
       if (isUnknown) {
         steps++;
         unanswered.set(id, revision);
