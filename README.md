@@ -54,13 +54,19 @@ Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, 
 
 ## Reservierungen
 
-Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein, was am Telefon vereinbart wird, Gäste sehen davon nichts. Es braucht ein ShopBite-Plugin neuer als 1.18.0; mit einem älteren zeigt das Backoffice nichts davon. Deshalb zuerst das Plugin aktualisieren, dann das Backoffice.
+Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein, was am Telefon vereinbart wird, Gäste sehen davon nichts, solange Anfragen aus dem Shop nicht eingeschaltet sind. Es braucht ein ShopBite-Plugin neuer als 1.18.0; mit einem älteren zeigt das Backoffice nichts davon. Deshalb zuerst das Plugin aktualisieren, dann das Backoffice.
 
 1. Das Management öffnet im Menü „Reservierungen einrichten“ und schaltet das Buch für die Filiale ein.
 2. Danach kommen Räume und Tische, jeder Tisch mit „von … bis … Personen“.
 3. Unter „Einstellungen“ stehen, wie lange Gäste je nach Personenzahl bleiben und nach wie vielen Tagen ihre Daten gelöscht werden.
 
 Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute. Auf Tablet und Computer ist er ein Zeitplan: eine Zeile je Tisch, die Uhrzeit läuft nach rechts. Ein Tipp auf eine freie Stelle beginnt eine Reservierung mit Tisch und Uhrzeit, ein Tipp auf einen Balken öffnet sie. Daneben steht „Als Nächstes“ mit „Gäste sind da“ bei denen, die jetzt kommen. Auf dem Handy steht dieselbe Liste allein, die Tische sind einen Tipp entfernt. „Gäste jetzt setzen“ ist für Gäste ohne Reservierung. In der geöffneten Reservierung stehen die übrigen Schritte („Gäste sind weg“, „Nicht gekommen“, „Ändern“, „Stornieren“); „Rückgängig“ nimmt den letzten zurück. Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
+
+### Tischanfragen aus dem Shop
+
+Gäste können im Shop nach einem Tisch fragen, wenn das Management das unter „Reservierungen einrichten“ einschaltet. Es braucht ein ShopBite-Plugin, das Tischanfragen kennt; mit einem älteren zeigt das Backoffice nichts davon. Vorher muss jede Reservierung im Buch stehen, auch jede vom Telefon, sonst bekommt ein Gast einen vergebenen Tisch angeboten.
+
+Eine neue Anfrage klingelt auf „Heute“ und auf der Seite „Reservierungen“, die Zahl der offenen Anfragen steht auf jeder Seite im Menü. Unter „Anfragen“ stehen sie mit Tag, Uhrzeit, Personen, Telefon, Notiz, geplantem Tisch und der Zeit, bis zu der der Tisch gehalten wird, die dringendste oben. „Zusagen“ gilt sofort. „Ablehnen“ lässt sich 8 Sekunden lang mit „Rückgängig“ zurücknehmen, danach nicht mehr. Ist die Zeit vorbei, kann noch zugesagt werden, solange der Besuch nicht begonnen hat; ist der Tisch dann vergeben, bietet die Seite freie an. Gäste sehen die Antwort nur auf ihrer Seite im Shop, eine Mail bekommen sie nicht.
 
 ## Anmeldung mit Fingerabdruck oder Face ID
 
