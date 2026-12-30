@@ -665,9 +665,10 @@ describe("the bell", () => {
     beforeEach(() => {
       notes.mockClear();
       localStorage.clear();
-      const Audio = class {
+      const Audio = class extends EventTarget {
+        state = "suspended";
         currentTime = 0;
-        resume = async () => {};
+        resume = async () => void (this.state = "running");
         close = async () => {};
         createOscillator = node;
         createGain = node;
