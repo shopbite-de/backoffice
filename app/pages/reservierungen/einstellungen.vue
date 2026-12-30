@@ -87,7 +87,7 @@ const saveDurations = () =>
 <template>
   <div class="max-w-2xl space-y-6">
     <div class="space-y-1">
-      <Button v-if="data?.mode === 'book'" variant="ghost" class="-ml-2" as-child>
+      <Button v-if="data?.mode === 'book'" variant="ghost" size="touch-sm" class="-ml-3" as-child>
         <NuxtLink to="/reservierungen"><ArrowLeft aria-hidden="true" />Reservierungen</NuxtLink>
       </Button>
       <h1 class="text-2xl font-semibold">Reservierungen einrichten</h1>
@@ -114,7 +114,7 @@ const saveDurations = () =>
           <li>Räume und Tische eintragen</li>
           <li>Erste Reservierung eintragen</li>
         </ol>
-        <Button size="lg" class="w-full sm:w-auto" :aria-disabled="busy" @click="switchOn"
+        <Button size="touch" class="w-full sm:w-auto" :aria-disabled="busy" @click="switchOn"
           >Reservierungen einschalten</Button
         >
         <SaveStatus :state="saves.state('mode')" />
@@ -142,9 +142,9 @@ const saveDurations = () =>
       >
         <form class="space-y-4" @submit.prevent="saveDurations">
           <ul class="space-y-3">
-            <li v-for="(s, i) in steps" :key="i" class="flex flex-wrap items-center gap-2 text-base">
+            <li v-for="(s, i) in steps" :key="i" class="flex items-center gap-2 text-base">
               <template v-if="s.upToPeople !== null">
-                <Label :for="`bis-${i}`" class="w-8 font-normal">Bis</Label>
+                <Label :for="`bis-${i}`" class="w-7 text-base font-normal">Bis</Label>
                 <Input
                   :id="`bis-${i}`"
                   v-model="s.upToPeople"
@@ -153,29 +153,39 @@ const saveDurations = () =>
                   min="1"
                   max="500"
                   required
-                  class="w-20"
+                  class="h-11 w-12 bg-card text-base sm:w-20 md:text-base"
                 />
-                <span>Personen</span>
+                <span>Pers<span class="sm:hidden">.</span><span class="max-sm:sr-only">onen</span></span>
               </template>
               <span v-else>{{ steps.length > 1 ? "Größere Gruppen" : "Alle" }}</span>
               <span class="flex-1" />
               <Label :for="`dauer-${i}`" class="sr-only"
                 >Dauer {{ s.upToPeople === null ? "für größere Gruppen" : `bis ${s.upToPeople} Personen` }}</Label
               >
-              <NativeSelect :id="`dauer-${i}`" v-model="s.minutes" class="w-40">
+              <NativeSelect
+                :id="`dauer-${i}`"
+                v-model="s.minutes"
+                class="w-[9.25rem] sm:w-44 max-sm:[&_select]:pr-6 [&_select]:h-11 [&_select]:bg-card [&_select]:text-base"
+              >
                 <option v-for="m in minutesFor(s)" :key="m" :value="m">{{ minutesLabel(m) }}</option>
               </NativeSelect>
-              <Button v-if="s.upToPeople !== null" variant="ghost" size="icon" @click="steps.splice(i, 1)">
+              <Button
+                v-if="s.upToPeople !== null"
+                variant="ghost"
+                size="touch-icon"
+                class="max-sm:-mr-3"
+                @click="steps.splice(i, 1)"
+              >
                 <X aria-hidden="true" /><span class="sr-only">Stufe bis {{ s.upToPeople }} Personen entfernen</span>
               </Button>
-              <span v-else class="w-7 pointer-coarse:w-11" />
+              <span v-else class="w-11 max-sm:-mr-3" />
             </li>
           </ul>
-          <Button v-if="steps.length < 10" variant="outline" @click="addStep">
+          <Button v-if="steps.length < 10" variant="outline" size="touch-sm" @click="addStep">
             <Plus aria-hidden="true" />Stufe hinzufügen
           </Button>
           <div class="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="lg">Dauer speichern</Button>
+            <Button type="submit" size="touch">Dauer speichern</Button>
             <SaveStatus :state="saves.state('durations')" />
           </div>
         </form>
@@ -187,8 +197,17 @@ const saveDurations = () =>
       >
         <form class="space-y-4" @submit.prevent="save('days', { deleteAfterDays: Number(days) }, 'Gespeichert')">
           <div class="flex items-center gap-2 text-base">
-            <Label for="tage" class="font-normal">Nach</Label>
-            <Input id="tage" v-model="days" type="number" inputmode="numeric" min="1" max="365" required class="w-20" />
+            <Label for="tage" class="text-base font-normal">Nach</Label>
+            <Input
+              id="tage"
+              v-model="days"
+              type="number"
+              inputmode="numeric"
+              min="1"
+              max="365"
+              required
+              class="h-11 w-20 bg-card text-base md:text-base"
+            />
             <span>Tagen</span>
           </div>
           <p class="text-sm text-muted-foreground">
@@ -198,7 +217,7 @@ const saveDurations = () =>
             </template>
           </p>
           <div class="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="lg">Frist speichern</Button>
+            <Button type="submit" size="touch">Frist speichern</Button>
             <SaveStatus :state="saves.state('days')" />
           </div>
         </form>
@@ -209,7 +228,7 @@ const saveDurations = () =>
         hint="Tische und Reservierungen bleiben gespeichert, das Personal sieht sie nicht mehr."
       >
         <div class="flex flex-wrap items-center gap-3">
-          <Button size="lg" variant="outline" @click="askOff = true">Reservierungen ausschalten</Button>
+          <Button size="touch" variant="outline" @click="askOff = true">Reservierungen ausschalten</Button>
           <SaveStatus :state="saves.state('mode')" />
         </div>
       </FormSection>

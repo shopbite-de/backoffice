@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ChevronRight, Plus } from "@lucide/vue";
+import { ArrowLeft, Plus } from "@lucide/vue";
 import type { DiningRoom, DiningTable, RoomPlan } from "#shared/types/backoffice";
 
 /**
@@ -174,19 +174,17 @@ async function remove() {
   );
   if (gone) form.value = null;
 }
-const seatsLabel = (t: DiningTable) =>
-  t.minPeople === t.maxPeople ? personsLabel(t.maxPeople) : `${t.minPeople} bis ${t.maxPeople} Personen`;
 </script>
 
 <template>
-  <div class="max-w-2xl space-y-6 [&_:is(a,button)]:scroll-mt-28">
+  <div class="max-w-3xl space-y-6 [&_:is(a,button)]:scroll-mt-28">
     <div class="space-y-1">
-      <Button variant="ghost" class="-ml-2" as-child>
+      <Button variant="ghost" size="touch-sm" class="-ml-3" as-child>
         <NuxtLink to="/reservierungen"><ArrowLeft aria-hidden="true" />Reservierungen</NuxtLink>
       </Button>
       <h1 class="text-2xl font-semibold">Räume und Tische</h1>
       <p v-if="count" class="text-base text-muted-foreground">
-        Bei gleich gut passenden Tischen schlägt die Reservierung den vor, der hier weiter oben steht.
+        Bei gleich gut passenden Tischen schlägt die Reservierung den vor, der hier weiter vorne steht.
       </p>
     </div>
 
@@ -226,40 +224,40 @@ const seatsLabel = (t: DiningTable) =>
             {{ room.name }}
             <span v-if="!room.active" class="font-normal text-muted-foreground">(ausgeschaltet)</span>
           </h2>
-          <Button variant="outline" @click="editRoom(room, r)"
+          <Button variant="outline" size="touch-sm" class="bg-card" @click="editRoom(room, r)"
             >Raum ändern<span class="sr-only">, {{ room.name }}</span></Button
           >
         </div>
-        <Card class="gap-0 py-0">
-          <ul v-if="room.tables.length" class="divide-y">
-            <li v-for="(table, t) in room.tables" :key="table.id">
-              <button
-                type="button"
-                class="flex min-h-10 w-full items-center gap-3 px-4 py-2 text-left text-base transition-colors hover:bg-muted pointer-coarse:min-h-14"
-                @click="editTable(table, room.id, t)"
-              >
-                <span class="min-w-0 flex-1">
-                  <span class="font-semibold wrap-anywhere">{{ table.name }}</span>
-                  <span class="ml-3 text-muted-foreground">{{ seatsLabel(table) }}</span>
-                  <span v-if="!table.active" class="block text-sm">Ausgeschaltet, nimmt nichts Neues an</span>
-                </span>
-                <span class="sr-only">ändern</span>
-                <ChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-              </button>
-            </li>
-          </ul>
-          <p v-else class="px-4 py-3 text-base text-muted-foreground">Noch kein Tisch in diesem Raum.</p>
-          <div class="border-t p-2">
-            <Button variant="ghost" size="lg" class="w-full" @click="newTable(room.id)"
-              ><Plus aria-hidden="true" />Tisch hinzufügen<span class="sr-only"> in {{ room.name }}</span></Button
+        <ul class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+          <li v-for="(table, t) in room.tables" :key="table.id" class="flex">
+            <button
+              type="button"
+              class="flex min-h-16 w-full cursor-pointer flex-col justify-center rounded-xl border bg-card px-3.5 py-2 text-left transition-colors hover:bg-muted"
+              :class="{ 'border-dashed bg-transparent text-muted-foreground': !table.active }"
+              @click="editTable(table, room.id, t)"
             >
-          </div>
-        </Card>
+              <span class="text-lg leading-tight font-semibold wrap-anywhere">{{ tableTitle(table) }}</span>
+              <span class="text-sm text-muted-foreground"
+                >{{ seatsLabel(table) }} Pers.{{ table.active ? "" : ", ausgeschaltet" }}</span
+              >
+              <span class="sr-only">ändern</span>
+            </button>
+          </li>
+          <li class="flex">
+            <button
+              type="button"
+              class="flex min-h-16 w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-input px-2 text-[0.9375rem] font-medium transition-colors hover:bg-muted"
+              @click="newTable(room.id)"
+            >
+              <Plus class="size-5" aria-hidden="true" />Tisch hinzufügen<span class="sr-only"> in {{ room.name }}</span>
+            </button>
+          </li>
+        </ul>
       </section>
-      <Button v-if="rooms.length" variant="outline" size="lg" @click="newRoom"
+      <Button v-if="rooms.length" variant="outline" size="touch" class="mr-2 bg-card" @click="newRoom"
         ><Plus aria-hidden="true" />Raum hinzufügen</Button
       >
-      <Button v-if="count" size="lg" class="w-full" as-child>
+      <Button v-if="count" size="touch" class="w-full sm:w-auto" as-child>
         <NuxtLink to="/reservierungen">Zu den Reservierungen</NuxtLink>
       </Button>
     </template>
@@ -330,10 +328,10 @@ const seatsLabel = (t: DiningTable) =>
               </NativeSelect>
             </div>
             <div v-if="places > 1" class="space-y-2">
-              <Label for="tisch-platz" class="text-base">Stelle in der Liste</Label>
+              <Label for="tisch-platz" class="text-base">Reihenfolge</Label>
               <NativeSelect id="tisch-platz" v-model="form.position" class="w-full">
                 <option v-for="n in places" :key="n" :value="n - 1">
-                  {{ n }}{{ n === 1 ? " (ganz oben)" : n === places ? " (ganz unten)" : "" }}
+                  {{ n }}{{ n === 1 ? " (ganz vorne)" : n === places ? " (ganz hinten)" : "" }}
                 </option>
               </NativeSelect>
             </div>
