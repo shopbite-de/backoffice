@@ -54,13 +54,13 @@ Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, 
 
 ## Reservierungen
 
-Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein, was am Telefon vereinbart wird, Gäste sehen davon nichts. Es braucht ein ShopBite-Plugin mit Tischreservierung; mit einem älteren zeigt das Backoffice nichts davon.
+Das Reservierungsbuch ersetzt das Buch neben der Kasse: Das Personal trägt ein, was am Telefon vereinbart wird, Gäste sehen davon nichts. Es braucht ein ShopBite-Plugin neuer als 1.18.0; mit einem älteren zeigt das Backoffice nichts davon. Deshalb zuerst das Plugin aktualisieren, dann das Backoffice.
 
 1. Das Management öffnet im Menü „Reservierungen einrichten“ und schaltet das Buch für die Filiale ein.
 2. Danach kommen Räume und Tische, jeder Tisch mit „von … bis … Personen“.
 3. Unter „Einstellungen“ stehen, wie lange Gäste je nach Personenzahl bleiben und nach wie vielen Tagen ihre Daten gelöscht werden.
 
-Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute: welche Tische gerade besetzt sind, wer überfällig ist und bei jeder Reservierung die Schritte, die jetzt möglich sind („Gäste sind da“, „Tisch ist frei“, „Nicht gekommen“, „Ändern“, „Stornieren“). „Ändern“ öffnet die Reservierung mit allen Angaben: Personen, Tag, Uhrzeit, Tisch, Name, Telefon und Notiz. Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
+Die Seite „Reservierungen“ zeigt einen Tag, zuerst heute. Auf Tablet und Computer ist er ein Zeitplan: eine Zeile je Tisch, die Uhrzeit läuft nach rechts. Ein Tipp auf eine freie Stelle beginnt eine Reservierung mit Tisch und Uhrzeit, ein Tipp auf einen Balken öffnet sie. Daneben steht „Als Nächstes“ mit „Gäste sind da“ bei denen, die jetzt kommen. Auf dem Handy steht dieselbe Liste allein, die Tische sind einen Tipp entfernt. „Gäste jetzt setzen“ ist für Gäste ohne Reservierung. In der geöffneten Reservierung stehen die übrigen Schritte („Gäste sind weg“, „Nicht gekommen“, „Ändern“, „Stornieren“); „Rückgängig“ nimmt den letzten zurück. Ob ein Tisch frei ist und welcher vorgeschlagen wird, entscheidet das Plugin. Das Löschen läuft über die geplanten Aufgaben von Shopware; laufen sie nicht, sagt die Seite es.
 
 ## Anmeldung mit Fingerabdruck oder Face ID
 
