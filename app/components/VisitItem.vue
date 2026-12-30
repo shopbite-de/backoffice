@@ -80,7 +80,7 @@ const isNews = computed(() => !!props.reservation.request?.isNews);
         <span
           class="text-[1.0625rem] leading-5.5 wrap-anywhere"
           :class="[isDone ? 'text-muted-foreground' : 'font-semibold', isNews && 'line-through']"
-          >{{ guestName(reservation) }}</span
+          ><bdi>{{ guestName(reservation) }}</bdi></span
         >
         <span class="text-muted-foreground"
           >{{ reservation.people }} Pers. · {{ tablesLabel(reservation.tables)
@@ -100,7 +100,7 @@ const isNews = computed(() => !!props.reservation.request?.isNews);
           class="relative"
           ><span :class="failed && 'invisible'">{{ state }}</span
           ><span v-if="failed" class="absolute inset-0 font-semibold whitespace-nowrap text-destructive">{{
-            failed === "unsure" ? "Vielleicht gespeichert" : "Nicht gespeichert"
+            failed.kind === "unsure" ? "Vielleicht gespeichert" : "Nicht gespeichert"
           }}</span></span
         >
       </span>
@@ -114,7 +114,9 @@ const isNews = computed(() => !!props.reservation.request?.isNews);
         class="col-start-2 flex items-start gap-1.5 text-muted-foreground"
         :class="button && !state && 'pr-24'"
         ><MessageSquareText class="mt-0.5 size-4 shrink-0" aria-hidden="true" /><span class="sr-only">Notiz: </span
-        ><span class="line-clamp-2 min-w-0 wrap-anywhere hyphens-auto">{{ reservation.note }}</span></span
+        ><span class="line-clamp-2 min-w-0 wrap-anywhere hyphens-auto"
+          ><bdi>{{ reservation.note }}</bdi></span
+        ></span
       >
     </button>
     <Button

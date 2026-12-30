@@ -16,6 +16,9 @@ const SHOWN_MS = 60_000;
  * | by the guest                                   | buttons, for a minute at least                                       |
  * | its time runs out                              | stays, says so; both buttons stay, because the answer can be late    |
  * | changed: another time, table or number         | stays with what is so now; its buttons are deaf for a moment         |
+ * | another one with its telephone number comes or | its line about that stays as it is until the page is calm            |
+ * | goes                                           |                                                                      |
+ * | the requests could not be read                 | stays, with what the days say of them                                |
  * | it is in no list any more                      | stays, "Schon beantwortet"                                           |
  * | the page is calm, with every reading           | those that wait in their order, below them what was answered less    |
  * |                                                | than a minute ago. The one that is open stays                        |
@@ -49,12 +52,20 @@ export function useRequestList(isShown: () => boolean, openedId: () => string | 
     said: "Schon beantwortet",
     request: r.request && { ...r.request, hold: null, isUrgent: false, answer: "Schon beantwortet", by: null },
   });
+  /** the line about the same number makes a card higher */
+  const keepHeight = (was: Reservation, now: Reservation): Reservation =>
+    isCalm || !now.request || !was.request
+      ? now
+      : { ...now, request: { ...now.request, sameNumber: was.request.sameNumber } };
   function put(day: ReservationDay | null) {
     // while another day is read they stay
     if (!day) return;
     const waiting = day.requests ?? [];
     const all = [...waiting, ...day.answered, ...day.reservations];
-    const now = shown.value.map((r) => all.find((a) => a.id === r.id) ?? (awaitsAnswer(r) ? gone(r) : r));
+    const isKnown = day.requestsAre !== "failed";
+    const now = shown.value.map((r) =>
+      keepHeight(r, all.find((a) => a.id === r.id) ?? (awaitsAnswer(r) && isKnown ? gone(r) : r)),
+    );
     for (const [i, r] of now.entries()) {
       if (!awaitsAnswer(shown.value[i]!) || awaitsAnswer(r)) continue;
       fresh.set(

@@ -43,6 +43,14 @@ useReservationModeReads();
 useTableRequestReads();
 const { count: waiting } = useTableRequests();
 const unsent = useUnsent();
+const { failure: declineFailure } = useDeclineReport();
+// the next person has nothing to do with it
+watch(auth, (now, before) => now && !before && (declineFailure.value = null));
+const declineFailedIn = computed(() => {
+  const channels = auth.value?.channels ?? [];
+  const { branch } = declineFailure.value ?? {};
+  return branch === auth.value?.channelId ? undefined : channels.find((c) => c.id === branch)?.name;
+});
 /** requests of guests that nobody has answered yet */
 const countOf = (to: string) => (to === "/reservierungen" ? waiting.value : 0);
 const links = computed(() =>
@@ -72,7 +80,7 @@ watch(
 const thisLogin = useThisLogin();
 async function logout() {
   const sameLogin = thisLogin();
-  await unsent.value?.();
+  await sendUnsent(unsent.value);
   await $fetch("/api/auth/logout", { method: "POST" });
   // tapped twice: the second answer may come when somebody else is logged in
   if (sameLogin()) await endSession();
@@ -299,6 +307,33 @@ function decide(id: string) {
             <Button size="lg" variant="outline" :class="[CHOICE, 'text-foreground']" @click="decide(auth.channelId)">
               Bei {{ branchName }} bleiben
             </Button>
+          </div>
+        </AlertDescription>
+      </Alert>
+      <Alert v-if="declineFailure" role="alert" class="mb-4 border-warning-border bg-warning text-warning-foreground">
+        <TriangleAlert aria-hidden="true" />
+        <AlertTitle class="wrap-anywhere"
+          >{{
+            declineFailure.kind === "refused"
+              ? "Eine Tischanfrage wurde nicht abgelehnt"
+              : "Eine Tischanfrage wurde vielleicht nicht abgelehnt"
+          }}<template v-if="declineFailedIn"> („{{ declineFailedIn }}“)</template></AlertTitle
+        >
+        <AlertDescription class="text-warning-foreground">
+          <p>Bitte bei den Anfragen nachsehen, wie sie jetzt steht.</p>
+          <div class="mt-3 flex flex-wrap gap-2">
+            <Button
+              v-if="auth && !declineFailedIn && route.path !== '/reservierungen'"
+              size="lg"
+              :class="CHOICE"
+              as-child
+              ><NuxtLink to="/reservierungen" class="no-underline!" @click="declineFailure = null"
+                >Zu den Reservierungen</NuxtLink
+              ></Button
+            >
+            <Button size="lg" variant="outline" :class="[CHOICE, 'text-foreground']" @click="declineFailure = null"
+              >Verstanden</Button
+            >
           </div>
         </AlertDescription>
       </Alert>

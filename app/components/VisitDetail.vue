@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, LogIn, LogOut, Phone, StickyNote, TriangleAlert } from "@lucide/vue";
+import { Check, LogIn, LogOut, Phone, StickyNote, TriangleAlert, Undo2 } from "@lucide/vue";
 import type { Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { SaveState } from "~/composables/useSaveState";
 
@@ -10,6 +10,8 @@ const props = defineProps<{
   /** what went wrong with the last step */
   note: SaveState | null;
   sending: ReservationStep | null;
+  /** a "no" that was tapped and is not sent yet (`useDecline`) */
+  declining?: boolean;
   /** the same of the guests who still sit at the table */
   blocker: { blocked: boolean; note: SaveState | null; sending: ReservationStep | null };
 }>();
@@ -24,21 +26,23 @@ const asks = computed(() => awaitsAnswer(props.reservation));
 const online = computed(() => {
   const { request, phase } = props.reservation;
   if (!request) return "";
+  if (props.declining) return "Die Absage wird erst gesendet, wenn Sie das hier schließen.";
   if (asks.value) return "Ihre Antwort steht auf der Seite des Gastes im Shop. Eine Mail bekommt er nicht.";
   return phase === "expected" && request.answer ? `Im Shop angefragt. ${answerOf(request)}.` : "Im Shop angefragt.";
 });
-const emit = defineEmits<{ close: []; step: [step: ReservationStep]; free: [id: string] }>();
+const emit = defineEmits<{ close: []; step: [step: ReservationStep]; undo: []; free: [id: string] }>();
 const frame = useTemplateRef<{ focus: () => void }>("frame");
 const name = useTemplateRef<HTMLElement>("name");
 defineExpose({ focus: () => name.value?.focus({ preventScroll: true }), isTyped: () => false });
 
 const LARGE: ReservationStep[] = ["confirm", "seat", "free", "restore", "resume"];
 /** the likely one, as in the lists; who is late past the end has two that are as likely */
-const main = computed(() => props.reservation.steps.find((s) => LARGE.includes(s)));
-const others = computed(() => props.reservation.steps.filter((s) => s !== main.value));
+const main = computed(() => (props.declining ? undefined : props.reservation.steps.find((s) => LARGE.includes(s))));
+const others = computed(() => (props.declining ? [] : props.reservation.steps.filter((s) => s !== main.value)));
 const tap = (step: ReservationStep) => props.blocked || emit("step", step);
 const said = computed(() => {
   const { said, dayLabel, fromYesterday } = props.reservation;
+  if (props.declining) return "Wird abgelehnt";
   return `${fromYesterday ? "Von gestern. " : ""}${said || dayLabel}`;
 });
 const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.room))].join(", "));
@@ -60,7 +64,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             tabindex="-1"
             class="text-2xl leading-tight font-semibold wrap-anywhere outline-none @xl:order-first"
           >
-            {{ guestName(reservation) }}
+            <bdi>{{ guestName(reservation) }}</bdi>
           </h2>
           <dl class="flex border-y py-2.5 [&>div]:flex-1 [&>div+div]:border-l [&>div+div]:pl-3">
             <div>
@@ -85,7 +89,9 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             </div>
           </dl>
           <p v-if="reservation.note" class="flex items-start gap-2 text-base wrap-anywhere">
-            <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
+            <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" /><bdi>{{
+              reservation.note
+            }}</bdi>
           </p>
           <p v-if="sameNumberLabel(reservation)" class="text-base font-semibold">{{ sameNumberLabel(reservation) }}</p>
           <p v-if="online" class="text-sm text-muted-foreground">{{ online }}</p>
@@ -112,6 +118,9 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
           <p v-if="note"><SaveStatus :state="note" /></p>
         </div>
         <div class="flex flex-wrap content-start gap-2 @xl:col-start-2 @xl:row-span-4 @xl:row-start-1">
+          <Button v-if="declining" variant="outline" size="touch" class="h-13 w-full text-lg" @click="emit('undo')"
+            ><Undo2 aria-hidden="true" />Rückgängig</Button
+          >
           <Button
             v-if="main"
             :variant="main === 'confirm' || main === 'seat' || main === 'free' ? 'go' : 'outline'"

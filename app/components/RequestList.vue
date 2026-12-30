@@ -9,6 +9,8 @@ const props = defineProps<{
   sending: (id: string) => ReservationStep | null;
   failed: (id: string) => FailedStep;
   isDeclining: (id: string) => boolean;
+  /** the plugin has named only the first of those whose time has run out */
+  isCut?: boolean;
 }>();
 const emit = defineEmits<{ open: [r: Reservation]; step: [r: Reservation, step: ReservationStep]; rendered: [] }>();
 onUpdated(() => emit("rendered"));
@@ -35,6 +37,9 @@ const first = computed(() => props.requests.find((r) => awaitsAnswer(r) && !prop
       <p class="text-lg font-semibold">Keine offenen Anfragen</p>
       <p class="text-base text-muted-foreground">Fragt ein Gast im Shop nach einem Tisch, steht das hier.</p>
     </div>
+    <p v-if="isCut" class="mt-2 text-sm font-medium">
+      Das sind nicht alle: Weitere Anfragen, deren Zeit vorbei ist, fehlen hier.
+    </p>
     <p v-if="requests.length" class="mt-2 text-sm text-muted-foreground">
       Ihre Antwort steht auf der Seite des Gastes im Shop. Eine Mail bekommt er nicht.
     </p>

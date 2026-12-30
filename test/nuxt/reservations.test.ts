@@ -96,6 +96,7 @@ const dayOf = (reservations: Reservation[], change: Partial<ReservationDay> = {}
   view: 0,
   now: { at: at(17), label: "17:00" },
   requests: null,
+  requestsAre: "known",
   answered: [],
   ...change,
 });

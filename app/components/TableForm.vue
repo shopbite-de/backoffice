@@ -101,7 +101,8 @@ async function save() {
       <div class="space-y-3.5">
         <p class="text-base">
           <strong class="font-semibold"
-            >{{ guestName(reservation) }},
+            ><bdi>{{ guestName(reservation) }}</bdi
+            >,
             <template v-if="step === 'confirm'">{{ reservation.request?.day }} {{ reservation.time }}, </template>
             {{ personsLabel(reservation.people) }}.</strong
           >

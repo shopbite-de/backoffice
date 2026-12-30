@@ -11,7 +11,11 @@ import { Undo2, X } from "@lucide/vue";
  * |                                               | step back too                                                     |
  * | the same, the mouse or the keyboard is on it, | 8 s after that                                                    |
  * | or "Rückgängig" is on its way                 |                                                                   |
+ * | the same, what it is about is open (`held`)   | 8 s after that                                                    |
  * | an error, or nobody knows whether it was done | with the next tap                                                 |
+ *
+ * With `sends` something is sent when it goes. There the keyboard holds it only on a button, not where the page has put
+ * the focus: whoever walks away after a tap has it sent.
  *
  * The focus that the page itself puts here after a tap is not the keyboard: only one that is shown (`:focus-visible`) is.
  */
@@ -20,7 +24,7 @@ export interface Notice {
   message: string;
   canUndo?: boolean;
 }
-const props = defineProps<{ notice: Notice | null; busy: boolean }>();
+const props = defineProps<{ notice: Notice | null; busy: boolean; held?: boolean; sends?: boolean }>();
 const emit = defineEmits<{ undo: []; close: [] }>();
 const box = useTemplateRef<HTMLElement>("box");
 const line = useTemplateRef<HTMLElement>("line");
@@ -47,12 +51,16 @@ function goLater() {
   clearTimeout(going);
   if (props.notice?.kind !== "done") return;
   going = setTimeout(() => {
-    const isHeld = isPointed.value || props.busy || !!box.value?.querySelector(":focus-visible");
+    const isHeld =
+      isPointed.value ||
+      props.busy ||
+      props.held ||
+      !!box.value?.querySelector(props.sends ? "button:focus-visible" : ":focus-visible");
     if (isHeld) goLater();
     else emit("close");
   }, SHOWN_MS);
 }
-watch(() => props.notice, goLater, { immediate: true });
+watch([() => props.notice, () => props.held], goLater, { immediate: true });
 onScopeDispose(() => clearTimeout(going));
 function point(event: PointerEvent, isOn: boolean) {
   // a finger has no place where it stays

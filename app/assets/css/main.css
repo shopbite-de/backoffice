@@ -52,6 +52,7 @@
   --booked-line: #d2691e;
   --seated: #e2f4e8;
   --seated-line: #2c8a51;
+  --seated-foreground: #166534;
   --late: #fde4e2;
   --late-line: #c8322b;
   --late-foreground: #9f1f19;
@@ -93,6 +94,7 @@
   --booked-line: #d98142;
   --seated: #17331f;
   --seated-line: #4fae75;
+  --seated-foreground: #4ade80;
   --late: #4a1d1c;
   --late-line: #e8645c;
   --late-foreground: #ffa49d;
@@ -136,6 +138,7 @@
   --color-booked-line: var(--booked-line);
   --color-seated: var(--seated);
   --color-seated-line: var(--seated-line);
+  --color-seated-foreground: var(--seated-foreground);
   --color-late: var(--late);
   --color-late-line: var(--late-line);
   --color-late-foreground: var(--late-foreground);

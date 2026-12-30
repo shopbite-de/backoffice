@@ -421,7 +421,8 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                                 ? ['overflow-hidden whitespace-nowrap', item.reservation.name && 'plan-fade']
                                 : 'truncate'
                             "
-                            ><template v-if="item.reservation.name">{{ item.reservation.name }}</template
+                            ><template v-if="item.reservation.name"
+                              ><bdi>{{ item.reservation.name }}</bdi></template
                             ><template v-else-if="item.isShort"
                               ><Users class="mr-0.5 inline size-3.5 align-[-0.125rem]" />{{
                                 item.reservation.people

@@ -8,7 +8,8 @@ const TIMEOUT = 30_000;
 const SETTLE_MS = 800;
 const NOT_STORED = "Keine Antwort, es ist nicht gespeichert. Bitte noch einmal tippen.";
 
-export type FailedStep = "unsure" | "refused" | null;
+/** The last step may be stored (`unsure`), or is not; only its own button says so. */
+export type FailedStep = { step: ReservationStep; kind: "unsure" | "refused" } | null;
 /** What a step sends besides the revision. */
 export type StepChange = {
   people?: number;
@@ -223,6 +224,8 @@ export function useReservationDay(
   }
   /** a step that has changed nothing, by reservation, with its revision: said until there is another one */
   const unsaved = shallowReactive(new Map<string, number>());
+  /** the last step that was sent, by reservation */
+  const tried = new Map<string, ReservationStep>();
   /** what went wrong with a step, by reservation */
   const notes = shallowReactive(new Map<string, SaveState>());
 
@@ -254,6 +257,7 @@ export function useReservationDay(
     const isForm = from === "form";
     if (sending.has(id) || (from === "card" && (unanswered.has(id) || settling.has(id)))) return { kind: "blocked" };
     sending.set(id, name);
+    tried.set(id, name);
     unanswered.delete(id);
     notes.delete(id);
     unsaved.delete(id);
@@ -313,6 +317,9 @@ export function useReservationDay(
     sending: (id: string) => sending.get(id) ?? null,
     note: (id: string) => notes.get(id) ?? null,
     /** the last step may be stored, or is not; null also when the present state is shown instead */
-    failed: (id: string): FailedStep => (unanswered.has(id) ? "unsure" : unsaved.has(id) ? "refused" : null),
+    failed: (id: string): FailedStep => {
+      const kind = unanswered.has(id) ? "unsure" : unsaved.has(id) ? "refused" : null;
+      return kind && { step: tried.get(id)!, kind };
+    },
   };
 }

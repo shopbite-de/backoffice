@@ -4,13 +4,14 @@ import type { Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { FailedStep } from "~/composables/useReservationDay";
 
 /**
- * A request of a guest: three lines and the two answers. A tap on the lines opens it, to choose another table or time.
+ * A request of a guest: three lines (one more when others have the same number) and the two answers. A tap on the lines opens it, to choose another table or time.
  *
  * | it                                    | below the lines                                                         |
  * | ------------------------------------- | ----------------------------------------------------------------------- |
  * | waits for an answer                   | "Ablehnen" and "Zusagen", apart and unlike; filled for the most urgent  |
  * | was declined a moment ago             | "Wird abgelehnt", and the telephone number                              |
  * | was answered, or the guest cancelled  | what became of it, and the telephone number                             |
+ * | a "no" or a yes did not work          | the button of that step says "Noch einmal …", only that one             |
  *
  * It is as high in every state, so that nothing below it moves.
  */
@@ -27,6 +28,13 @@ const props = defineProps<{
 const emit = defineEmits<{ open: []; step: [step: "confirm" | "decline"] }>();
 const request = computed(() => props.reservation.request);
 const waits = computed(() => awaitsAnswer(props.reservation) && !props.declining);
+/** what went wrong stands at the button that was tapped, the other one keeps its word */
+function wordsOf(step: "confirm" | "decline") {
+  if (props.sending === step) return "Speichert…";
+  if (props.failed?.step !== step) return step === "confirm" ? "Zusagen" : "Ablehnen";
+  if (props.failed.kind === "unsure") return "Wird geprüft…";
+  return step === "confirm" ? "Noch einmal zusagen" : "Noch einmal ablehnen";
+}
 const tap = (step: "confirm" | "decline") => props.blocked || emit("step", step);
 const outcome = computed(() =>
   props.declining ? "Wird abgelehnt" : (request.value?.answer ?? props.reservation.said),
@@ -45,61 +53,60 @@ const outcome = computed(() =>
       :data-open="reservation.id"
       @click="emit('open')"
     >
-      <span class="flex flex-col">
-        <span class="text-[1.0625rem] leading-5.5 font-semibold">{{ reservation.time }}</span>
-        <span class="whitespace-nowrap" :class="request?.day === 'Heute' ? 'text-muted-foreground' : 'font-medium'">{{
-          request?.day
-        }}</span>
+      <span class="text-[1.0625rem] leading-5.5 font-semibold">{{ reservation.time }}</span>
+      <span class="truncate text-[1.0625rem] leading-5.5 font-semibold"
+        ><bdi>{{ guestName(reservation) }}</bdi></span
+      >
+      <span class="whitespace-nowrap" :class="request?.day === 'Heute' ? 'text-muted-foreground' : 'font-medium'">{{
+        request?.day
+      }}</span>
+      <!-- the table keeps its room, the note takes what is left -->
+      <span class="grid grid-cols-[minmax(0,max-content)_minmax(1rem,1fr)] gap-x-2 text-muted-foreground">
+        <span class="truncate" data-table>{{ reservation.people }} Pers. · {{ tablesLabel(reservation.tables) }}</span>
+        <span v-if="reservation.note" class="flex min-w-0 items-center gap-1"
+          ><MessageSquareText class="size-4 shrink-0" aria-hidden="true" /><span class="sr-only">Notiz: </span
+          ><span class="truncate"
+            ><bdi>{{ reservation.note }}</bdi></span
+          ></span
+        >
       </span>
-      <span class="flex flex-col">
-        <span class="truncate text-[1.0625rem] leading-5.5 font-semibold">{{ guestName(reservation) }}</span>
-        <span class="flex justify-between gap-2 text-muted-foreground">
-          <span class="truncate">{{ reservation.people }} Pers. · {{ tablesLabel(reservation.tables) }}</span>
-          <span
-            v-if="waits && request?.hold"
-            class="shrink-0"
-            :class="request.isUrgent && 'font-semibold text-late-foreground'"
-            ><span class="sr-only">, Tisch gehalten: </span>{{ request.hold }}</span
-          >
-        </span>
-        <span class="flex h-[1.1875rem] min-w-0 gap-1.5 overflow-hidden text-muted-foreground">
-          <span class="shrink-0">{{ reservation.phone }}</span>
-          <span v-if="waits && request?.sameNumber" class="shrink-0 font-semibold text-foreground"
-            ><span aria-hidden="true">{{ request.sameNumber }} weitere</span
-            ><span class="sr-only">, {{ sameNumberLabel(reservation) }}</span></span
-          >
-          <span v-if="reservation.note" class="flex min-w-0 items-center gap-1"
-            ><MessageSquareText class="size-4 shrink-0" aria-hidden="true" /><span class="sr-only">Notiz: </span
-            ><span class="truncate">{{ reservation.note }}</span></span
-          >
-        </span>
+      <span class="col-span-2 flex h-[1.1875rem] justify-between gap-2 text-[0.8125rem] leading-[1.1875rem]">
+        <span
+          v-if="waits && request?.hold"
+          class="shrink-0"
+          :class="request.isUrgent ? 'font-semibold text-late-foreground' : 'text-muted-foreground'"
+          >{{ request.hold }}</span
+        >
+        <span class="ml-auto truncate text-muted-foreground"
+          ><bdi>{{ reservation.phone }}</bdi></span
+        >
       </span>
+      <span v-if="request?.sameNumber" class="col-span-2 truncate text-[0.8125rem] leading-[1.1875rem] font-medium"
+        ><span aria-hidden="true">{{ request.sameNumber }} weitere mit dieser Nummer</span
+        ><span class="sr-only">{{ sameNumberLabel(reservation) }}</span></span
+      >
     </button>
     <div v-if="waits" class="grid grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-3 px-2 pt-1 pb-1.5">
       <Button
         variant="outline"
         size="touch-sm"
-        class="text-base text-destructive"
+        class="px-0.5 text-destructive"
+        :class="wordsOf('decline').length > 10 ? 'text-[0.8125rem] leading-tight whitespace-normal' : 'text-base'"
         :aria-disabled="blocked"
         @click="tap('decline')"
-        >{{ sending === "decline" ? "Speichert…" : "Ablehnen"
-        }}<span class="sr-only">, {{ guestName(reservation) }}</span></Button
+        >{{ wordsOf("decline") }}<span class="sr-only">, {{ guestName(reservation) }}</span></Button
       >
       <Button
         :variant="first ? 'go' : 'outline'"
         size="touch-sm"
-        class="text-base"
-        :class="[!first && 'border-seated-line bg-seated text-success', failed && 'px-1']"
+        class="px-1.5"
+        :class="[
+          !first && 'border-seated-line bg-seated text-seated-foreground',
+          wordsOf('confirm').length > 10 ? 'text-[0.8125rem] leading-tight whitespace-normal' : 'text-base',
+        ]"
         :aria-disabled="blocked"
         @click="tap('confirm')"
-        ><Check v-if="!failed" aria-hidden="true" />{{
-          sending === "confirm"
-            ? "Speichert…"
-            : failed === "unsure"
-              ? "Wird nachgesehen…"
-              : failed
-                ? "Noch einmal zusagen"
-                : "Zusagen"
+        ><Check v-if="failed?.step !== 'confirm'" aria-hidden="true" />{{ wordsOf("confirm")
         }}<span class="sr-only">, {{ guestName(reservation) }}</span></Button
       >
     </div>

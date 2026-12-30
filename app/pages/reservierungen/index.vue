@@ -91,7 +91,10 @@ const branch = current.value;
 useNewRequestAlert(useBell());
 /** without a network the layout says so */
 const isStale = computed(() => state.value === "stale" && isOnline.value);
+/** the day could be read, what guests ask for could not */
+const isWithoutRequests = computed(() => data.value?.requestsAre === "failed");
 const go = (to: string | undefined) => {
+  void decline.flush();
   notice.value = null;
   return navigateTo({ query: to ? { tag: to } : {} });
 };
@@ -141,7 +144,7 @@ let isFirst = true;
 watch(data, (now) => {
   if (!now) return;
   requestList.put(now);
-  tell(branch, now.requests?.map((r) => r.id) ?? []);
+  if (now.requestsAre !== "failed") tell(branch, now.requests?.map((r) => r.id) ?? []);
   if (isFirst && requests.value.length) tab.value = "requests";
   isFirst = false;
   if (tab.value === "requests" && !requests.value.length && requestList.isCalm() && !panel.value) {
@@ -332,26 +335,34 @@ function open(r: Reservation) {
   if (wouldLose())
     return void (notice.value = { kind: "error", message: `Belegt: ${guestName(r)}, ${r.time} bis ${r.until} Uhr` });
   fresh.value = null;
-  // opened again it can be answered again
-  if (decline.isDeclining(r.id)) decline.drop();
+  // the declined one itself keeps waiting and says so
+  if (!decline.isDeclining(r.id)) void decline.flush();
   void show({ kind: "detail", id: r.id });
 }
 function create(table: DayTable, slot: PlanSlot) {
   // a form is open: the tap moves it there
   if (panel.value?.kind === "new" || panel.value?.kind === "change") return panelView.value?.take?.(table, slot);
+  void decline.flush();
   void show({ kind: "new", table, time: slot });
 }
-const openNew = () => show({ kind: "new" });
+const openNew = () => {
+  void decline.flush();
+  return show({ kind: "new" });
+};
 const openWalkIn = async () => {
+  void decline.flush();
   if (data.value && !data.value.isToday) await navigateTo({ query: {} });
   await show({ kind: "walkIn" });
 };
 
 /* Steps */
 type Undo = { reservation: Reservation; steps: ReservationStep[]; isRest?: boolean };
-/** `about`: gone as soon as the page knows how that one stands; `declines`: it waits as long as the message stands */
-const notice = ref<(Notice & { undo?: Undo; about?: string; declines?: string }) | null>(null);
-const noticeLine = useTemplateRef<{ focus: () => void; $el: HTMLElement }>("noticeLine");
+/** `about`: gone as soon as the page knows how that one stands */
+const notice = ref<(Notice & { undo?: Undo; about?: string }) | null>(null);
+const noticeLine = useTemplateRef<{ focus: () => void }>("noticeLine");
+const declineLine = useTemplateRef<{ focus: () => void }>("declineLine");
+/** the messages, one above the other */
+const lines = useTemplateRef<HTMLElement>("lines");
 const isUndoing = ref(false);
 /** Nothing of one day stays on the page of another one. */
 watch(picked, () => {
@@ -390,19 +401,22 @@ const DONE: Record<ReservationStep, (r: Reservation) => string> = {
  */
 async function say(
   message: string,
-  { of, ...more }: Partial<Notice & { undo: Undo; about: string; declines: string; of: Reservation }> = {},
+  { of, ...more }: Partial<Notice & { undo: Undo; about: string; of: Reservation }> = {},
   from?: Element | null,
 ) {
   isAtTop.value = false;
   told = of?.tables.map((t) => t.id) ?? [];
-  notice.value = { kind: "done", message, canUndo: !!more.undo || !!more.declines, ...more };
+  notice.value = { kind: "done", message, canUndo: !!more.undo, ...more };
   changed();
+  await focusLine(noticeLine, from);
+}
+async function focusLine(line: typeof noticeLine, from?: Element | null) {
   await nextTick();
   void place();
   const at = document.activeElement;
   // a sheet that closes still has it for a moment
   const isFree = !at || at === document.body || at === from || !!at.closest("[role=dialog]");
-  if (!panel.value && isFree) noticeLine.value?.focus();
+  if (!panel.value && isFree) line.value?.focus();
 }
 /** Tablets: the message lies over the last tables of the plan, but over the first ones when it is about the last ones. */
 const isAtTop = ref(false);
@@ -412,15 +426,15 @@ async function place() {
   // the plan brings the reservation into view first
   await nextTick();
   await nextTick();
-  const line = noticeLine.value?.$el as HTMLElement | undefined;
+  const line = lines.value;
   const rows = told.map((id) => document.getElementById(`tisch-${id}`)?.getBoundingClientRect()).filter((r) => !!r);
   const plan = document.querySelector(".plan-hours")?.closest("section")?.getBoundingClientRect();
-  if (!isWide.value || !line || !plan || !notice.value) return;
+  if (!isWide.value || !line || !plan || !(notice.value || decline.waiting.value)) return;
   const height = line.getBoundingClientRect().height + 16;
   const isUnder = (top: number) => rows.some((r) => r.top < top + height && r.bottom > top);
   isAtTop.value = isUnder(plan.bottom - height) && !isUnder(plan.top + AXIS);
 }
-watch(data, () => told.length && notice.value && void place());
+watch(data, () => told.length && (notice.value || decline.waiting.value) && void place());
 watch(
   () => (notice.value?.about ? note(notice.value.about)?.message : undefined),
   (now, before) => {
@@ -437,22 +451,30 @@ function undoOf(before: ReservationStep, now: Reservation): Undo | undefined {
 }
 
 /* "Ablehnen" waits for a moment, because it cannot be taken back: useDecline */
-const decline = useDecline(async (reservation) => {
-  const result = await step(reservation, "decline", {}, "undo");
-  if (result.kind === "done" || result.kind === "blocked") return;
-  const why = result.kind === "unknown" ? note(reservation.id)?.message : errorMessage(result.error);
-  void say(`${shortName(reservation)}: ${why}`, {
-    kind: "error",
-    ...(result.kind === "unknown" && { about: reservation.id }),
-  });
+const decline = useDecline(
+  (reservation) => step(reservation, "decline", {}, "undo"),
+  (reservation, result) => {
+    const isUnknown = result.kind === "unknown";
+    const why = isUnknown ? note(reservation.id)?.message : errorMessage((result as { error?: unknown }).error);
+    void say(`${shortName(reservation)}: ${why}`, {
+      kind: "error",
+      ...(isUnknown && { about: reservation.id }),
+    });
+  },
+);
+const declineNotice = computed<Notice | null>(() => {
+  const now = decline.waiting.value;
+  return now && { kind: "done", message: `${shortName(now)} wird abgelehnt`, canUndo: true };
 });
-watch(notice, (now) => {
-  const { waiting } = decline;
-  if (waiting.value && now?.declines !== waiting.value.id) void decline.flush();
-});
-watch(decline.waiting, (now) => {
-  if (!now && notice.value?.declines) notice.value = null;
-});
+const isDecliningOpen = computed(() => panel.value?.kind === "detail" && decline.isDeclining(panel.value.id));
+function undoDecline() {
+  const kept = decline.drop();
+  if (!kept) return;
+  // where "Rückgängig" was in the opened one stands "Zusagen" now
+  hasMoved(kept.id);
+  void say(`${shortName(kept)}: nicht abgelehnt`, { of: kept });
+}
+watch(state, (now) => now === "off" && void decline.flush());
 // somebody else has answered or changed it, or the guest has cancelled: what was tapped was about something else
 watch(data, () => {
   const asked = decline.waiting.value;
@@ -465,11 +487,17 @@ watch(data, () => {
 function declineSoon(reservation: Reservation) {
   if (isBlocked(reservation.id)) return;
   if (panel.value?.kind === "detail") void hide();
+  const focused = document.activeElement;
+  notice.value = null;
+  isAtTop.value = false;
+  told = reservation.tables.map((t) => t.id);
   decline.start(reservation);
-  void say(`${shortName(reservation)} wird abgelehnt`, { declines: reservation.id, of: reservation });
+  changed();
+  void focusLine(declineLine, focused);
 }
 
 async function run(reservation: Reservation, name: ReservationStep, change = {}, from?: "form"): Promise<StepResult> {
+  void decline.flush();
   notice.value = null;
   fresh.value = null;
   const was = panel.value;
@@ -510,9 +538,13 @@ async function closeForm(result?: StepResult) {
   if (result.kind === "done") {
     const { reservation } = result;
     // a request was only put right: now it can be answered
-    if (reservation.phase === "asked") {
+    if (reservation.phase === "asked" || reservation.phase === "unanswered") {
       await show({ kind: "detail", id: reservation.id });
-      return say(DONE[name](reservation), { of: reservation });
+      const isLate = reservation.phase === "unanswered";
+      return say(
+        isLate ? `Geändert, die Zeit zum Antworten ist aber vorbei: ${inShort(reservation)}` : DONE[name](reservation),
+        { of: reservation },
+      );
     }
     keepView();
     void hide(name === "change" ? dayQuery(reservation.day) : undefined);
@@ -569,11 +601,6 @@ async function late({ what, guest, reservation, error }: LateAnswer) {
 }
 /** What is left of it stays in the message when it stops half way: the next tap goes on from there. */
 async function undo() {
-  if (notice.value?.declines) {
-    const kept = decline.drop();
-    notice.value = null;
-    return kept && say(`${shortName(kept)}: nicht abgelehnt`, { of: kept });
-  }
   const back = notice.value?.undo;
   if (!back || isUndoing.value) return;
   isUndoing.value = true;
@@ -762,6 +789,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               :sending="sending"
               :failed="failed"
               :is-declining="decline.isDeclining"
+              :is-cut="data?.requestsAre === 'cut'"
               @open="open"
               @step="tap"
               @rendered="measure"
@@ -818,10 +846,25 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
         <!-- the steps are tapped in the list and in the column: a second tap there finds nothing new -->
         <div
           v-if="isWide"
+          ref="lines"
           class="pointer-events-none z-30 space-y-2 justify-self-center p-2 *:pointer-events-auto"
           :class="[PLAN, isAtTop ? 'mt-11 self-start' : 'self-end']"
         >
           <StaleNotice v-if="isStale" class="rounded-xl border border-warning-border bg-warning p-3 shadow-lg" />
+          <StaleNotice
+            v-else-if="isWithoutRequests"
+            of-requests
+            class="rounded-xl border border-warning-border bg-warning p-3 shadow-lg"
+          />
+          <DayNotice
+            ref="declineLine"
+            :notice="declineNotice"
+            :busy="false"
+            :held="isDecliningOpen"
+            sends
+            @undo="undoDecline"
+            @close="decline.flush"
+          />
           <DayNotice ref="noticeLine" :notice="notice" :busy="isUndoing" @undo="undo" @close="notice = null" />
         </div>
 
@@ -844,9 +887,11 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               :blocked="isBlocked(opened.id)"
               :note="note(opened.id)"
               :sending="sending(opened.id)"
+              :declining="isDecliningOpen"
               :blocker="blocker"
               @close="dismiss"
               @step="tap(opened, $event)"
+              @undo="undoDecline"
               @free="freeBlocker"
             />
             <VisitForm
@@ -931,6 +976,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
                 :sending="sending"
                 :failed="failed"
                 :is-declining="decline.isDeclining"
+                :is-cut="data?.requestsAre === 'cut'"
                 @open="open"
                 @step="tap"
                 @rendered="measure"
@@ -953,13 +999,23 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
       <!-- phones: over the name of the restaurant, where no step is tapped. The buttons below keep their place -->
       <div
         v-if="!isWide"
-        class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 p-1 *:pointer-events-auto"
+        class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 space-y-1 p-1 *:pointer-events-auto"
       >
+        <DayNotice
+          ref="declineLine"
+          :notice="declineNotice"
+          :busy="false"
+          :held="isDecliningOpen"
+          sends
+          @undo="undoDecline"
+          @close="decline.flush"
+        />
         <DayNotice ref="noticeLine" :notice="notice" :busy="isUndoing" @undo="undo" @close="notice = null" />
       </div>
       <!-- phones: the two buttons are always within reach of the thumb -->
       <div v-if="!isWide" class="fixed inset-x-0 bottom-[var(--nav-bottom)] z-30 space-y-2 border-t bg-card px-3 py-2">
         <StaleNotice v-if="isStale" />
+        <StaleNotice v-else-if="isWithoutRequests" of-requests />
         <div class="grid grid-cols-2 gap-2">
           <Button v-if="data && !data.isToday" variant="outline" size="touch" class="px-2" @click="go(undefined)"
             >Zurück zu heute</Button
