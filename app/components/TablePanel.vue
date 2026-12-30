@@ -7,7 +7,9 @@ const emit = defineEmits<{ close: []; open: [r: Reservation]; reserve: []; seat:
 const frame = useTemplateRef<{ focus: () => void }>("frame");
 defineExpose({ focus: () => frame.value?.focus(), isTyped: () => false });
 const visits = computed(() =>
-  props.day.reservations.filter((r) => r.phase !== "cancelled" && r.tables.some((t) => t.id === props.table.id)),
+  props.day.reservations.filter(
+    (r) => (takesTable(r) || r.phase === "noShow") && r.tables.some((t) => t.id === props.table.id),
+  ),
 );
 const canReserve = computed(() => props.table.active && props.day.views.some((v) => v.slots.length));
 </script>

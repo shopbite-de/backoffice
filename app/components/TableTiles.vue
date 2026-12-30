@@ -11,17 +11,15 @@ const USES = {
   reserved: LOOKS.booked,
 };
 const visitsOf = (table: DayTable) =>
-  props.day.reservations.filter(
-    (r) => !["noShow", "cancelled"].includes(r.phase) && r.tables.some((t) => t.id === table.id),
-  );
+  props.day.reservations.filter((r) => takesTable(r) && r.tables.some((t) => t.id === table.id));
 function lines(table: DayTable): string[] {
   if (table.now) return [table.now.said, ...(table.now.guest ? [table.now.guest] : [])];
-  const visits = visitsOf(table).map((r) => `${r.time} ${guestName(r)}`);
+  const visits = visitsOf(table).map((r) => `${r.time} ${guestName(r)}${r.phase === "asked" ? " (Anfrage)" : ""}`);
   return visits.length ? visits : ["frei"];
 }
 function lookOfTable(table: DayTable) {
   const visits = visitsOf(table);
-  if (!table.now) return visits.length ? LOOKS.booked : "";
+  if (!table.now) return visits.length ? (visits.every((r) => r.phase === "asked") ? LOOKS.asked : LOOKS.booked) : "";
   return table.now.use === "reserved" && visits.some((r) => r.phase === "late") ? LOOKS.late : USES[table.now.use];
 }
 </script>

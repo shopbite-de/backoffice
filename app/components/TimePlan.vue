@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { Check, Clock, MessageSquareText, Settings2, TriangleAlert, Users, UtensilsCrossed } from "@lucide/vue";
+import {
+  Check,
+  CircleQuestionMark,
+  Clock,
+  MessageSquareText,
+  Settings2,
+  TriangleAlert,
+  Users,
+  UtensilsCrossed,
+} from "@lucide/vue";
 import { useResizeObserver } from "@vueuse/core";
 import type { DayTable, PlanView, Reservation, ReservationDay } from "#shared/types/backoffice";
 import type { Bar, Gap, PlanSlot, RowItem, VisitPreview } from "~/utils/timePlan";
@@ -144,14 +153,15 @@ const previewOn = (table: DayTable) => {
   return p.from < props.view.to && to > props.view.from ? box(Math.max(p.from, props.view.from), to) : null;
 };
 
-const WORDS = { booked: "reserviert", seated: "Gäste sind da", late: "überfällig", past: "" };
+const WORDS = { asked: "Anfrage", booked: "reserviert", seated: "Gäste sind da", late: "überfällig", past: "" };
 const partners = (r: Reservation, table: DayTable) => r.tables.filter((t) => t.id !== table.id).map((t) => t.name);
-const ICONS = { booked: null, seated: UtensilsCrossed, late: Clock, past: Check };
+const ICONS = { asked: CircleQuestionMark, booked: null, seated: UtensilsCrossed, late: Clock, past: Check };
 /** the second line of a bar after how many they are: what matters first, `short` where there is little room */
 function facts(r: Reservation, table: DayTable): { long: string; short?: string; isExtra?: boolean }[] {
   const more = partners(r, table);
   return [
     !r.name && { long: "ohne Reservierung" },
+    r.phase === "asked" && { long: "Anfrage" },
     r.phase === "late" && { long: r.said, short: r.said.replace(" zu spät", "") },
     r.phase === "missed" && { long: "nicht abgehakt" },
     r.blockedBy && { long: "Tisch noch besetzt" },
@@ -164,14 +174,18 @@ function facts(r: Reservation, table: DayTable): { long: string; short?: string;
 /** the reason is worth more than the word "Pers." */
 const needsRoom = ({ phase }: Reservation) => phase === "late" || phase === "over";
 /** what the colours mean; the hatching only while somebody stays longer */
-const meanings = computed(() => [
-  ["reserviert", LOOKS.booked],
-  ["Gäste sind da", LOOKS.seated],
-  ...(all.value.some((i) => i.kind === "bar" && i.reservation.stays)
-    ? [["bleiben länger", "plan-longer border-seated-line"]]
-    : []),
-  ["überfällig", LOOKS.late],
-]);
+const meanings = computed(() => {
+  const asked = all.value.some((i) => i.kind === "bar" && i.reservation.phase === "asked");
+  const longer = all.value.some((i) => i.kind === "bar" && i.reservation.stays);
+  return [
+    ["reserviert", LOOKS.booked],
+    ...(asked ? [["Anfrage", LOOKS.asked]] : []),
+    // all five have room beside the name of the room only like this
+    [asked && longer ? "sind da" : "Gäste sind da", LOOKS.seated],
+    ...(longer ? [["bleiben länger", "plan-longer border-seated-line"]] : []),
+    ["überfällig", LOOKS.late],
+  ];
+});
 const spoken = (r: Reservation, table: DayTable) =>
   [
     `${guestName(r)}, ${r.people} Pers., ${r.time} bis ${r.until}`,
@@ -274,7 +288,8 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
             <ul
               v-if="legend && r === 0"
               aria-label="Farben"
-              class="sticky right-0 ml-auto flex gap-3.5 pr-3 text-[0.8125rem]"
+              class="sticky right-0 ml-auto flex pr-3 text-[0.8125rem]"
+              :class="meanings.length > 4 ? 'gap-2.5' : 'gap-3.5'"
             >
               <li v-for="[name, look] in meanings" :key="name" class="flex items-center gap-1.5 whitespace-nowrap">
                 <span class="size-3.5 rounded-[3px] border" :class="look" />{{ name }}
@@ -389,9 +404,13 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                             v-if="ICONS[lookOf(item.reservation)] && !item.isShort"
                             class="size-3.5 shrink-0"
                             :class="
-                              { seated: 'text-success', late: 'text-late-foreground', past: '', booked: '' }[
-                                lookOf(item.reservation)
-                              ]
+                              {
+                                asked: 'text-booked-line',
+                                seated: 'text-success',
+                                late: 'text-late-foreground',
+                                past: '',
+                                booked: '',
+                              }[lookOf(item.reservation)]
                             "
                           />
                           <TriangleAlert v-if="item.reservation.blockedBy" class="size-3.5 shrink-0" />

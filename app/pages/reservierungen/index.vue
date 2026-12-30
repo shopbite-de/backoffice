@@ -23,6 +23,18 @@ import type { PlanSlot, VisitPreview } from "~/utils/timePlan";
  * | walkIn    | guests at the door                                | when they sit                                   |
  * | tableCard | phones: one table of the day                      | when something else is opened                   |
  *
+ * What guests ask for in the shop has a list of its own beside "Gäste", with the number of those that wait: so nothing
+ * moves when one comes, and who is due stays in view. Which list is shown:
+ *
+ * | event                                            | the list                                                     |
+ * | ------------------------------------------------ | ------------------------------------------------------------ |
+ * | the page is opened and a request waits           | requests, else guests                                        |
+ * | a tap on a list                                  | that one                                                     |
+ * | a request comes while the guests are shown       | stays; the number and the bell say it                        |
+ * | none waits any more, nobody has touched the page | guests again                                                 |
+ * | for 10 s                                         |                                                              |
+ * | no requests by guests, and none left             | guests, without the choice                                   |
+ *
  * All of them close with their button, with Escape and with "back" of the browser (`zeige` in the address, which names
  * the panel only). A form with something typed asks first, also before the page is left or the branch switched; nothing
  * else replaces it.
@@ -43,7 +55,6 @@ const session = useAuthState();
 const maySetUp = computed(() => session.value?.loggedIn && session.value.capabilities.includes("reservationSetup"));
 const isWide = useMediaQuery("(min-width: 48rem)");
 const isOnline = useOnline();
-useHead({ title: "Reservierungen" });
 useKeyboard();
 
 type Table = Pick<DayTable, "id" | "name" | "maxPeople">;
@@ -70,10 +81,14 @@ const day = computed(() => {
 });
 // `day` reads it only later
 
-const book = useReservationDay(day);
+const book = useReservationDay(day, () => requestList.asked());
 const { data, state, failure, off, read, readAgain, step, hasMoved, isBlocked, note, sending, failed } = book;
 const { changed } = useSecondTap();
-const { isOverdue } = useReservationMode();
+const { isOverdue, requests: requestMode } = useReservationMode();
+const { count: waitingCount, tell } = useTableRequests();
+const { current } = useBranch();
+const branch = current.value;
+useNewRequestAlert(useBell());
 /** without a network the layout says so */
 const isStale = computed(() => state.value === "stale" && isOnline.value);
 const go = (to: string | undefined) => {
@@ -105,21 +120,57 @@ const view = computed(() => {
 });
 const viewOptions = computed(() =>
   (data.value?.views ?? []).map((v) => {
-    const inIt = data.value!.reservations.filter(
-      (r) => !["noShow", "cancelled"].includes(r.phase) && r.from < v.to && r.to > v.from,
-    );
+    const inIt = data.value!.reservations.filter((r) => isBooked(r) && r.from < v.to && r.to > v.from);
     return { value: v.label, label: v.label, count: inIt.length };
   }),
 );
 const hasTables = computed(() => !!data.value?.rooms.length);
-/** phones: the guests, or the tables */
-const tab = ref<"guests" | "tables">("guests");
+/** phones: the guests, the tables or the requests; wider the tables are always there */
+const tab = ref<"guests" | "tables" | "requests">("guests");
+const requestList = useRequestList(
+  () => tab.value === "requests",
+  () => (panel.value?.kind === "detail" ? panel.value.id : null),
+);
+const { shown: requests } = requestList;
+const hasRequests = computed(() => requestMode.value === "on" || requests.value.length > 0);
+const shownTab = computed(() => {
+  if (tab.value === "requests" && !hasRequests.value) return "guests";
+  return tab.value === "tables" && isWide.value ? "guests" : tab.value;
+});
+let isFirst = true;
+watch(data, (now) => {
+  if (!now) return;
+  requestList.put(now);
+  tell(branch, now.requests?.map((r) => r.id) ?? []);
+  if (isFirst && requests.value.length) tab.value = "requests";
+  isFirst = false;
+  if (tab.value === "requests" && !requests.value.length && requestList.isCalm() && !panel.value) {
+    tab.value = "guests";
+    now.reservations.forEach((r) => book.hasMoved(r.id));
+  }
+});
+function showTab(next: string | number) {
+  tab.value = next as "guests" | "tables" | "requests";
+  requestList.tidy(data.value);
+}
+useHead({ title: () => (waitingCount.value ? `(${waitingCount.value}) Reservierungen` : "Reservierungen") });
 const tabs = computed(() => {
-  const open = data.value?.reservations.filter((r) => !isFinished(r)).length ?? 0;
+  const open = data.value?.reservations.filter((r) => !isFinished(r) && isBooked(r)).length ?? 0;
   const free = data.value?.rooms.flatMap((r) => r.tables).filter((t) => t.now?.use === "free").length ?? 0;
   return [
     { value: "guests", label: "Gäste", count: open },
-    { value: "tables", label: "Tische", ...(data.value?.isToday && { count: `${free} frei` }) },
+    ...(isWide.value
+      ? []
+      : [
+          {
+            value: "tables",
+            label: "Tische",
+            ...(data.value?.isToday && { count: `${free} frei` }),
+          },
+        ]),
+    ...(hasRequests.value
+      ? [{ value: "requests", label: "Anfragen", count: waitingCount.value, isLoud: waitingCount.value > 0 }]
+      : []),
   ];
 });
 
@@ -259,7 +310,9 @@ onMounted(() => {
 /** The one that is open, as it is now; gone from the day it closes. */
 const opened = computed(() => {
   const now = panel.value;
-  return now?.kind === "detail" ? (data.value?.reservations.find((r) => r.id === now.id) ?? null) : null;
+  if (now?.kind !== "detail") return null;
+  // a request is of any day
+  return [...(data.value?.reservations ?? []), ...requests.value].find((r) => r.id === now.id) ?? null;
 });
 watch([opened, state], () => panel.value?.kind === "detail" && data.value && !opened.value && void hide());
 const openedTable = computed(() => {
@@ -279,6 +332,8 @@ function open(r: Reservation) {
   if (wouldLose())
     return void (notice.value = { kind: "error", message: `Belegt: ${guestName(r)}, ${r.time} bis ${r.until} Uhr` });
   fresh.value = null;
+  // opened again it can be answered again
+  if (decline.isDeclining(r.id)) decline.drop();
   void show({ kind: "detail", id: r.id });
 }
 function create(table: DayTable, slot: PlanSlot) {
@@ -294,8 +349,8 @@ const openWalkIn = async () => {
 
 /* Steps */
 type Undo = { reservation: Reservation; steps: ReservationStep[]; isRest?: boolean };
-/** `about`: gone as soon as the page knows how that one stands */
-const notice = ref<(Notice & { undo?: Undo; about?: string }) | null>(null);
+/** `about`: gone as soon as the page knows how that one stands; `declines`: it waits as long as the message stands */
+const notice = ref<(Notice & { undo?: Undo; about?: string; declines?: string }) | null>(null);
 const noticeLine = useTemplateRef<{ focus: () => void; $el: HTMLElement }>("noticeLine");
 const isUndoing = ref(false);
 /** Nothing of one day stays on the page of another one. */
@@ -315,6 +370,8 @@ const atTables = ({ tables }: Reservation) =>
   tables.length > 1 ? `an ${tablesLabel(tables).replace(/^Tische /, "Tischen ")}` : `am ${tablesLabel(tables)}`;
 const areFree = (r: Reservation) => `${tablesLabel(r.tables)} ${r.tables.length > 1 ? "sind" : "ist"} wieder frei`;
 const DONE: Record<ReservationStep, (r: Reservation) => string> = {
+  confirm: (r) => `Zugesagt: ${inShort(r)}`,
+  decline: (r) => `Abgelehnt: ${shortName(r)}, ${whenOf(r)}`,
   seat: (r) => `${shortName(r)}: ${atTables(r)}`,
   free: (r) => `${areFree(r)} (${shortName(r)})`,
   change: (r) => `Geändert: ${inShort(r)}`,
@@ -333,12 +390,12 @@ const DONE: Record<ReservationStep, (r: Reservation) => string> = {
  */
 async function say(
   message: string,
-  { of, ...more }: Partial<Notice & { undo: Undo; about: string; of: Reservation }> = {},
+  { of, ...more }: Partial<Notice & { undo: Undo; about: string; declines: string; of: Reservation }> = {},
   from?: Element | null,
 ) {
   isAtTop.value = false;
   told = of?.tables.map((t) => t.id) ?? [];
-  notice.value = { kind: "done", message, canUndo: !!more.undo, ...more };
+  notice.value = { kind: "done", message, canUndo: !!more.undo || !!more.declines, ...more };
   changed();
   await nextTick();
   void place();
@@ -379,6 +436,39 @@ function undoOf(before: ReservationStep, now: Reservation): Undo | undefined {
   return { reservation: now, steps: [back] };
 }
 
+/* "Ablehnen" waits for a moment, because it cannot be taken back: useDecline */
+const decline = useDecline(async (reservation) => {
+  const result = await step(reservation, "decline", {}, "undo");
+  if (result.kind === "done" || result.kind === "blocked") return;
+  const why = result.kind === "unknown" ? note(reservation.id)?.message : errorMessage(result.error);
+  void say(`${shortName(reservation)}: ${why}`, {
+    kind: "error",
+    ...(result.kind === "unknown" && { about: reservation.id }),
+  });
+});
+watch(notice, (now) => {
+  const { waiting } = decline;
+  if (waiting.value && now?.declines !== waiting.value.id) void decline.flush();
+});
+watch(decline.waiting, (now) => {
+  if (!now && notice.value?.declines) notice.value = null;
+});
+// somebody else has answered or changed it, or the guest has cancelled: what was tapped was about something else
+watch(data, () => {
+  const asked = decline.waiting.value;
+  const now = asked && requests.value.find((r) => r.id === asked.id);
+  if (!now || now.revision === asked.revision) return;
+  decline.drop();
+  const what = answerOf(now.request) || "Die Anfrage wurde gerade geändert, bitte noch einmal entscheiden";
+  void say(`${shortName(now)}: Nicht abgelehnt. ${what}.`, { kind: "error" });
+});
+function declineSoon(reservation: Reservation) {
+  if (isBlocked(reservation.id)) return;
+  if (panel.value?.kind === "detail") void hide();
+  decline.start(reservation);
+  void say(`${shortName(reservation)} wird abgelehnt`, { declines: reservation.id, of: reservation });
+}
+
 async function run(reservation: Reservation, name: ReservationStep, change = {}, from?: "form"): Promise<StepResult> {
   notice.value = null;
   fresh.value = null;
@@ -403,6 +493,7 @@ async function run(reservation: Reservation, name: ReservationStep, change = {},
 }
 async function tap(reservation: Reservation, name: ReservationStep, stays = false) {
   if (name === "change") return void show({ kind: "change", reservation });
+  if (name === "decline") return declineSoon(reservation);
   const was = panel.value;
   const focused = document.activeElement;
   const result = await run(reservation, name);
@@ -418,6 +509,11 @@ async function closeForm(result?: StepResult) {
   const name = was.kind === "change" ? "change" : was.step;
   if (result.kind === "done") {
     const { reservation } = result;
+    // a request was only put right: now it can be answered
+    if (reservation.phase === "asked") {
+      await show({ kind: "detail", id: reservation.id });
+      return say(DONE[name](reservation), { of: reservation });
+    }
     keepView();
     void hide(name === "change" ? dayQuery(reservation.day) : undefined);
     fresh.value = reservation.id;
@@ -473,6 +569,11 @@ async function late({ what, guest, reservation, error }: LateAnswer) {
 }
 /** What is left of it stays in the message when it stops half way: the next tap goes on from there. */
 async function undo() {
+  if (notice.value?.declines) {
+    const kept = decline.drop();
+    notice.value = null;
+    return kept && say(`${shortName(kept)}: nicht abgelehnt`, { of: kept });
+  }
   const back = notice.value?.undo;
   if (!back || isUndoing.value) return;
   isUndoing.value = true;
@@ -625,7 +726,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
         :class="
           isForm
             ? 'md:grid-rows-1'
-            : (panel
+            : (panel || shownTab === 'requests'
                 ? 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(19rem,1fr)]'
                 : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(12rem,1fr)]') +
               ' lg:grid-cols-[minmax(0,1fr)_19.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
@@ -638,8 +739,8 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
             class="mb-3"
             label="Ansicht"
             :options="tabs"
-            :model-value="tab"
-            @update:model-value="tab = $event as 'guests' | 'tables'"
+            :model-value="shownTab"
+            @update:model-value="showTab"
           />
           <p v-if="!data" class="py-10 text-center text-base text-muted-foreground">Reservierungen werden geladen…</p>
           <div v-else ref="list" class="relative pb-32">
@@ -650,9 +751,20 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               >
             </div>
             <TableTiles
-              v-else-if="tab === 'tables'"
+              v-else-if="shownTab === 'tables'"
               :day="data"
               @open="(table) => show({ kind: 'tableCard', id: table.id })"
+            />
+            <RequestList
+              v-else-if="shownTab === 'requests'"
+              :requests="requests"
+              :is-blocked="isBlocked"
+              :sending="sending"
+              :failed="failed"
+              :is-declining="decline.isDeclining"
+              @open="open"
+              @step="tap"
+              @rendered="measure"
             />
             <VisitList
               v-else
@@ -799,12 +911,32 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
             />
           </template>
           <template #rest>
+            <SegmentedChoice
+              v-if="hasRequests"
+              class="mx-2 mt-2 shrink-0"
+              label="Liste"
+              :options="tabs"
+              :model-value="shownTab"
+              @update:model-value="showTab"
+            />
             <div
               ref="list"
-              class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-3 [scrollbar-width:thin]"
+              class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pb-3 [scrollbar-width:thin]"
+              :class="hasRequests ? 'pt-1.5' : 'pt-2.5'"
             >
+              <RequestList
+                v-if="data && shownTab === 'requests'"
+                :requests="requests"
+                :is-blocked="isBlocked"
+                :sending="sending"
+                :failed="failed"
+                :is-declining="decline.isDeclining"
+                @open="open"
+                @step="tap"
+                @rendered="measure"
+              />
               <VisitList
-                v-if="data"
+                v-else-if="data"
                 :day="data"
                 :is-blocked="isBlocked"
                 :sending="sending"

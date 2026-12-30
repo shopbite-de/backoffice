@@ -1,0 +1,694 @@
+import { mountSuspended } from "@nuxt/test-utils/runtime";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearNuxtData, clearNuxtState, nextTick, useAuthState, useRouter } from "#imports";
+import Layout from "../../app/layouts/default.vue";
+import Heute from "../../app/pages/index.vue";
+import Einstellungen from "../../app/pages/reservierungen/einstellungen.vue";
+import Tag from "../../app/pages/reservierungen/index.vue";
+import type { RequestState, Reservation, ReservationDay, ReservationSettings } from "../../shared/types/backoffice";
+import { firstRead, flush, loggedIn, server, state } from "./server";
+
+/*
+ * What guests ask for in the shop, as the staff meets it: the tables at useRequestList, useDecline and useTableRequests,
+ * and at index.vue which list is shown.
+ */
+const DAY = "/api/reservations/day";
+const SETTINGS = "/api/reservations/settings";
+const WAITING = "/api/reservations/requests";
+const TODAY = "2027-01-02";
+const at = (hour: number) => Date.parse(`${TODAY}T${String(hour).padStart(2, "0")}:00:00+01:00`) / 60_000;
+const idOf = (name: string) => name.charCodeAt(0).toString(16).padStart(32, "0");
+
+type Change = Omit<Partial<Reservation>, "request"> & { request?: Partial<RequestState> };
+const ask = (name: string, { request, ...change }: Change = {}): Reservation => ({
+  id: idOf(name),
+  revision: 1,
+  phase: "asked",
+  from: at(20),
+  to: at(22),
+  stays: null,
+  blockedBy: null,
+  day: TODAY,
+  dayLabel: "Samstag, 2. Januar",
+  startsAt: "2027-01-02T19:00:00.000Z",
+  time: "20:00",
+  timeNote: null,
+  clock: "20:00",
+  until: "22:00",
+  people: 4,
+  name,
+  phone: "0123 456",
+  note: null,
+  tables: [{ id: "t2", name: "T2", room: "Gastraum" }],
+  steps: ["confirm", "change", "decline"],
+  said: "Anfrage, Tisch gehalten bis 18:50",
+  fromYesterday: false,
+  request: { day: "Heute", hold: "bis 18:50", isUrgent: false, answer: null, by: null, isNews: false, ...request },
+  ...change,
+});
+const became = (phase: Reservation["phase"], answer: string, by: string | null, more: Change = {}): Change => ({
+  revision: 2,
+  phase,
+  steps: phase === "expected" ? ["change", "cancel"] : [],
+  ...more,
+  request: { hold: null, answer, by, ...more.request },
+});
+const confirmed = became("expected", "Zugesagt", "theke, 18:31");
+const declined = became("declined", "Abgelehnt", "theke, 18:31");
+const late: Change = {
+  phase: "unanswered",
+  steps: ["confirm", "decline"],
+  request: { hold: "Zeit vorbei", isUrgent: true },
+};
+const guest = (name: string, change: Partial<Reservation> = {}): Reservation => ({
+  ...ask(name),
+  phase: "due",
+  steps: ["seat", "cancel"],
+  said: "Jetzt erwartet",
+  request: null,
+  ...change,
+});
+
+/** what the plugin knows; the day is made of it like on the server */
+let requests: Reservation[] | null;
+let answered: Reservation[];
+let guests: Reservation[];
+const dayNow = (): ReservationDay => ({
+  day: TODAY,
+  label: "Samstag, 2. Januar",
+  isToday: true,
+  isPast: false,
+  previous: "2027-01-01",
+  next: "2027-01-03",
+  holiday: false,
+  hours: "17:00 bis 23:00",
+  reservations: guests,
+  rooms: [
+    {
+      id: "r1",
+      name: "Gastraum",
+      tables: [{ id: "t2", name: "T2", minPeople: 2, maxPeople: 4, active: true, now: null }],
+    },
+  ],
+  views: [{ label: "Abend", from: at(17), to: at(23), ticks: [], slots: [] }],
+  view: 0,
+  now: { at: at(17), label: "17:00" },
+  requests,
+  answered,
+});
+const settings = (isOn: boolean | null): ReservationSettings => ({
+  mode: "book",
+  online:
+    isOn === null
+      ? null
+      : {
+          isOn,
+          minimumNoticeMinutes: 120,
+          daysAhead: 60,
+          lastArrivalMinutes: 60,
+          largestOnlineGroup: 9,
+          holdMinutes: 120,
+        },
+  durations: [{ upToPeople: null, minutes: 120 }],
+  deleteAfterDays: 30,
+  lastDeletion: null,
+  deletionOverdue: false,
+});
+const refusal = (status: number, statusMessage: string, data?: object) =>
+  new Response(JSON.stringify({ statusMessage, data }), { status, headers: { "content-type": "application/json" } });
+
+const settle = async () => {
+  await flush();
+  await nextTick();
+  await flush();
+};
+const pass = async (ms: number) => {
+  vi.advanceTimersByTime(ms);
+  await settle();
+};
+const poll = () => pass(20_000);
+/** what was sent as an answer, "confirm Berg 1" */
+const answers = () =>
+  server.sent
+    .filter((s) => /\/(confirm|decline|change)$/.test(s.path))
+    .map((s) => {
+      const [, id, step] = s.path.match(/(\w{32})\/([\w-]+)$/)!;
+      return `${step} ${id === idOf("Berg") ? "Berg" : "Adam"} ${(s.body as { revision: number }).revision}`;
+    });
+const takes = (name: string, step: string, answer: () => unknown) =>
+  (server.data[`/api/reservations/${idOf(name)}/${step}`] = answer);
+/** the plugin does it, for this page and for every later reading */
+const does = (name: string, step: "confirm" | "decline") =>
+  takes(name, step, () => {
+    const now = ask(name, step === "confirm" ? confirmed : declined);
+    requests = requests!.filter((r) => r.id !== now.id);
+    answered = [now];
+    return now;
+  });
+
+type Page = Awaited<ReturnType<typeof mountSuspended>>;
+let pages: Page[] = [];
+async function open(component: Parameters<typeof mountSuspended>[0], route = "/reservierungen") {
+  if (!pages.length) {
+    await useRouter().push(route);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  }
+  const mounting = mountSuspended(component, { attachTo: document.body, route: false });
+  if (component === Heute) {
+    // its ordering card waits for an answer of its own
+    await firstRead(mounting);
+    await server.last().answer(state("nord"));
+  }
+  pages.push(await mounting);
+  await settle();
+}
+/** the page inside of the layout, which reads the settings and shows the number */
+const openAll = async (component: Parameters<typeof mountSuspended>[0], route?: string) => {
+  await open(Layout, route);
+  await open(component, route);
+};
+const label = (element: Element) => {
+  const copy = element.cloneNode(true) as Element;
+  copy.querySelectorAll(".sr-only").forEach((hidden) => hidden.remove());
+  return copy.textContent!.replace(/\s+/g, " ").trim();
+};
+const card = (name: string) => document.querySelector<HTMLElement>(`li[data-reservation="${idOf(name)}"]`);
+const cards = () =>
+  [...document.querySelectorAll("[aria-label=Anfragen] li")].map((li) => li.textContent.match(/Berg|Adam|Carl/)![0]);
+const buttonIn = (root: Element | null, text: string) =>
+  [...(root?.querySelectorAll<HTMLElement>("button, a") ?? [])].find((b) => label(b).startsWith(text));
+async function tap(root: Element | null, text: string) {
+  const button = buttonIn(root, text);
+  if (!button) throw new Error(`no "${text}" in ${root?.textContent}`);
+  button.click();
+  await settle();
+}
+const body = () => document.body;
+const panel = () => document.querySelector<HTMLElement>("aside, [role=dialog]")!;
+const message = () => [...document.querySelectorAll("p[role=status]")].map((p) => p.textContent.trim()).join("");
+const tab = (name: string) =>
+  [...document.querySelectorAll<HTMLElement>("button[aria-pressed]")].find((b) => label(b).startsWith(name));
+const isTab = (name: string) => tab(name)?.getAttribute("aria-pressed") === "true";
+const touch = () => document.dispatchEvent(new Event("pointerdown"));
+/** the number at "Reservierungen" in the navigation */
+const number = () =>
+  document.querySelector("nav a[href='/reservierungen'] .bg-primary")?.firstChild?.textContent ?? null;
+const vibrate = vi.fn();
+const rings = () => vibrate.mock.calls.filter(([pattern]) => pattern.length === 5).length;
+const { matchMedia } = window;
+
+beforeEach(() => {
+  clearNuxtState();
+  clearNuxtData();
+  server.reset();
+  requests = [];
+  answered = [];
+  guests = [];
+  server.data = new Proxy({} as typeof server.data, {
+    get: (all, path: string) => all[path] ?? (path.startsWith(DAY) ? dayNow : undefined),
+  });
+  server.data[SETTINGS] = () => settings(true);
+  server.data[WAITING] = () => ({ ids: requests && requests.map((r) => r.id) });
+  useAuthState().value = {
+    ...loggedIn("nord"),
+    capabilities: ["orders", "reservations", "reservationSetup"],
+  } as ReturnType<typeof loggedIn>;
+  Object.defineProperty(navigator, "vibrate", { value: vibrate, configurable: true });
+  vibrate.mockClear();
+  window.matchMedia = (query) =>
+    query === "(min-width: 48rem)"
+      ? ({ matches: true, media: query, addEventListener() {}, removeEventListener() {} } as unknown as MediaQueryList)
+      : matchMedia.call(window, query);
+});
+afterEach(() => {
+  pages.forEach((page) => page.unmount());
+  pages = [];
+  document.body.innerHTML = "";
+  window.matchMedia = matchMedia;
+  vi.useRealTimers();
+});
+
+describe("which list is shown", () => {
+  it("opens with the requests while one waits, and says all that is known of it", async () => {
+    requests = [ask("Berg", { note: "Fenster" })];
+    guests = [guest("Gast")];
+    await openAll(Tag);
+    expect(isTab("Anfragen")).toBe(true);
+    for (const fact of ["20:00", "Heute", "Berg", "4 Pers.", "Tisch T2", "0123 456", "Fenster", "bis 18:50"])
+      expect(card("Berg")!.textContent).toContain(fact);
+    expect(card("Gast")).toBeNull();
+    tab("Gäste")!.click();
+    await settle();
+    expect(card("Gast")).not.toBeNull();
+    expect(card("Berg")).toBeNull();
+  });
+  it("opens with the guests when none waits; one that comes changes only the number", async () => {
+    guests = [guest("Gast")];
+    await openAll(Tag);
+    expect(isTab("Gäste")).toBe(true);
+    requests = [ask("Berg")];
+    await poll();
+    expect(isTab("Gäste")).toBe(true);
+    expect(label(buttonIn(body(), "Anfragen")!)).toBe("Anfragen1");
+    expect(number()).toBe("1");
+  });
+  it("goes back to the guests when none waits any more and nobody touches the page", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "confirm");
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    touch();
+    await poll();
+    // it still says what became of it
+    expect(isTab("Anfragen")).toBe(true);
+    await pass(60_000);
+    expect(isTab("Gäste")).toBe(true);
+  });
+  it.each<[string, ReservationSettings, Reservation[] | null]>([
+    ["not switched on", settings(false), []],
+    ["an older plugin", settings(null), null],
+  ])("%s: the page is as before", async (_name, answer, none) => {
+    server.data[SETTINGS] = () => answer;
+    requests = none;
+    guests = [guest("Gast")];
+    await openAll(Tag);
+    expect(document.body.textContent).not.toContain("Anfrage");
+    expect(card("Gast")).not.toBeNull();
+    expect(server.calls.filter((c) => c.includes("asked"))).toEqual([]);
+  });
+  it("switched off again, those that are left can still be answered", async () => {
+    server.data[SETTINGS] = () => settings(false);
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    expect(buttonIn(card("Berg"), "Zusagen")).toBeDefined();
+  });
+});
+
+describe("an answer", () => {
+  it("one tap confirms, and the card says so at its place", async () => {
+    requests = [ask("Adam"), ask("Berg")];
+    does("Adam", "confirm");
+    await openAll(Tag);
+    touch();
+    await tap(card("Adam"), "Zusagen");
+    expect(answers()).toEqual(["confirm Adam 1"]);
+    expect(cards()).toEqual(["Adam", "Berg"]);
+    expect(card("Adam")!.textContent).toContain("Zugesagt");
+    expect(buttonIn(card("Adam"), "Zusagen")).toBeUndefined();
+    expect(buttonIn(card("Adam"), "Anrufen")!.getAttribute("href")).toBe("tel:0123456");
+    expect(message()).toContain("Zugesagt: Adam");
+  });
+  it("nothing is sent twice while the first answer is on its way", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "confirm");
+    let release = () => {};
+    server.hold.set(`/api/reservations/${idOf("Berg")}/confirm`, new Promise<void>((r) => (release = r)));
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    await tap(card("Berg"), "Speichert");
+    await tap(card("Berg"), "Ablehnen");
+    release();
+    await settle();
+    await pass(9000);
+    expect(answers()).toEqual(["confirm Berg 1"]);
+  });
+  it("a no is sent after 8 seconds, and not at all after Rückgängig", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "decline");
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    expect(card("Berg")!.textContent).toContain("Wird abgelehnt");
+    await pass(1000);
+    await tap(body(), "Rückgängig");
+    await pass(9000);
+    expect(answers()).toEqual([]);
+    expect(buttonIn(card("Berg"), "Zusagen")).toBeDefined();
+    await tap(card("Berg"), "Ablehnen");
+    await pass(7900);
+    expect(answers()).toEqual([]);
+    await pass(200);
+    expect(answers()).toEqual(["decline Berg 1"]);
+    expect(card("Berg")!.textContent).toContain("Abgelehnt");
+  });
+  it.each<[string, () => unknown]>([
+    ["the message is closed", () => tap(body(), "Meldung schließen")],
+    ["another one is declined", () => tap(card("Adam"), "Ablehnen")],
+    ["another one is confirmed", () => tap(card("Adam"), "Zusagen")],
+    ["the page is left", () => pages.pop()!.unmount()],
+    ["the branch is switched", () => tapBranch()],
+    [
+      "the screen goes dark",
+      () => {
+        Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+        Reflect.deleteProperty(document, "visibilityState");
+      },
+    ],
+  ])("a no is sent at once when %s", async (_name, act) => {
+    requests = [ask("Adam"), ask("Berg")];
+    does("Berg", "decline");
+    does("Adam", "confirm");
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(1000);
+    if (_name.includes("closed")) {
+      const close = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Meldung schließen"))!;
+      close.click();
+    } else await act();
+    await settle();
+    expect(answers()).toContain("decline Berg 1");
+    expect(answers().filter((a) => a.startsWith("decline Berg"))).toHaveLength(1);
+  });
+  it("opened again before it is sent, it can be answered again", async () => {
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(1000);
+    card("Berg")!.querySelector<HTMLElement>("[data-open]")!.click();
+    await settle();
+    await pass(9000);
+    expect(answers()).toEqual([]);
+    expect(buttonIn(panel(), "Zusagen")).toBeDefined();
+  });
+});
+async function tapBranch() {
+  const select = document.querySelector<HTMLSelectElement>("header select")!;
+  select.value = "sued";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  await settle();
+}
+
+describe("somebody else, the guest or the clock is faster", () => {
+  it("a second yes says who has said it, and is no error", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "confirm");
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    expect(card("Berg")!.textContent).toContain("theke, 18:31");
+  });
+  it("a yes after somebody has declined says so and changes nothing", async () => {
+    requests = [ask("Berg")];
+    const now = ask("Berg", declined);
+    takes("Berg", "confirm", () => {
+      requests = [];
+      answered = [now];
+      return refusal(409, "Nicht zugesagt. Abgelehnt (theke, 18:31).", { reason: "changed", reservation: now });
+    });
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    expect(message()).toContain("Nicht zugesagt. Abgelehnt (theke, 18:31).");
+    expect(card("Berg")!.textContent).toContain("Abgelehnt");
+    expect(buttonIn(card("Berg"), "Zusagen")).toBeUndefined();
+  });
+  it.each<[string, Change, string]>([
+    ["confirmed by somebody else", confirmed, "Zugesagt"],
+    ["cancelled by the guest", became("cancelled", "Vom Gast storniert", "18:31"), "Vom Gast storniert"],
+  ])("%s while the page is used: the card stays and says it", async (_name, change, said) => {
+    requests = [ask("Adam"), ask("Berg")];
+    await openAll(Tag);
+    await pass(12_000);
+    touch();
+    requests = [ask("Berg")];
+    answered = [ask("Adam", change)];
+    await pass(8000);
+    expect(server.calls.at(-1)).toContain(`asked=${idOf("Adam")}@${TODAY}`);
+    expect(cards()).toEqual(["Adam", "Berg"]);
+    expect(card("Adam")!.textContent).toContain(said);
+    expect(buttonIn(card("Adam"), "Zusagen")).toBeUndefined();
+    expect(number()).toBe("1");
+  });
+  it("found nowhere any more it was answered", async () => {
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    requests = [];
+    await poll();
+    expect(card("Berg")!.textContent).toContain("Schon beantwortet");
+  });
+  it("the same while it is open: it says what became of it", async () => {
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    card("Berg")!.querySelector<HTMLElement>("[data-open]")!.click();
+    await settle();
+    requests = [];
+    answered = [
+      ask("Berg", { ...became("cancelled", "Vom Gast storniert", "18:31"), said: "Vom Gast storniert am …" }),
+    ];
+    await poll();
+    await poll();
+    expect(panel().textContent).toContain("Vom Gast storniert");
+    expect(buttonIn(panel(), "Zusagen")).toBeUndefined();
+  });
+  it("a no that waits is dropped when somebody else was faster", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "decline");
+    await openAll(Tag);
+    await pass(15_000);
+    await tap(card("Berg"), "Ablehnen");
+    requests = [];
+    answered = [ask("Berg", confirmed)];
+    await pass(5000);
+    expect(message()).toContain("Berg: Nicht abgelehnt. Zugesagt (theke, 18:31).");
+    await pass(9000);
+    expect(answers()).toEqual([]);
+  });
+  it("its time runs out: the card stays, its buttons are deaf for a moment, then a late yes is possible", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "confirm");
+    await openAll(Tag);
+    requests = [ask("Berg", late)];
+    await poll();
+    expect(card("Berg")!.textContent).toContain("Zeit vorbei");
+    await tap(card("Berg"), "Zusagen");
+    expect(answers()).toEqual([]);
+    await pass(900);
+    await tap(card("Berg"), "Zusagen");
+    expect(answers()).toEqual(["confirm Berg 1"]);
+  });
+  it("a no that waits goes on when only its time runs out", async () => {
+    requests = [ask("Berg")];
+    does("Berg", "decline");
+    await openAll(Tag);
+    await pass(15_000);
+    await tap(card("Berg"), "Ablehnen");
+    requests = [ask("Berg", late)];
+    await pass(8100);
+    expect(answers()).toEqual(["decline Berg 1"]);
+  });
+  it("a late yes without its table offers the free ones, and names the chosen one", async () => {
+    const free = {
+      suggested: ["t3"],
+      until: "22:00",
+      tables: [{ id: "t3", name: "T3", room: "Gastraum", minPeople: 2, maxPeople: 4, fits: true, stillSeated: false }],
+    };
+    requests = [ask("Berg", late)];
+    takes("Berg", "confirm", () => refusal(409, "Der Tisch ist inzwischen vergeben.", { reason: "taken", free }));
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    expect(panel().textContent).toContain("An welchen Tisch?");
+    does("Berg", "confirm");
+    panel()
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(server.sent.at(-1)!.body).toEqual({ revision: 1, tableIds: ["t3"] });
+  });
+  it("without any free table it says so and offers no button that cannot work", async () => {
+    requests = [ask("Berg", late)];
+    const free = { suggested: [], until: null, tables: [] };
+    takes("Berg", "confirm", () => refusal(409, "Nichts frei.", { reason: "taken", free }));
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    expect(panel().textContent).toContain("Es ist auch kein anderer Tisch frei");
+    expect(buttonIn(panel(), "Mit diesem Tisch zusagen")).toBeUndefined();
+  });
+});
+
+describe("no answer from the server", () => {
+  it("looks what became of it, also when it is on another day", async () => {
+    requests = [ask("Berg", { day: "2027-01-09" })];
+    takes("Berg", "confirm", () => {
+      requests = [];
+      answered = [ask("Berg", { ...confirmed, day: "2027-01-09" })];
+      return refusal(504, "Shopware ist gerade nicht erreichbar");
+    });
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    expect(server.calls.at(-1)).toContain("asked=");
+    expect(card("Berg")!.textContent).toContain("Zugesagt");
+    expect(answers()).toHaveLength(1);
+  });
+  it("was not stored: it says so, and the same tap works again", async () => {
+    requests = [ask("Berg")];
+    takes("Berg", "confirm", () => refusal(504, "Shopware ist gerade nicht erreichbar"));
+    await openAll(Tag);
+    await tap(card("Berg"), "Zusagen");
+    await pass(900);
+    expect(buttonIn(card("Berg"), "Noch einmal zusagen")).toBeDefined();
+    does("Berg", "confirm");
+    await tap(card("Berg"), "Noch einmal zusagen");
+    expect(card("Berg")!.textContent).toContain("Zugesagt");
+  });
+  it("a no without an answer is looked up and said as well", async () => {
+    requests = [ask("Berg")];
+    takes("Berg", "decline", () => refusal(504, "Shopware ist gerade nicht erreichbar"));
+    await openAll(Tag);
+    await tap(card("Berg"), "Ablehnen");
+    await pass(8100);
+    expect(message()).toContain("Berg: Keine Antwort");
+  });
+});
+
+describe("nothing moves under a finger", () => {
+  it("a new one comes at the end while the page is used, and to its place when it is calm", async () => {
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    await pass(15_000);
+    touch();
+    requests = [ask("Adam"), ask("Berg")];
+    await pass(5000);
+    expect(cards()).toEqual(["Berg", "Adam"]);
+    await poll();
+    expect(cards()).toEqual(["Adam", "Berg"]);
+  });
+  it("only the most urgent one has the filled button", async () => {
+    requests = [ask("Adam"), ask("Berg")];
+    await openAll(Tag);
+    expect(["Adam", "Berg"].map((n) => buttonIn(card(n), "Zusagen")!.dataset.variant)).toEqual(["go", "outline"]);
+  });
+});
+
+describe("another time or table first", () => {
+  it("a change leaves it open, with Zusagen as the next tap", async () => {
+    requests = [ask("Berg")];
+    takes("Berg", "change", () => {
+      requests = [ask("Berg", { revision: 2, name: "Berg" })];
+      return requests[0];
+    });
+    await openAll(Tag);
+    card("Berg")!.querySelector<HTMLElement>("[data-open]")!.click();
+    await settle();
+    await tap(panel(), "Ändern");
+    const phone = [...document.querySelectorAll("label")].find((l) => l.textContent.includes("Telefon"))!
+      .control as HTMLInputElement;
+    phone.value = "0999";
+    phone.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    panel()
+      .querySelector("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(answers()).toEqual(["change Berg 1"]);
+    expect(buttonIn(panel(), "Zusagen")).toBeDefined();
+  });
+});
+
+describe("in the plan and the list", () => {
+  it("has a bar of its own look at its table, and does not count as a reservation", async () => {
+    guests = [ask("Berg"), guest("Gast", { from: at(17), to: at(19) })];
+    requests = [ask("Berg")];
+    await openAll(Tag);
+    const bar = document.querySelector(`[aria-label='Zeitplan der Tische'] [data-open="${idOf("Berg")}"]`)!;
+    expect(bar.className).toContain("border-dashed");
+    expect(bar.textContent).toContain("Anfrage");
+    expect(document.querySelector("[aria-label=Farben]")!.textContent).toContain("Anfrage");
+    expect(document.body.textContent).toContain("1 Reservierung, 4 Personen");
+  });
+  it("one that the guest has cancelled stands among those who come, until its time", async () => {
+    const news = became("cancelled", "Vom Gast storniert", "18:31", { request: { isNews: true }, steps: ["restore"] });
+    guests = [ask("Berg", news), guest("Gast")];
+    await openAll(Tag);
+    expect(card("Berg")!.closest("section")!.getAttribute("aria-label")).toBe("Als Nächstes");
+    expect(card("Berg")!.textContent).toContain("Vom Gast storniert");
+    guests = [ask("Berg", { ...news, request: { answer: "Vom Gast storniert" } }), guest("Gast")];
+    await poll();
+    expect(card("Berg")!.closest("details")).not.toBeNull();
+  });
+});
+
+describe("the bell and the number", () => {
+  beforeEach(() => (server.data["/api/orders/today"] = () => []));
+  it.each<[string, Parameters<typeof mountSuspended>[0], string]>([
+    ["Heute", Heute, "/"],
+    ["the reservation page", Tag, "/reservierungen"],
+  ])("rings once for a new one on %s, and the number stays until it is answered", async (_name, page, route) => {
+    requests = [ask("Berg")];
+    await openAll(page, route);
+    // it was there before the page
+    expect([rings(), number()]).toEqual([0, "1"]);
+    requests = [ask("Berg"), ask("Adam")];
+    await poll();
+    expect([rings(), number()]).toEqual([1, "2"]);
+    requests = [ask("Berg", late)];
+    await poll();
+    expect([rings(), number()]).toEqual([1, "1"]);
+    requests = [];
+    await poll();
+    expect([rings(), number()]).toEqual([1, null]);
+  });
+  it("is asked once in 20 seconds: by the layout, or by the page with its day", async () => {
+    await openAll(Heute, "/");
+    const before = server.calls.filter((c) => c.includes(WAITING)).length;
+    await poll();
+    await poll();
+    expect(server.calls.filter((c) => c.includes(WAITING))).toHaveLength(before + 2);
+  });
+  it("on the reservation page nobody asks for the number besides", async () => {
+    await openAll(Tag);
+    await poll();
+    expect(server.calls.filter((c) => c.includes(WAITING))).toEqual([]);
+  });
+  it.each([
+    ["an older plugin", settings(null)],
+    ["no book", { ...settings(null), mode: "missing" as const }],
+  ])("%s is not asked", async (_name, answer) => {
+    server.data[SETTINGS] = () => answer;
+    await openAll(Heute, "/");
+    await poll();
+    expect(server.calls.filter((c) => c.includes(WAITING))).toEqual([]);
+    expect(rings()).toBe(0);
+  });
+  it("a failed read leaves the number, and what came meanwhile rings afterwards", async () => {
+    requests = [ask("Berg")];
+    await openAll(Heute, "/");
+    server.data[WAITING] = () => refusal(503, "weg");
+    await poll();
+    expect(number()).toBe("1");
+    requests = [ask("Berg"), ask("Adam")];
+    server.data[WAITING] = () => ({ ids: requests!.map((r) => r.id) });
+    await poll();
+    expect([rings(), number()]).toEqual([1, "2"]);
+  });
+});
+
+describe("the settings", () => {
+  it("say what switching on needs, switch on, and save the rules", async () => {
+    server.data[SETTINGS] = () => settings(false);
+    const patch = "/api/reservations/setup/settings";
+    server.data[patch] = () => settings(true);
+    await open(Einstellungen, "/reservierungen/einstellungen");
+    expect(document.body.textContent).toContain("auch jede vom Telefon");
+    await tap(body(), "Anfragen einschalten");
+    expect(server.sent.at(-1)).toEqual({ path: patch, body: { mode: "online" } });
+    await tap(body(), "Regeln speichern");
+    document
+      .querySelector<HTMLElement>("#voraus")!
+      .closest("form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await settle();
+    expect(server.sent.at(-1)!.body).toEqual({
+      minimumNoticeMinutes: 120,
+      daysAhead: 60,
+      lastArrivalMinutes: 60,
+      largestOnlineGroup: 9,
+      holdMinutes: 120,
+    });
+    await tap(body(), "Anfragen ausschalten");
+    expect(server.sent.at(-1)!.body).toEqual({ mode: "book" });
+  });
+  it("are not there with an older plugin", async () => {
+    server.data[SETTINGS] = () => settings(null);
+    await open(Einstellungen, "/reservierungen/einstellungen");
+    expect(document.body.textContent).toContain("Wie lange bleiben Ihre Gäste?");
+    expect(document.body.textContent).not.toContain("Tischanfragen");
+  });
+});

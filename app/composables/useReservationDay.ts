@@ -88,13 +88,19 @@ export type StepResult =
  * | the page is closed meanwhile         | the step goes on, its answer is shown by nobody                              |
  * | an entry was stored or refused       | `readAgain`: a read that is on its way was sent before it and is dropped     |
  */
-export function useReservationDay(day: Ref<string | undefined>) {
+export function useReservationDay(
+  day: Ref<string | undefined>,
+  /** the requests on the page, as `<id>@<day>`: the answer says what became of those that wait no longer */
+  asked: () => string[] = () => [],
+) {
   const api = useBranchApi();
   const { current, elsewhere } = useBranch();
   const { mode, put } = useReservationMode();
   const branch = current.value;
 
   const data = shallowRef<ReservationDay | null>(null);
+  /** everything of an answer: a request that waits, or was just answered, can be of any day */
+  const everyOf = (d: ReservationDay) => [...(d.requests ?? []), ...d.answered, ...d.reservations];
   const failure = shallowRef<unknown>(null);
   const off = ref<string | null>(null);
   /** a plugin that is too old for this page answers the day all the same */
@@ -115,18 +121,18 @@ export function useReservationDay(day: Ref<string | undefined>) {
     const mine = (reading = { day: day.value });
     const before = steps;
     try {
-      const answer = await api<ReservationDay>(`/api/reservations/day${mine.day ? `?day=${mine.day}` : ""}`, {
-        timeout: TIMEOUT,
-      });
+      const query = [mine.day && `day=${mine.day}`, ...asked().map((r) => `asked=${r}`)].filter(Boolean).join("&");
+      const answer = await api<ReservationDay>(`/api/reservations/day${query && `?${query}`}`, { timeout: TIMEOUT });
       if (reading !== mine) return;
       if (before === steps) {
-        settleChanged(data.value?.reservations, answer.reservations);
+        settleChanged(data.value, answer);
+        const all = everyOf(answer);
         data.value = answer;
         failure.value = null;
         off.value = null;
         if (mode.value === "off") put(branch, "book");
         for (const [id, revision] of unanswered) {
-          if (notes.has(id) && answer.reservations.some((r) => r.id === id && r.revision === revision)) {
+          if (notes.has(id) && all.some((r) => r.id === id && r.revision === revision)) {
             unsaved.set(id, revision);
             notes.set(id, { kind: "error", message: NOT_STORED });
           } else notes.delete(id);
@@ -134,7 +140,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
         }
         unanswered.clear();
         for (const [id, revision] of unsaved) {
-          if (answer.reservations.some((r) => r.id === id && r.revision === revision)) continue;
+          if (all.some((r) => r.id === id && r.revision === revision)) continue;
           unsaved.delete(id);
           notes.delete(id);
         }
@@ -208,11 +214,12 @@ export function useReservationDay(day: Ref<string | undefined>) {
     ];
     return lists.map((l) => l.map((r) => r.id).join()).join("|");
   };
-  function settleChanged(before: Reservation[] | undefined, now: Reservation[]) {
+  function settleChanged(before: ReservationDay | null, now: ReservationDay) {
     if (!before) return;
-    const haveMoved = order(before) !== order(now);
-    const known = new Set(before.map(looks));
-    for (const r of now) if (haveMoved || !known.has(looks(r))) settle(r.id);
+    const haveMoved = order(before.reservations) !== order(now.reservations);
+    const known = new Set(everyOf(before).map(looks));
+    if (haveMoved) for (const r of now.reservations) settle(r.id);
+    for (const r of everyOf(now)) if (!known.has(looks(r))) settle(r.id);
   }
   /** a step that has changed nothing, by reservation, with its revision: said until there is another one */
   const unsaved = shallowReactive(new Map<string, number>());
@@ -221,16 +228,20 @@ export function useReservationDay(day: Ref<string | undefined>) {
 
   function show(reservation: Reservation) {
     if (!data.value) return;
-    const list = data.value.reservations;
-    data.value = {
-      ...data.value,
-      reservations: list.map((r) =>
+    const before = data.value;
+    const put = (list: Reservation[]) =>
+      list.map((r) =>
         r.id === reservation.id && r.revision <= reservation.revision
           ? { ...reservation, fromYesterday: r.fromYesterday && !isFinished(reservation) }
           : r,
-      ),
+      );
+    data.value = {
+      ...before,
+      reservations: put(before.reservations),
+      requests: before.requests && put(before.requests),
+      answered: put(before.answered),
     };
-    settleChanged(list, data.value.reservations);
+    settleChanged(before, data.value);
   }
 
   /** `form`: tapped in a form, which shows a refusal itself; `undo`: takes back what was just done */
@@ -252,6 +263,8 @@ export function useReservationDay(day: Ref<string | undefined>) {
         method: "POST",
         body,
         timeout: TIMEOUT,
+        // a "no" that waited is sent when the page is closed at the latest
+        ...(name === "decline" && { keepalive: true }),
       });
       steps++;
       settle(id);

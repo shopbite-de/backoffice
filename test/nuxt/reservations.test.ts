@@ -47,6 +47,7 @@ const reservation = (change: Partial<Reservation> = {}): Reservation => ({
   steps: ["seat", "no-show", "change", "cancel"],
   said: "20 Min. zu spät",
   fromYesterday: false,
+  request: null,
   ...change,
 });
 const seated = (change: Partial<Reservation> = {}) =>
@@ -94,6 +95,8 @@ const dayOf = (reservations: Reservation[], change: Partial<ReservationDay> = {}
   ],
   view: 0,
   now: { at: at(17), label: "17:00" },
+  requests: null,
+  answered: [],
   ...change,
 });
 const refusal = (status: number, statusMessage: string, data?: object) =>
