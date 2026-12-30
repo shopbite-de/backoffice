@@ -121,6 +121,8 @@ vi.stubGlobal("fetch", async (input: string | URL | Request, init: RequestInit =
       server.hold.get(path),
       new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason))),
     ]);
+    // the connection breaks
+    if (answer instanceof Error) throw answer;
     return answer instanceof Response ? answer : elsewhere ? refused(active) : json(answer, 200, named);
   }
   return new Promise<Response>((resolve, reject) => {

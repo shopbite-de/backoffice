@@ -80,7 +80,7 @@ describe("Vorbestellungen", () => {
       "2 Tage vorher",
     ]);
     expect(select().options).toHaveLength(15);
-    expect(text()).toContain("Bis zum Tag 3. Der Bon druckt am Wunschtag um 06:00 Uhr.");
+    expect(text()).toContain("Bis zum Tag 3. Der Bon druckt am Wunschtag spätestens um 06:00 Uhr.");
     expect(button().attributes("aria-disabled")).toBe("true");
     await save();
     expect(saves()).toEqual([]);
@@ -123,7 +123,13 @@ describe("Vorbestellungen", () => {
     expect(text()).toContain("Shopware ist gerade nicht erreichbar");
     expect(section().find("select").exists()).toBe(false);
     server.data[PATH] = load;
+    let deliver = () => {};
+    server.hold.set(PATH, new Promise<void>((resolve) => (deliver = resolve)));
     await section().get("button").trigger("click");
+    await settle();
+    // what is below does not jump up and down again
+    expect(text()).toContain("Shopware ist gerade nicht erreichbar");
+    deliver();
     await settle();
     expect(select().value).toBe("3");
   });
@@ -170,7 +176,14 @@ describe("a save", () => {
     expect(select().value).toBe("5");
     expect(text()).toContain("Nicht gespeichert. Shopware ist gerade nicht erreichbar. Bitte noch einmal speichern.");
     expect(button().attributes("aria-disabled")).toBe("false");
+    // the error stays until the answer is there: what is below does not jump up and down again
+    let deliver = () => {};
+    server.hold.set(PATH, new Promise<void>((resolve) => (deliver = resolve)));
     await save();
+    expect(text()).toContain("Speichert…");
+    expect(text()).toContain("Nicht gespeichert.");
+    deliver();
+    await settle();
     expect(text()).toContain("Gespeichert");
     expect(text()).not.toContain("Nicht gespeichert");
   });
@@ -269,6 +282,47 @@ describe("a save", () => {
     page.unmount();
     await open();
     expect(text()).not.toContain("Nicht gespeichert.");
+  });
+});
+
+describe("the branch is switched during a save, and the answer comes while the other one is shown", () => {
+  /** Süd is shown when the answer comes; then back to Nord. */
+  async function switchDuringSave(answer: () => unknown) {
+    let deliver = () => {};
+    answers = [answer];
+    await open();
+    await choose(5);
+    server.hold.set(PATH, new Promise<void>((resolve) => (deliver = resolve)));
+    await save();
+    page.unmount();
+    server.branch = "sued";
+    useAuthState().value = loggedIn("sued");
+    server.hold.clear();
+    deliver();
+    // the read after the failure is refused, because Süd is active
+    await settle();
+    server.branch = "nord";
+    useAuthState().value = loggedIn("nord");
+    await open();
+  }
+
+  it("a refused save says why", async () => {
+    await switchDuringSave(() => problem(502, "Shopware ist gerade nicht erreichbar"));
+    expect(select().value).toBe("3");
+    expect(text()).toContain("Nicht gespeichert. Shopware ist gerade nicht erreichbar. Bitte noch einmal speichern.");
+    expect(text()).not.toContain("Keine Verbindung");
+  });
+
+  it("a lost answer: not saved, as the branch says when it is read again", async () => {
+    await switchDuringSave(() => new TypeError("Failed to fetch"));
+    expect(text()).toContain("Nicht gespeichert. Der Shop hat nicht geantwortet. Bitte noch einmal speichern.");
+  });
+
+  it("a lost answer: saved, as the branch says when it is read again", async () => {
+    await switchDuringSave(() => ((stored = settings(5)), new TypeError("Failed to fetch")));
+    expect(select().value).toBe("5");
+    expect(text()).toContain("Gespeichert");
+    expect(text()).not.toMatch(/Nicht gespeichert|Keine Verbindung/);
   });
 });
 
