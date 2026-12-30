@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useEventListener } from "@vueuse/core";
+
 /**
  * What is open beside the plan. From 768 px it is a column of the page (upright tablets: below the plan), a form of the whole
  * height, so that it needs no scrolling; it shows the guests of the day while nothing is open. On phones a sheet, a form the whole screen.
@@ -14,7 +16,11 @@ const props = defineProps<{
   isWide: boolean;
   focus: () => void;
 }>();
-const emit = defineEmits<{ close: [] }>();
+const emit = defineEmits<{
+  close: [];
+  /** the sheet has come to the page: it is over whatever was there, also over a question that is open */
+  sheet: [];
+}>();
 
 const host = document.createElement("div");
 host.className = "contents";
@@ -37,13 +43,20 @@ function refocus() {
   field?.focus();
   return !!field;
 }
-/** The question it may open would close at the same key, once that comes to the document. */
-function onEscape(event: KeyboardEvent) {
-  if (!props.open) return;
+/**
+ * Escape closes the column wherever the focus is, also on the plan beside it; a sheet and a question have their own.
+ * The question it may open would close at the same key, once that comes to the window.
+ */
+useEventListener(document, "keydown", (event) => {
+  if (event.key !== "Escape" || !props.isWide || !props.open) return;
+  if (document.querySelector("[role=dialog], [role=alertdialog]")) return;
   event.stopPropagation();
   emit("close");
+});
+function onOpen() {
+  if (!refocus()) props.focus();
+  emit("sheet");
 }
-const onOpen = () => refocus() || props.focus();
 </script>
 
 <template>
@@ -53,7 +66,6 @@ const onOpen = () => refocus() || props.focus();
     class="flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card"
     :class="isForm && 'absolute inset-y-0 right-0 w-96'"
     :aria-label="open ? title : 'Gäste'"
-    @keydown.esc="onEscape"
   >
     <div v-if="open" :ref="adopt" class="contents" />
     <slot v-else name="rest" />

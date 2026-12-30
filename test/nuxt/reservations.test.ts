@@ -810,7 +810,7 @@ describe("guests at the door", () => {
     server.data[WALK] = () => guests();
     await press(buttons().find((b) => label(b).startsWith("An Tisch T2 setzen")));
     expect(sent(WALK)).toEqual([{ attemptId: expect.any(String), people: 2, tableIds: ["t2"] }]);
-    expect(seen()).toContain("2 Personen an Tisch T2 gesetzt, bis etwa 21:00 Uhr");
+    expect(seen()).toContain("2 Personen am Tisch T2, bis etwa 21:00");
     server.data[`${ENTRY}/${ID}/no-show`] = () => reservation({ revision: 3, name: "" });
     server.data[`${ENTRY}/${ID}/cancel`] = () => reservation({ revision: 4, name: "", phase: "cancelled", steps: [] });
     await pass(800);
@@ -884,9 +884,7 @@ describe("a new reservation", () => {
     server.data[ENTRY] = () => ({ reservation: reservation({ dayLabel: "Samstag, 2. Januar" }), asSent: true });
     await tap("Eintragen");
     expect(entries()[0]).toMatchObject({ people: 4, name: "Anna Muster", phone: "0123 456", tableIds: ["t3"] });
-    expect(document.activeElement?.textContent.trim()).toBe(
-      "Eingetragen: Anna Muster, 4 Personen, Samstag, 2. Januar, 19:00 Uhr, Tisch T2",
-    );
+    expect(document.activeElement?.textContent.trim()).toBe("Eingetragen: Anna Muster, 4 Pers., heute 19:00, Tisch T2");
   });
 
   it("two taps on Eintragen are one entry", async () => {
@@ -1194,7 +1192,7 @@ describe("Ändern", () => {
     await type("Notiz", "");
     await tap(SAVE);
     expect(sent(CHANGE)).toEqual([{ revision: 1, phone: "0999", note: null }]);
-    expect(seen()).toContain("Geändert: Anna Muster, 4 Personen, Samstag, 2. Januar, 19:00 Uhr, Tisch T2");
+    expect(seen()).toContain("Geändert: Anna Muster, 4 Pers., heute 19:00, Tisch T2");
   });
 
   it("the times stand in their order, with the present one among them", async () => {
@@ -1620,6 +1618,185 @@ describe("in a hurry", () => {
     await type("Name", "Mia Muster");
   }
 
+  describe("the question is over the sheet", () => {
+    const layer = (selector: string) =>
+      Number(/(?:^|\s)z-\[?(\d+)/.exec(document.querySelector(selector)!.getAttribute("class")!)![1]);
+    /** what the finger, the keys and a screen reader meet */
+    const isReachable = () => {
+      const question = document.querySelector<HTMLElement>("[role=alertdialog]")!;
+      return {
+        over: layer("[role=alertdialog]") > layer("[role=dialog]"),
+        overlay: layer("[data-slot=alert-dialog-overlay]") > layer("[role=dialog]"),
+        taps: question.style.pointerEvents,
+        hidden: question.closest("[aria-hidden=true]") !== null,
+        focus: question.contains(document.activeElement),
+        last: !!(
+          document.querySelector("[role=dialog]")!.compareDocumentPosition(question) & Node.DOCUMENT_POSITION_FOLLOWING
+        ),
+      };
+    };
+    const REACHABLE = { over: true, overlay: true, taps: "auto", hidden: false, focus: true, last: true };
+
+    it.each([0, 1, 2, 3, 4])("asked after %i turns", async (turns) => {
+      setWidth(turns % 2 === 1);
+      await open(Tag);
+      await openEntry();
+      for (let i = turns; i > 0; i--) await turn(i % 2 === 0);
+      await close();
+      await pass(50);
+      expect(isReachable()).toEqual(REACHABLE);
+    });
+
+    it("turned while it is asked", async () => {
+      await open(Tag);
+      await openEntry();
+      await close();
+      for (const wide of [false, true, false]) await turn(wide);
+      await pass(50);
+      expect(isReachable()).toEqual(REACHABLE);
+      await tap("Weiter eintragen");
+      expect(field("Name").value).toBe("Mia Muster");
+    });
+  });
+
+  it("Escape with the focus on the plan asks too", async () => {
+    await open(Tag);
+    await openEntry();
+    const bar = document.querySelector<HTMLElement>(`[data-open="${BEN}"]`)!;
+    bar.focus();
+    bar.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    await settle();
+    expect(isAsked()).toBe(true);
+  });
+
+  describe("the message", () => {
+    const LINE = "Anna Muster: am Tisch T2";
+    const seat = () => press(row().querySelector("[data-open] ~ button"));
+    /** here every focus is `:focus-visible`; in a browser the one after a tap is not */
+    const asAfterATap = () => (document.activeElement as HTMLElement).blur();
+
+    it("goes by itself when something was done, the opened one still has the way back", async () => {
+      await open(Tag);
+      server.data[DAY] = () => dayOf([seated(), ben()]);
+      await seat();
+      asAfterATap();
+      await pass(7900);
+      expect(seen()).toContain(LINE);
+      await pass(200);
+      expect(seen()).not.toContain(LINE);
+      await openRow();
+      expect(button("Doch nicht da")).toBeTruthy();
+    });
+
+    it("stays while the mouse is on it", async () => {
+      await open(Tag);
+      await seat();
+      asAfterATap();
+      const line = button("Rückgängig").parentElement!;
+      const point = (name: string, pointerType: string) =>
+        line.dispatchEvent(Object.assign(new Event(name), { pointerType }));
+      point("pointerenter", "mouse");
+      await pass(20_000);
+      expect(seen()).toContain(LINE);
+      point("pointerleave", "mouse");
+      await pass(8100);
+      expect(seen()).not.toContain(LINE);
+    });
+
+    it("stays while the keyboard is on it", async () => {
+      await open(Tag);
+      await seat();
+      await pass(20_000);
+      expect(seen()).toContain(LINE);
+      asAfterATap();
+      await pass(8100);
+      expect(seen()).not.toContain(LINE);
+    });
+
+    it("stays when it is an error", async () => {
+      await open(Tag);
+      server.data[SEAT] = () => refusal(503, "Bitte warten", { reason: "busy" });
+      await seat();
+      await pass(30_000);
+      expect(seen()).toContain("Bitte warten");
+    });
+
+    it("closed while it was sent and never answered: maybe stored, and nothing else", async () => {
+      await open(Tag);
+      await openEntry();
+      server.data[ENTRY] = lost;
+      const release = hold(ENTRY);
+      await tap("Eintragen");
+      await close();
+      await tap("Schließen und nachsehen");
+      await release();
+      expect(seen()).toContain("Vielleicht gespeichert (Mia Muster): Keine Antwort");
+      expect(seen()).not.toContain("Nicht gespeichert");
+      await pass(30_000);
+      expect(seen()).toContain("Vielleicht gespeichert (Mia Muster)");
+    });
+
+    it("is short: another day by its name, a long name cut", async () => {
+      await open(Tag);
+      await openEntry();
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(`${TODAY}T17:00:00+01:00`));
+      const name = "Maximilian von Hohenberg-Lichtenstein";
+      server.data[ENTRY] = () => ({ reservation: reservation({ name, day: "2027-01-07" }), asSent: true });
+      await tap("Eintragen");
+      expect(seen()).toContain("Eingetragen: Maximilian von Hohenb…, 4 Pers., Do. 19:00, Tisch T2");
+      now.mockRestore();
+    });
+
+    it("lies over the first tables when it is about the last ones", async () => {
+      const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const top = { "tisch-t2": 100, "tisch-t3": 560 }[this.id];
+        if (top) return new DOMRect(0, top, 90, 48);
+        return this.tagName === "SECTION" ? new DOMRect(0, 40, 700, 570) : new DOMRect(0, 0, 300, 48);
+      });
+      await open(Tag);
+      await seat();
+      const place = () => document.querySelector("[role=status].outline-none")!.parentElement!.parentElement!.className;
+      expect(place()).toContain("self-end");
+      await pass(900);
+      server.data[step("seat", BEN)] = () => seated({ id: BEN, name: "Ben Beispiel", tables: ben().tables });
+      await press(row(BEN).querySelector("[data-open] ~ button"));
+      expect(seen()).toContain("Ben Beispiel: am Tisch T3");
+      expect(place()).toContain("self-start");
+      rect.mockRestore();
+    });
+  });
+
+  it("the tables to choose from are called what is read on them", async () => {
+    await open(Tag);
+    await openEntry();
+    await tap("Anderer Tisch");
+    const chip = button("T2für 2–4");
+    expect(chip.hasAttribute("aria-label")).toBe(false);
+    expect(chip.textContent.replace(/\s+/g, " ").trim()).toMatch(/^Tisch ?T2 ?für 2–4 ?, Gastraum$/);
+  });
+
+  it("no table for the whole visit: the one that is free longest comes first", async () => {
+    server.data[`${WALK}?people=2`] = () => ({
+      suggested: [],
+      tables: [
+        { ...free("t2").tables[0]!, until: "2027-01-02T18:00:00.000Z", said: "nur 50 Min., dann reserviert" },
+        {
+          ...free("t3").tables[0]!,
+          fits: false,
+          until: "2027-01-02T19:00:00.000Z",
+          said: "nur 110 Min., dann reserviert",
+        },
+      ],
+    });
+    await open(Tag);
+    await tap("Gäste jetzt setzen");
+    await tap("2");
+    const names = [...panel().querySelectorAll("li button")].map(label);
+    expect(names.map((n) => n.slice(0, 8))).toEqual(["Tisch T3", "Tisch T2"]);
+  });
+
   describe("the device is turned", () => {
     it.each([
       ["upright to lying", false],
@@ -1846,7 +2023,7 @@ describe("in a hurry", () => {
     await press(buttons().find((b) => label(b).startsWith("An Tisch T2 setzen")));
     await close();
     await release();
-    expect(seen()).toContain("2 Personen an Tisch T2 gesetzt");
+    expect(seen()).toContain("2 Personen am Tisch T2");
   });
 
   describe("a change that was typed", () => {

@@ -186,6 +186,12 @@ async function dismiss() {
   back?.focus({ preventScroll: true });
 }
 const askDiscard = ref(false);
+/**
+ * A device is turned while the question is open: the sheet comes to the page after it, takes the taps, the keys and the
+ * focus, and the question must come once more.
+ */
+const asked = ref(0);
+const askAgain = () => askDiscard.value && asked.value++;
 /** where the person was going when it was asked */
 let leavesTo: (() => void) | null = null;
 let isLeft = false;
@@ -290,39 +296,74 @@ const openWalkIn = async () => {
 type Undo = { reservation: Reservation; steps: ReservationStep[]; isRest?: boolean };
 /** `about`: gone as soon as the page knows how that one stands */
 const notice = ref<(Notice & { undo?: Undo; about?: string }) | null>(null);
-const noticeLine = useTemplateRef<{ focus: () => void }>("noticeLine");
+const noticeLine = useTemplateRef<{ focus: () => void; $el: HTMLElement }>("noticeLine");
 const isUndoing = ref(false);
 /** Nothing of one day stays on the page of another one. */
 watch(picked, () => {
   notice.value = notice.value?.kind === "done" && fresh.value ? notice.value : null;
 });
 
+/** Two lines on a phone, beside "Rückgängig" and the X: a long name is cut, the day is said when it is not today. */
+const shortName = (r: Reservation, length = 22) => {
+  const name = guestName(r);
+  return name.length > length ? `${name.slice(0, length - 1).trimEnd()}…` : name;
+};
+const whenOf = (r: Reservation) =>
+  `${dayQuery(r.day) === null ? "heute" : shortDay(r.day)} ${r.time}${r.timeNote ? ` (${r.timeNote})` : ""}`;
+const inShort = (r: Reservation) => `${shortName(r)}, ${r.people} Pers., ${whenOf(r)}, ${tablesLabel(r.tables)}`;
+const atTables = ({ tables }: Reservation) =>
+  tables.length > 1 ? `an ${tablesLabel(tables).replace(/^Tische /, "Tischen ")}` : `am ${tablesLabel(tables)}`;
 const areFree = (r: Reservation) => `${tablesLabel(r.tables)} ${r.tables.length > 1 ? "sind" : "ist"} wieder frei`;
 const DONE: Record<ReservationStep, (r: Reservation) => string> = {
-  seat: (r) => `${guestName(r)}: am ${tablesLabel(r.tables)}`,
-  free: (r) => `${areFree(r)} (${guestName(r)})`,
-  change: (r) =>
-    `Geändert: ${guestName(r)}, ${personsLabel(r.people)}, ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}`,
+  seat: (r) => `${shortName(r)}: ${atTables(r)}`,
+  free: (r) => `${areFree(r)} (${shortName(r)})`,
+  change: (r) => `Geändert: ${inShort(r)}`,
   "no-show": (r) =>
-    r.phase === "noShow" ? `${guestName(r)}: nicht gekommen, ${areFree(r)}` : `${guestName(r)} wird wieder erwartet`,
-  cancel: (r) => `Storniert: ${guestName(r)}, ${timeOf(r)}`,
-  restore: (r) => `Wieder eingetragen: ${guestName(r)}, ${timeOf(r)}, ${tablesLabel(r.tables)}`,
-  resume: (r) => `${guestName(r)}: wieder am ${tablesLabel(r.tables)}`,
+    r.phase === "noShow"
+      ? `${shortName(r)}: nicht gekommen, ${tablesLabel(r.tables)} frei`
+      : `${shortName(r)} wird wieder erwartet`,
+  cancel: (r) => `Storniert: ${shortName(r)}, ${timeOf(r)}`,
+  restore: (r) => `Wieder eingetragen: ${shortName(r)}, ${timeOf(r)}, ${tablesLabel(r.tables)}`,
+  resume: (r) => `${shortName(r)}: wieder ${atTables(r)}`,
 };
 
 /**
  * After a step the focus goes where the person can read what has become of it, never to another button. `from` is where
  * it was when the step was sent: somewhere else by now, or in a panel, it stays.
  */
-async function say(message: string, more: Partial<Notice & { undo: Undo; about: string }> = {}, from?: Element | null) {
+async function say(
+  message: string,
+  { of, ...more }: Partial<Notice & { undo: Undo; about: string; of: Reservation }> = {},
+  from?: Element | null,
+) {
+  isAtTop.value = false;
+  told = of?.tables.map((t) => t.id) ?? [];
   notice.value = { kind: "done", message, canUndo: !!more.undo, ...more };
   changed();
   await nextTick();
+  void place();
   const at = document.activeElement;
   // a sheet that closes still has it for a moment
   const isFree = !at || at === document.body || at === from || !!at.closest("[role=dialog]");
   if (!panel.value && isFree) noticeLine.value?.focus();
 }
+/** Tablets: the message lies over the last tables of the plan, but over the first ones when it is about the last ones. */
+const isAtTop = ref(false);
+let told: string[] = [];
+const AXIS = 48;
+async function place() {
+  // the plan brings the reservation into view first
+  await nextTick();
+  await nextTick();
+  const line = noticeLine.value?.$el as HTMLElement | undefined;
+  const rows = told.map((id) => document.getElementById(`tisch-${id}`)?.getBoundingClientRect()).filter((r) => !!r);
+  const plan = document.querySelector(".plan-hours")?.closest("section")?.getBoundingClientRect();
+  if (!isWide.value || !line || !plan || !notice.value) return;
+  const height = line.getBoundingClientRect().height + 16;
+  const isUnder = (top: number) => rows.some((r) => r.top < top + height && r.bottom > top);
+  isAtTop.value = isUnder(plan.bottom - height) && !isUnder(plan.top + AXIS);
+}
+watch(data, () => told.length && notice.value && void place());
 watch(
   () => (notice.value?.about ? note(notice.value.about)?.message : undefined),
   (now, before) => {
@@ -368,7 +409,7 @@ async function tap(reservation: Reservation, name: ReservationStep, stays = fals
   if (result.kind !== "done") return;
   if (was?.kind === "detail" && panel.value === was && !stays) void hide();
   const undo = undoOf(name, result.reservation);
-  await say(DONE[name](result.reservation), undo && { undo }, focused);
+  await say(DONE[name](result.reservation), { undo, of: result.reservation }, focused);
 }
 async function closeForm(result?: StepResult) {
   if (!result) return requestClose();
@@ -381,7 +422,7 @@ async function closeForm(result?: StepResult) {
     void hide(name === "change" ? dayQuery(reservation.day) : undefined);
     fresh.value = reservation.id;
     const undo = undoOf(name, reservation);
-    await say(DONE[name](reservation), undo && { undo });
+    await say(DONE[name](reservation), { undo, of: reservation });
   } else {
     void hide();
     await say(errorMessage((result as { error?: unknown }).error), { kind: "error" });
@@ -391,43 +432,44 @@ async function closeForm(result?: StepResult) {
 const dayQuery = (of: string) => (data.value?.isToday && data.value.day === of ? null : of);
 /** the plan goes on showing the part of the day it showed beside the form */
 const keepView = () => (pickedView.value = view.value?.label ?? null);
-const enteredAs = (r: Reservation) =>
-  `Eingetragen: ${guestName(r)}, ${personsLabel(r.people)}, ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}`;
+const enteredAs = (r: Reservation) => `Eingetragen: ${inShort(r)}`;
 async function entered(r: Reservation) {
   keepView();
   void hide(dayQuery(r.day));
   readAgain();
   if (r.phase === "cancelled") return;
   fresh.value = r.id;
-  await say(enteredAs(r));
+  await say(enteredAs(r), { of: r });
 }
-const seatedAs = (r: Reservation) =>
-  `${personsLabel(r.people)} an ${tablesLabel(r.tables)} gesetzt, bis etwa ${r.until} Uhr`;
+const seatedAs = (r: Reservation) => `${personsLabel(r.people)} ${atTables(r)}, bis etwa ${r.until}`;
+/** beside "Rückgängig" there is half the room: without the number of people */
+const enteredLate = (r: Reservation) => `Eingetragen: ${shortName(r, 12)}, ${whenOf(r)}, ${tablesLabel(r.tables)}`;
 /** nobody expects them: taken back, they are gone from the book */
 const undoSeated = (r: Reservation): Undo => ({ reservation: r, steps: ["no-show", "cancel"] });
 async function seated(r: Reservation) {
   void hide();
   readAgain();
   fresh.value = r.id;
-  await say(seatedAs(r), { undo: undoSeated(r) });
+  await say(seatedAs(r), { undo: undoSeated(r), of: r });
 }
 /** a form was closed before its answer came */
 async function late({ what, guest, reservation, error }: LateAnswer) {
   readAgain();
   if (!reservation) {
-    const why = hasNoAnswer(error)
-      ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, bitte bei den Reservierungen nachsehen."
-      : errorMessage(error);
-    return say(`Nicht gespeichert (${guest}): ${why}`, { kind: "error" });
+    const said = hasNoAnswer(error)
+      ? `Vielleicht gespeichert (${guest}): Keine Antwort, bitte bei den Reservierungen nachsehen.`
+      : `Nicht gespeichert (${guest}): ${errorMessage(error)}`;
+    return say(said, { kind: "error" });
   }
-  if (what === "walk-in") return say(seatedAs(reservation), { undo: undoSeated(reservation) });
+  if (what === "walk-in") return say(seatedAs(reservation), { undo: undoSeated(reservation), of: reservation });
   // the person had closed it, so it is easy to take back
   if (what === "enter")
-    return say(enteredAs(reservation), {
+    return say(enteredLate(reservation), {
+      of: reservation,
       ...(reservation.steps.includes("cancel") && { undo: { reservation, steps: ["cancel"] } }),
     });
   const undo = undoOf(what, reservation);
-  await say(DONE[what](reservation), undo && { undo });
+  await say(DONE[what](reservation), { undo, of: reservation });
 }
 /** What is left of it stays in the message when it stops half way: the next tap goes on from there. */
 async function undo() {
@@ -458,7 +500,11 @@ async function undo() {
       now = result.reservation;
     }
     fresh.value = null;
-    await say(back.isRest || back.steps.length > 1 ? "Zurückgenommen" : DONE[back.steps[0]!](now), {}, focused);
+    await say(
+      back.isRest || back.steps.length > 1 ? "Zurückgenommen" : DONE[back.steps[0]!](now),
+      { of: now },
+      focused,
+    );
   } finally {
     isUndoing.value = false;
   }
@@ -657,8 +703,8 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
         <!-- the steps are tapped in the list and in the column: a second tap there finds nothing new -->
         <div
           v-if="isWide"
-          class="pointer-events-none z-30 space-y-2 self-end justify-self-center p-2 *:pointer-events-auto"
-          :class="PLAN"
+          class="pointer-events-none z-30 space-y-2 justify-self-center p-2 *:pointer-events-auto"
+          :class="[PLAN, isAtTop ? 'mt-11 self-start' : 'self-end']"
         >
           <StaleNotice v-if="isStale" class="rounded-xl border border-warning-border bg-warning p-3 shadow-lg" />
           <DayNotice ref="noticeLine" :notice="notice" :busy="isUndoing" @undo="undo" @close="notice = null" />
@@ -672,6 +718,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
           :is-wide="isWide"
           :focus="() => panelView?.focus()"
           @close="requestClose"
+          @sheet="askAgain"
         >
           <template v-if="panel">
             <VisitDetail
@@ -790,7 +837,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
       </div>
     </template>
     <AlertDialog v-model:open="askDiscard">
-      <AlertDialogContent>
+      <AlertDialogContent :key="asked">
         <AlertDialogHeader>
           <AlertDialogTitle>{{ question.title }}</AlertDialogTitle>
           <AlertDialogDescription>{{ question.text }}</AlertDialogDescription>

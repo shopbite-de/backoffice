@@ -148,12 +148,13 @@ const when = computed(() =>
           type="button"
           class="chip min-h-14 flex-col px-1.5 py-1 leading-tight"
           :aria-pressed="selected.includes(t.id)"
-          :aria-label="`${tableTitle(t)} für ${seatsLabel(t)} Personen${t.stillSeated ? ', noch besetzt' : ''}, ${t.room}`"
           @click="pick(t.id)"
         >
+          <span v-if="tableTitle(t) !== t.name" class="sr-only">Tisch </span>
           <span class="max-w-full text-base font-semibold wrap-anywhere">{{ t.name }}</span>
           <span class="text-[0.8125rem] whitespace-nowrap">für {{ seatsLabel(t) }}</span>
           <span v-if="t.stillSeated" class="text-[0.8125rem]">noch besetzt</span>
+          <span class="sr-only">, {{ t.room }}</span>
         </button>
       </div>
     </div>

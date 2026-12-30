@@ -76,7 +76,7 @@ interface Option {
   seats: string;
 }
 const now = computed(() => (answer.value?.people === people.value ? answer.value.tables : null));
-/** The best one first: the table that was tapped, if it is free for the whole visit, else the suggestion; then what fits, larger ones, and short stays. */
+/** The best one first: the table that was tapped, if it is free for the whole visit, else the suggestion; then what fits, larger ones, and short stays, the longest first. */
 const options = computed(() => {
   const count = people.value ?? 0;
   const found = now.value?.tables ?? [];
@@ -99,6 +99,8 @@ const options = computed(() => {
   ];
   const sorted = large.toSorted((a, b) => {
     const [x, y] = [order(a), order(b)];
+    // for a short time only: the longest one first
+    if (a.until && b.until && a.until !== b.until) return a.until > b.until ? -1 : 1;
     const i = x.findIndex((value, n) => value !== y[n]);
     return i < 0 ? a.maxPeople - b.maxPeople : x[i] ? -1 : 1;
   });
@@ -207,7 +209,9 @@ const lead = computed(() => (props.table ? `${tableTitle(props.table)}. ` : ""))
             <span class="text-xl leading-tight font-semibold">{{
               sending === best.key ? "Speichert…" : `An ${tablesLabel(best.tables)} setzen`
             }}</span>
-            <span class="text-sm">{{ best.said }} · {{ best.seats }}</span>
+            <span class="text-sm"
+              >{{ best.said }} · <span class="whitespace-nowrap">{{ best.seats }}</span></span
+            >
           </button>
           <section
             v-for="[title, list] in [
@@ -230,7 +234,9 @@ const lead = computed(() => (props.table ? `${tableTitle(props.table)}. ` : ""))
                       <span class="block text-base leading-tight font-semibold wrap-anywhere">{{
                         tablesLabel(o.tables)
                       }}</span>
-                      <span class="block text-sm text-muted-foreground">{{ o.said }} · {{ o.seats }}</span>
+                      <span class="block text-sm text-muted-foreground"
+                        >{{ o.said }} · <span class="whitespace-nowrap">{{ o.seats }}</span></span
+                      >
                     </span>
                     <span class="sr-only">, hier setzen</span>
                     <ChevronRight class="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
