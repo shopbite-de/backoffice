@@ -2,15 +2,19 @@
 
 Einfache Verwaltung für das Personal eines Restaurants: Bestellungen von heute, Bestellannahme, Speisekarte mit vollständigem Gericht-Editor, Abschnitte, Öffnungszeiten. Ersetzt im Restaurant die Shopware Administration; Shopware bleibt der Commerce-Kern. Jede Restaurant-Installation (Shopware, Storefront pro Filiale, Order Printer) bekommt ihr eigenes Backoffice, erstes Ziel ist Pizzeria La Fattoria. Entscheidung: `docs/adr/0001-eigenes-backoffice-statt-shopware-admin.md`, Fahrplan: `docs/plan.md`.
 
+- **Ausprobieren:** Der [Quickstart](https://github.com/shopbite-de/shopbite) startet mit `docker compose up -d` das ganze ShopBite auf dem eigenen Rechner, auch dieses Backoffice, auf http://localhost:3010 mit den Beispielkonten `chef` (Management) und `theke` (Personal), Passwort `shopbite`.
+- **Dokumentation:** [Was ShopBite ist und wie die Teile zusammenspielen](https://shopbite.de/docs/intro), [Konten im Backoffice](https://shopbite.de/docs/shopware/plugin-installation#konten-im-backoffice) und [Backoffice betreiben](https://shopbite.de/docs/shopware/plugin-installation#backoffice-betreiben).
+- **Demo:** [demo.shopbite.de](https://demo.shopbite.de) zeigt den Shop, wie Gäste ihn sehen.
+
 ## Starten
 
 Gegen die Shopware aus dem Quickstart:
 
 ```bash
-cd ../shopbite && docker compose up -d                       # Shopware :8000, Storefront :3000
+cd ../shopbite && docker compose up -d --scale backoffice=0   # Shopware :8000, Storefront :3000; Port 3010 bleibt frei
 cd ../backoffice
 python3 -I scripts/add-poc-channel.py http://localhost:8000   # zweite Filiale "ShopBite Abholung"
-python3 -I scripts/create-poc-users.py http://localhost:8000  # Rollen Management + Personal, drei Benutzer
+python3 -I scripts/create-poc-users.py http://localhost:8000  # Benutzer `abholung` für die zweite Filiale
 cp .env.example .env                                          # NUXT_SESSION_PASSWORD setzen (openssl rand -hex 32), NUXT_SALES_CHANNELS optional
 bun install
 bun run dev                                                   # http://localhost:3010
@@ -18,12 +22,12 @@ bun run dev                                                   # http://localhost
 
 | Benutzername | Passwort | Rolle | Filiale | sieht |
 |---|---|---|---|---|
-| `chef` | `chef-poc-1234` | Management (76 Rechte) | alle | Heute, Reservierungen mit Räumen, Tischen und Einstellungen, Speisekarte, Öffnungszeiten |
-| `theke` | `theke-poc-1234` | Personal (19 Rechte) | ShopBite | Heute (Bestellungen, Bestellannahme, Liefer- und Abholzeit), Reservierungen |
+| `chef` | `shopbite` | Management | alle | Heute, Reservierungen mit Räumen, Tischen und Einstellungen, Speisekarte, Öffnungszeiten |
+| `theke` | `shopbite` | Personal | ShopBite | Heute (Bestellungen, Bestellannahme, Liefer- und Abholzeit), Reservierungen |
 | `abholung` | `abholung-poc-1234` | Personal | ShopBite Abholung | Heute |
 | `admin` | `shopbite` | Shopware-Admin | alle | alles (nur zum Vergleich) |
 
-Die Filiale steht im Custom Field `shopbite_sales_channel_ids` des Shopware-Benutzers. Personal ohne Filiale kommt nicht hinein.
+Die Filiale steht im Custom Field `shopbite_sales_channel_ids` des Shopware-Benutzers. Personal ohne Filiale kommt nicht hinein. `chef` und `theke` legt der Quickstart an; das Skript meldet deshalb für beide `USER__USERNAME_NOT_UNIQUE` und lässt sie, wie sie sind.
 
 Testbestellung: `SW_ACCESS_KEY=… scripts/place-test-order.sh SB-3` (Access Key aus `/config/storefront.env` des Stacks).
 
@@ -38,11 +42,13 @@ cd ../backoffice
 # Shopware-URL, Access Key (steht im HTML der Storefront) und Menü-Kategorie des Shops
 python3 -I scripts/import-from-shop.py --source https://… --key SWSC… --source-menu <id>   # Abschnitte, Gerichte, Varianten, Extras, Eigenschaften
 python3 -I scripts/add-poc-channel.py http://localhost:8100    # zweite Filiale
-python3 -I scripts/create-poc-users.py http://localhost:8100   # chef, theke, abholung
+python3 -I scripts/create-poc-users.py http://localhost:8100   # abholung; chef und theke gibt es schon
 # .env: NUXT_SHOPWARE_URL=http://localhost:8100, NUXT_RESTAURANT_NAME=Pizzeria La Fattoria
 ```
 
-Rundlauf-Test über die ganze Karte (lädt jedes Gericht und speichert es unverändert, Shopware muss danach identisch sein): `bun run roundtrip`.
+Auch hier gehört `--scale backoffice=0` an das `up -d`, sonst belegt das Backoffice des Quickstarts Port 3010.
+
+Rundlauf-Test über die ganze Karte (lädt jedes Gericht und speichert es unverändert, Shopware muss danach identisch sein): `bun run roundtrip --password shopbite`.
 
 Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, es liest nur den öffentlichen Katalog. Extras, die im Shop als Product Stream gepflegt sind, kommen als feste Liste an (backoffice#11). Entfernen: `docker compose -p sb-lafattoria down -v`.
 
@@ -87,7 +93,7 @@ Das Backoffice lässt sich auf Handy, Tablet und PC als App installieren (eigene
 
 ## Betrieb (Docker)
 
-Das Image `ghcr.io/shopbite-de/backoffice` entsteht bei jedem Merge auf `main` (`edge`) und bei Tags `vX.Y.Z` (`X.Y.Z`, `X.Y`, `latest`). Es läuft als Benutzer `bun`, schreibt nichts ins Dateisystem (`read_only` geht) und lauscht auf Port 3000; `GET /healthz` ist der Healthcheck. Das Repository ist privat, der Server braucht deshalb einen Zugang zu ghcr.io (Personal Access Token mit `read:packages`, in Dokploy unter Registry).
+Das Image `ghcr.io/shopbite-de/backoffice` entsteht bei jedem Merge auf `main` (`edge`) und bei Tags `vX.Y.Z` (`X.Y.Z`, `X.Y`, `latest`). Es läuft als Benutzer `bun`, schreibt nichts ins Dateisystem (`read_only` geht) und lauscht auf Port 3000; `GET /healthz` ist der Healthcheck. Das Image ist öffentlich, der Server braucht keinen Zugang zu ghcr.io.
 
 Ein zusätzlicher Dienst im Stack des Restaurants, neben Shopware, Storefront und Order Printer:
 
@@ -138,6 +144,8 @@ Lokal ausprobieren: `docker build -t backoffice .` und `docker run --network hos
 
 ## PoC-Ergebnis (2026-10-10, Shopware aus dem Quickstart)
 
+Stand von damals. Seitdem gilt zum Beispiel die Lieferzeit pro Versandart statt pro Filiale (siehe „Aufbau“).
+
 Geprüft mit eingeschränkten Benutzern (Rechte in `docs/notes/management-privileges.json` und `personal-privileges.json`, kein Admin):
 
 | Ablauf | Ergebnis |
@@ -170,5 +178,5 @@ Erkenntnisse für den Plan:
 7. Personal braucht für Bestellannahme und Lieferzeit auch `system_config:delete` (Shopware löscht beim Speichern leere Werte) → entfällt mit der Plugin-Route.
 8. Shopware kennt keine Bindung von Benutzern an Sales Channels; das Backoffice erzwingt sie, Shopware Administration und Admin API müssen deshalb von außen gesperrt sein.
 9. Echte Daten finden, was Demodaten verbergen: Varianten ohne Konfigurator-Einstellungen wurden beim Speichern gelöscht, unveränderte Gerichte bekamen Standardwerte geschrieben, Variantenpreise den Steuersatz des Gerichts. Speichern schreibt jetzt nur, was sich ändert.
-10. La Fattoria pflegt Extras als Product Stream (eine Liste für 38 Gerichte), der Editor kennt nur feste Listen (backoffice#11).
+10. Extras kommen in echten Karten als Product Stream vor (eine Liste für 38 Gerichte), der Editor kannte nur feste Listen → gelöst: Extras-Gruppen (backoffice#11).
 11. Das lokale Storefront-Image war vom 30.09. und kannte die 301-Weiterleitung alter SEO-Pfade (06.10.) noch nicht; `docker compose pull storefront` behebt das.
