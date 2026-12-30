@@ -730,8 +730,10 @@ describe("the routes", () => {
       }));
     const holidays = async () => (await call("GET", "/api/holidays", { branch: NORD })).json;
     const asked = () => shopware.requests.filter((r) => r === `GET ${PLUGIN}`).length;
-    beforeEach(() => {
+    beforeEach(async () => {
       vi.setSystemTime("2026-12-29T12:00:00+01:00");
+      // the login of the real day would be one from the future
+      await logIn();
       shopware.requests = [];
       closed(["2026-12-25", "2026-12-26"], ["2027-01-02", "2027-01-03"], ["2027-01-10", "2027-01-10"]);
     });
