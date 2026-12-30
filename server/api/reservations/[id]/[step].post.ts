@@ -2,12 +2,14 @@ import { z } from "zod";
 import type { Reservation } from "#shared/types/backoffice";
 import type { RefusalWords, ReservationRow } from "../../../utils/reservations";
 
-const Step = z.enum(["seat", "free", "change", "no-show", "cancel", "restore", "resume"]);
+const Step = z.enum(["confirm", "decline", "seat", "free", "change", "no-show", "cancel", "restore", "resume"]);
 const Revision = z.number().int().min(1);
 const { tableIds, ...details } = ReservationFields;
 /** At other tables, when its own are taken. */
 const AtTables = z.strictObject({ revision: Revision, tableIds: tableIds.optional() });
 const BODIES = {
+  confirm: AtTables,
+  decline: z.strictObject({ revision: Revision }),
   seat: AtTables,
   restore: AtTables,
   resume: AtTables,
@@ -34,8 +36,14 @@ function changeWords(body: { startsAt?: string; tableIds?: string[] }): RefusalW
   };
 }
 
-/** What is taken back too late. */
 const STEP_WORDS: Partial<Record<z.infer<typeof Step>, RefusalWords>> = {
+  confirm: {
+    TABLE_TAKEN: "Der Tisch wird nicht mehr gehalten und ist inzwischen vergeben.",
+    NO_TABLE: "Der Tisch wird nicht mehr gehalten, und es ist kein passender mehr frei.",
+    ANSWERED: "Nicht zugesagt.",
+  },
+  decline: { ANSWERED: "Nicht abgelehnt." },
+  // what is taken back too late
   restore: { OVER: "Der Besuch wäre schon vorbei, das lässt sich nicht mehr zurücknehmen." },
   resume: { OVER: "Der Tag ist vorbei, das lässt sich nicht mehr zurücknehmen." },
 };

@@ -11,13 +11,14 @@ import type {
   ReservationSettings,
   ReservationStep,
   ReservationTimes,
+  RequestState,
   RoomPlan,
   TableNow,
   TimeOption,
   VisitDuration,
   WalkInTables,
 } from "#shared/types/backoffice";
-import { tablesLabel } from "#shared/utils/reservations";
+import { answerOf, shortDay, tablesLabel, takesTable } from "#shared/utils/reservations";
 import { DAY, dayOf, MINUTE } from "./orderingPause";
 import { dateOf, dayLabel, momentLabel, timeLabel } from "./preorders";
 import type { SalesChannel } from "./salesChannel";
@@ -42,6 +43,9 @@ import type { SalesChannel } from "./salesChannel";
  * | seated    | freed                              | gone      | "Gegangen um 20:50"              | resume                        |
  * | no_show   |                                    | noShow    | "Nicht gekommen"                 | seat                          |
  * | cancelled |                                    | cancelled | "Storniert"                      | restore                       |
+ * | requested | (its hold time runs)               | asked     | "Anfrage, Tisch gehalten bis …"  | confirm, change, decline      |
+ * | expired   | nobody has answered in time        | unanswered | "Nicht beantwortet, …"          | confirm, decline              |
+ * | declined  |                                    | declined  | "Abgelehnt"                      |                               |
  * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names         |
  *
  * `**` or after the entry, when that was later: who is entered for a time that has begun is not late at once.
@@ -58,7 +62,8 @@ import type { SalesChannel } from "./salesChannel";
  * | seated                      | seated   | "besetzt bis 21:00"                                               |
  * | over                        | over     | "noch besetzt, geplant bis 21:00"                                 |
  * | due, late                   | reserved | "reserviert seit 19:00"                                           |
- * | none                        | free     | "frei bis 19:30" (the next reservation of the day), else "frei"   |
+ * | none                        | free     | "frei bis 19:30" (the next reservation of the day, or request     |
+ * |                             |          | that holds the table), else "frei"                                |
  *
  * A table that is switched off shows only while it is taken.
  */
@@ -67,7 +72,29 @@ const SOON = 60 * MINUTE;
 const SEAT_FROM = 12 * 60 * MINUTE;
 const STILL_SEATED = 3 * 60 * MINUTE;
 
+/**
+ * What a guest has asked for in the shop, besides the table above (`requestOf`). The answer stands on the guest's page
+ * in the shop, no mail is sent.
+ *
+ * | state     | and                                     | `hold`                              | `answer`                         |
+ * | --------- | --------------------------------------- | ----------------------------------- | -------------------------------- |
+ * | requested | half an hour or more is left            | "bis 18:50", "bis morgen 17:30",    |                                  |
+ * |           |                                         | "bis Fr. 17:30"                     |                                  |
+ * | requested | less                                    | "noch 12 Min.", urgent              |                                  |
+ * | expired   |                                         | "Zeit vorbei", urgent               |                                  |
+ * | confirmed |                                         |                                     | "Zugesagt" (theke, 18:31)        |
+ * | declined  |                                         |                                     | "Abgelehnt" (…)                  |
+ * | cancelled | by the guest                            |                                     | "Vom Gast storniert" (…). News   |
+ * |           |                                         |                                     | until the visit would begin      |
+ * | cancelled | by the staff                            |                                     | "Storniert" (…)                  |
+ * | any other |                                         |                                     | as said above                    |
+ */
+const URGENT = 30 * MINUTE;
+
 const STEPS: Record<ReservationPhase, ReservationStep[]> = {
+  asked: ["confirm", "change", "decline"],
+  unanswered: ["confirm", "decline"],
+  declined: [],
   expected: ["seat", "change", "cancel"],
   due: ["seat", "change", "no-show", "cancel"],
   late: ["seat", "no-show", "change", "cancel"],
@@ -77,7 +104,7 @@ const STEPS: Record<ReservationPhase, ReservationStep[]> = {
   gone: ["resume"],
   noShow: ["seat"],
   cancelled: ["restore"],
-  other: ["seat", "free", "change", "no-show", "cancel", "restore", "resume"],
+  other: ["confirm", "seat", "free", "change", "no-show", "cancel", "decline", "restore", "resume"],
 };
 
 /** Of the plugin's answers only what is used here. Moments are ISO 8601 with an offset. */
@@ -103,6 +130,12 @@ export interface ReservationRow {
   stateChangedAt: string | null;
   stateChangedBy: string | null;
   steps: string[];
+  /** only of one that a guest has asked for in the shop */
+  request?: { holdUntil: string | null; cancelledBy: string | null };
+}
+/** `GET /requests`: requested, and expired while the visit has not begun. The least urgent comes first (`byUrgency`). */
+export interface RequestsAnswer {
+  reservations: ReservationRow[];
 }
 export interface DayRow {
   day: string;
@@ -129,6 +162,12 @@ export interface SettingsAnswer {
   durations: VisitDuration[];
   deleteAfterDays: number;
   deletion: { lastRunAt: string | null; overdue: boolean };
+  /** the five for guests, only with the feature `requests` and while the book is not off */
+  minimumNoticeMinutes?: number;
+  daysAhead?: number;
+  lastArrivalMinutes?: number;
+  largestOnlineGroup?: number;
+  holdMinutes?: number;
 }
 
 /** Since when guests are waited for: nobody is late who was entered at the door a minute ago. */
@@ -154,6 +193,12 @@ export function phaseOf(
         return "noShow";
       case "cancelled":
         return "cancelled";
+      case "requested":
+        return "asked";
+      case "expired":
+        return "unanswered";
+      case "declined":
+        return "declined";
       default:
         return "other";
     }
@@ -166,6 +211,61 @@ function span(ms: number): string {
   const minutes = Math.floor(ms / MINUTE);
   const [hours, rest] = [Math.floor(minutes / 60), minutes % 60];
   return [hours && `${hours} Std.`, (rest || !hours) && `${rest} Min.`].filter(Boolean).join(" ");
+}
+
+/** "Heute", "Morgen", "Sa. 9.1." by the calendar of the restaurant */
+function dayName(at: number, now: number, timeZone: string): string {
+  const [day, today] = [dateOf(dayOf(at, timeZone)), dateOf(dayOf(now, timeZone))];
+  return day === today ? "Heute" : day === addDays(today, 1) ? "Morgen" : shortDay(day, now);
+}
+/** "bis 18:50", "bis morgen 17:30", "bis Fr. 17:30" */
+function holdUntil({ request }: ReservationRow, now: number, timeZone: string): string {
+  if (!request?.holdUntil) return "";
+  const at = Date.parse(request.holdUntil);
+  const day = dayName(at, now, timeZone).replace("Morgen", "morgen");
+  return ["bis", day !== "Heute" && day, timeLabel(at, timeZone)].filter(Boolean).join(" ");
+}
+function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZone: string): RequestState | null {
+  if (!row.request) return null;
+  const { holdUntil: end, cancelledBy } = row.request;
+  const start = Date.parse(row.startsAt);
+  const left = end ? Date.parse(end) - now : 0;
+  const isUrgent = (phase === "asked" && left < URGENT) || phase === "unanswered";
+  const time = row.stateChangedAt && timeLabel(Date.parse(row.stateChangedAt), timeZone);
+  const isGuest = row.state === "cancelled" && cancelledBy === "guest";
+  const answer = () => {
+    switch (row.state) {
+      case "requested":
+      case "expired":
+        return null;
+      case "confirmed":
+        return "Zugesagt";
+      case "declined":
+        return "Abgelehnt";
+      case "cancelled":
+        return isGuest ? "Vom Gast storniert" : "Storniert";
+      default:
+        return saidOf(row, phase, now, timeZone);
+    }
+  };
+  return {
+    // 00:30 in Friday's service is Friday's
+    day: dayName(Date.parse(`${row.day}T12:00:00Z`), now, timeZone),
+    hold:
+      phase === "asked"
+        ? isUrgent
+          ? `noch ${span(Math.max(MINUTE, left + MINUTE - 1))}`
+          : holdUntil(row, now, timeZone)
+        : phase === "unanswered"
+          ? "Zeit vorbei"
+          : null,
+    isUrgent,
+    answer: answer(),
+    by: ["requested", "expired"].includes(row.state)
+      ? null
+      : [!isGuest && row.stateChangedBy, time].filter(Boolean).join(", ") || null,
+    isNews: isGuest && now < start,
+  };
 }
 
 function saidOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZone: string): string {
@@ -189,13 +289,23 @@ function saidOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZ
       return row.freedAt ? `Gegangen um ${timeLabel(Date.parse(row.freedAt), timeZone)}` : "War da";
     case "noShow":
       return `Nicht gekommen${by}`;
+    case "asked":
+      return `Anfrage, Tisch gehalten ${holdUntil(row, now, timeZone)}`;
+    case "unanswered":
+      return now < start ? "Nicht rechtzeitig beantwortet, der Tisch wird nicht mehr gehalten" : "Nicht beantwortet";
+    case "declined":
+      return `Abgelehnt${row.stateChangedAt ? ` am ${momentLabel(Date.parse(row.stateChangedAt), timeZone)}` : ""}${by}`;
     case "cancelled":
+      if (row.request?.cancelledBy === "guest")
+        return `Vom Gast storniert${row.stateChangedAt ? ` am ${momentLabel(Date.parse(row.stateChangedAt), timeZone)}` : ""}`;
       return `Storniert${row.stateChangedAt ? ` am ${momentLabel(Date.parse(row.stateChangedAt), timeZone)}` : ""}${by}`;
     default:
       return "Unbekannter Stand, bitte das Backoffice aktualisieren";
   }
 }
 
+/** Somebody comes to this table later; a request holds it too. */
+const COMES: ReservationPhase[] = ["expected", "asked"];
 /** Phases in which a reservation keeps its table from others at this moment, or should. */
 const AT_TABLE: ReservationPhase[] = ["seated", "over", "due", "late"];
 
@@ -254,6 +364,7 @@ export function toReservation(row: ReservationRow, now: number, timeZone: string
     said: saidOf(row, phase, now, timeZone),
     fromYesterday: !!today && row.day < today && AT_TABLE.includes(phase),
     blockedBy: null,
+    request: requestOf(row, phase, now, timeZone),
   };
 }
 
@@ -280,7 +391,7 @@ export function tablesNow(plan: RoomPlan, rows: ReservationRow[], now: number, t
       const { id } = table;
       if (!taken) {
         if (!table.active || !room.active) return [];
-        const next = here.find(({ phase }) => phase === "expected");
+        const next = here.find(({ phase }) => COMES.includes(phase));
         const said = next ? `frei bis ${at(next.row.startsAt)}` : "frei";
         return [{ id, use: "free", guest: null, said }];
       }
@@ -401,9 +512,8 @@ export function viewsOf(row: DayRow, visits: { from: number; to: number }[], now
   });
 }
 
-/** Phases that keep a bar on the plan; who has not come or has cancelled left the table to others. */
-const ON_PLAN: ReservationPhase[] = ["expected", "due", "late", "missed", "seated", "over", "gone", "other"];
-const isOnPlan = ({ phase, tables }: Reservation) => ON_PLAN.includes(phase) && tables.length > 0;
+/** Who has not come, has cancelled or was not confirmed in time left the table to others. */
+const isOnPlan = (r: Reservation) => takesTable(r) && r.tables.length > 0;
 
 /** Who still sits at the table of a reservation that is due or begins within the hour. */
 function blockedBy(
@@ -423,7 +533,7 @@ function blockedBy(
   return null;
 }
 
-/** The page of a day. */
+/** The page of a day; the requests are of all days (`loadRequests`). */
 export function toReservationDay(
   answer: DaysAnswer,
   day: string,
@@ -431,6 +541,10 @@ export function toReservationDay(
   plan: RoomPlan,
   now: number,
   timeZone: string,
+  { requests, answered }: { requests: ReservationRow[] | null; answered: ReservationRow[] } = {
+    requests: null,
+    answered: [],
+  },
 ): ReservationDay {
   const isToday = day === today;
   const row = answer.days.find((d) => d.day === day) ?? { day, holiday: false, services: [] };
@@ -478,6 +592,8 @@ export function toReservationDay(
     views,
     view: isToday && next >= 0 ? next : Math.max(0, views.length - 1),
     now: isToday ? { at: planMinute(now), label: timeLabel(now, timeZone) } : null,
+    requests: requests && requests.map((r) => toReservation(r, now, timeZone)),
+    answered: answered.map((r) => toReservation(r, now, timeZone)),
   };
 }
 
@@ -572,7 +688,7 @@ export function toWalkIn(
 ): WalkInTables {
   const nextAt = (id: string) =>
     rows
-      .filter((r) => r.tables.some((t) => t.id === id) && phaseOf(r, now) === "expected")
+      .filter((r) => r.tables.some((t) => t.id === id) && COMES.includes(phaseOf(r, now)))
       .map((r) => Date.parse(r.startsAt))
       .sort((a, b) => a - b)[0];
   const saidOfFree = (id: string) => {
@@ -626,6 +742,17 @@ export const toSettings = (answer: SettingsAnswer, timeZone: string): Reservatio
       : ["freeTimes", "walkIn", "restore", "resume"].every((f) => answer.features?.includes(f))
         ? "book"
         : "missing",
+  online:
+    answer.features?.includes("requests") && answer.reservations !== "off"
+      ? {
+          isOn: answer.reservations === "online",
+          minimumNoticeMinutes: answer.minimumNoticeMinutes ?? 120,
+          daysAhead: answer.daysAhead ?? 60,
+          lastArrivalMinutes: answer.lastArrivalMinutes ?? 60,
+          largestOnlineGroup: answer.largestOnlineGroup ?? 9,
+          holdMinutes: answer.holdMinutes ?? 120,
+        }
+      : null,
   durations: answer.durations.map(({ upToPeople, minutes }) => ({ upToPeople, minutes })),
   deleteAfterDays: answer.deleteAfterDays,
   lastDeletion: answer.deletion.lastRunAt && momentLabel(Date.parse(answer.deletion.lastRunAt), timeZone),
@@ -635,6 +762,7 @@ export const toSettings = (answer: SettingsAnswer, timeZone: string): Reservatio
 /** A shop whose plugin does not know reservations, or not yet all that the page needs. */
 export const NO_BOOK: ReservationSettings = {
   mode: "missing" satisfies ReservationMode,
+  online: null,
   durations: [],
   deleteAfterDays: 0,
   lastDeletion: null,
@@ -725,8 +853,11 @@ interface PluginMeta extends Partial<FreeAnswer> {
   present?: RoomPlan;
 }
 
-/** Other words for a refusal, by the plugin's code, where the usual ones are wrong. */
-export type RefusalWords = Partial<Record<keyof typeof REFUSALS, string>>;
+/**
+ * Other words for a refusal, by the plugin's code, where the usual ones are wrong. `ANSWERED`: a request that was
+ * answered or cancelled meanwhile says by whom, in its own words, instead of "changed".
+ */
+export type RefusalWords = Partial<Record<string, string>> & { ANSWERED?: string };
 
 /** For guests at the door, who have no other time. */
 export const WALK_IN_WORDS: RefusalWords = {
@@ -758,8 +889,10 @@ export function reservationProblem(error: unknown, now: number, timeZone: string
       return refuse(reason, FIELDS[meta?.field ?? ""] ?? message, { field: meta?.field });
     case "time":
       return reservation ? refuse("changed", message, { reservation }) : refuse(reason, message);
-    case "changed":
-      return refuse(reason, message, { reservation });
+    case "changed": {
+      const answer = answerOf(reservation?.request);
+      return refuse(reason, words.ANSWERED && answer ? `${words.ANSWERED} ${answer}.` : message, { reservation });
+    }
     case "taken": {
       const { suggestedTableIds = [], freeTables = [], tableIds } = meta ?? {};
       return refuse(reason, message, { tableIds, free: toFreeTables({ suggestedTableIds, freeTables }, timeZone) });
@@ -842,4 +975,62 @@ export async function loadToday(event: H3Event, channel: SalesChannel, now: numb
   const calendarDay = dateOf(dayOf(now, channel.timeZone));
   const answer = await loadDays(event, channel, addDays(calendarDay, -1), addDays(calendarDay, ahead));
   return { answer, today: todayOf(answer.days[0], now, channel.timeZone) };
+}
+
+/** Branches whose plugin does not know requests, until when that counts: an update shows after five minutes. */
+const withoutRequests = new Map<string, number>();
+const MISSING_FOR = 5 * MINUTE;
+/** What guests wait for; null with a plugin that does not know it, which is not asked again with every reading. */
+export async function loadRequests(event: H3Event, channel: SalesChannel, now: number) {
+  if ((withoutRequests.get(channel.id) ?? 0) > now) return null;
+  try {
+    const { reservations } = await reservationApi<RequestsAnswer>(event, channel, "/requests");
+    withoutRequests.delete(channel.id);
+    return reservations;
+  } catch (error) {
+    if ((error as { data?: ReservationRefusal }).data?.reason !== "missing") throw error;
+    withoutRequests.set(channel.id, now + MISSING_FOR);
+    return null;
+  }
+}
+
+/**
+ * The requests in the order of the page: whose table is given back first, then those whose time has run out by their
+ * visit, because nothing is held for them any more. The days are read after them, so they can know more: what was
+ * answered in between waits no longer, and what was changed is shown as it is now.
+ */
+const byUrgency = (a: ReservationRow, b: ReservationRow) =>
+  Number(a.state === "expired") - Number(b.state === "expired") ||
+  (a.state === "expired" ? 0 : Date.parse(a.request?.holdUntil ?? "") - Date.parse(b.request?.holdUntil ?? "")) ||
+  Date.parse(a.startsAt) - Date.parse(b.startsAt);
+export const stillWaiting = (requests: ReservationRow[] | null, known: ReservationRow[]) =>
+  requests &&
+  requests
+    .map((r) => known.find((k) => k.id === r.id && k.revision > r.revision) ?? r)
+    .filter((r) => r.state === "requested" || r.state === "expired")
+    .sort(byUrgency);
+
+/** `asked=<id>@<day>`, as often as the page has shown requests: they wait no longer when they are not in the answer. */
+export const AskedQuery = z
+  .preprocess((v) => (v === undefined ? [] : [v].flat()), z.array(z.string().regex(/^[0-9a-f]{32}@2\d{3}-\d\d-\d\d$/)))
+  .transform((list) => list.slice(0, 30).map((entry) => ({ id: entry.slice(0, 32), day: entry.slice(33) })))
+  .catch([]);
+/**
+ * What became of requests that the page has shown and that wait no longer. The plugin has no route for one reservation,
+ * so they are looked for on their days. Not found: moved to another day in the same moment, or deleted; the page says
+ * only that it was answered.
+ */
+export async function answeredOf(
+  event: H3Event,
+  channel: SalesChannel,
+  asked: { id: string; day: string }[],
+  requests: ReservationRow[] | null,
+  known: ReservationRow[],
+): Promise<ReservationRow[]> {
+  const gone = asked.filter(({ id }) => !requests?.some((r) => r.id === id));
+  const isKnown = ({ id }: { id: string }) => known.some((r) => r.id === id);
+  const days = [...new Set(gone.filter((g) => !isKnown(g)).map(({ day }) => day))];
+  const others = await Promise.all(days.map((day) => loadDays(event, channel, day)));
+  const all = [...known, ...others.flatMap(({ reservations }) => reservations)];
+  return gone.flatMap(({ id }) => all.find((r) => r.id === id) ?? []);
 }

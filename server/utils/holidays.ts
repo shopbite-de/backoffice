@@ -144,7 +144,7 @@ async function reservationsOf(event: H3Event, channel: SalesChannel, ahead: Holi
     });
     return answers
       .flatMap((answer) => answer.reservations)
-      .filter((row) => ["expected", "due", "late", "other"].includes(phaseOf(row, now)))
+      .filter((row) => ["expected", "asked", "due", "late", "other"].includes(phaseOf(row, now)))
       .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
       .map((row): { day: string; reservation: HolidayReservation } => ({
         day: row.day,
