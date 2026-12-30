@@ -78,24 +78,24 @@ function takesOrdersFor(schedule: Schedule, day: number, leadMinutes: number): b
   });
 }
 
-/** `last`: the last day guests can order for, null = only today; `closed`: how many days of the range come after it, closed
- * or with hours as short as the lead time. */
+/** `last`: the last day guests can order for, null = only today; `without`: how many days of the range come after it, on
+ * which no order is possible (closed, or hours as short as the lead time). */
 export interface PreorderRange {
   days: number;
   last: number | null;
-  closed: number;
+  without: number;
 }
 
 /** What each choice means, by its number of days. */
 export function preorderRanges(schedule: Schedule, leadTimes: number[], now: number): PreorderRange[] {
   const today = dayOf(now, schedule.timeZone);
   const lead = leadTimes.length ? Math.min(...leadTimes) : DEFAULT_LEAD_MINUTES;
-  const ranges: PreorderRange[] = [{ days: 0, last: null, closed: 0 }];
+  const ranges: PreorderRange[] = [{ days: 0, last: null, without: 0 }];
   for (let days = 1; days <= MAX_PREORDER_DAYS; days++) {
-    const { last, closed } = ranges.at(-1)!;
+    const { last, without } = ranges.at(-1)!;
     const day = today + days * DAY;
     ranges.push(
-      takesOrdersFor(schedule, day, lead) ? { days, last: day, closed: 0 } : { days, last, closed: closed + 1 },
+      takesOrdersFor(schedule, day, lead) ? { days, last: day, without: 0 } : { days, last, without: without + 1 },
     );
   }
   return ranges;
@@ -110,8 +110,8 @@ export function rangeSentence(days: number, range: PreorderRange | null): string
   if (days === 0) return "Gäste können nur für heute bestellen.";
   if (!range) return `Gäste können bis zu ${inDays(days)} bestellen.`;
   const until = range.last === null ? "nur für heute" : `bis ${lastLabel(range.last)}`;
-  const closed = range.closed === 1 ? "am Tag danach" : `an den ${range.closed} Tagen danach`;
-  return `Gäste können ${until} bestellen${range.closed ? `, ${closed} geht es nicht` : ""}.`;
+  const after = range.without === 1 ? "am Tag danach" : `an den ${range.without} Tagen danach`;
+  return `Gäste können ${until} bestellen${range.without ? `, ${after} geht es nicht` : ""}.`;
 }
 
 /** The same behind the word "Vorbestellungen": "bis Mittwoch, 6. Januar" */
