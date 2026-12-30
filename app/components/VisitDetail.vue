@@ -41,7 +41,7 @@ defineExpose({ focus: () => name.value?.focus({ preventScroll: true }), isTyped:
 const LARGE: ReservationStep[] = ["confirm", "seat", "free", "restore", "resume"];
 /** the likely one, as in the lists; who is late past the end has two that are as likely */
 const main = computed(() => (props.declining ? undefined : props.reservation.steps.find((s) => LARGE.includes(s))));
-/** a "no" that did not work is as large and next to it: else "Zusagen" would be the only thing to tap */
+/** a "no" that did not work is as large and comes first: it is what is left to do, and stays in view on a small phone */
 const retry = computed(() => (props.failed?.step === "decline" && !props.declining ? "decline" : undefined));
 const others = computed(() =>
   props.declining ? [] : props.reservation.steps.filter((s) => s !== main.value && s !== retry.value),
@@ -143,6 +143,15 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             ><Undo2 aria-hidden="true" />Rückgängig</Button
           >
           <Button
+            v-if="retry && reservation.steps.includes(retry)"
+            variant="outline"
+            size="touch"
+            class="h-13 w-full border-destructive text-lg text-destructive"
+            :aria-disabled="blocked"
+            @click="tap(retry)"
+            >{{ wordsOf(retry) }}</Button
+          >
+          <Button
             v-if="main"
             :variant="main === 'confirm' || main === 'seat' || main === 'free' ? 'go' : 'outline'"
             size="touch"
@@ -155,23 +164,15 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             /><LogOut v-else-if="main === 'free'" aria-hidden="true" />{{ wordsOf(main) }}</Button
           >
           <Button
-            v-if="retry && reservation.steps.includes(retry)"
-            variant="outline"
-            size="touch"
-            class="h-13 w-full border-destructive text-lg text-destructive"
-            :aria-disabled="blocked"
-            @click="tap(retry)"
-            >{{ wordsOf(retry) }}</Button
-          >
-          <Button
             v-if="reservation.phone"
             variant="outline"
             size="touch"
-            class="w-full px-3 @xl:w-auto @xl:flex-auto"
+            class="h-auto min-h-12 w-full max-w-full shrink px-3 py-1.5 whitespace-normal @xl:w-auto @xl:flex-auto"
             as-child
           >
             <a :href="telHref(reservation.phone)"
-              ><Phone aria-hidden="true" /><span class="sr-only">Anrufen: </span>{{ reservation.phone }}</a
+              ><Phone aria-hidden="true" /><span class="sr-only">Anrufen: </span
+              ><span class="min-w-0 wrap-anywhere">{{ reservation.phone }}</span></a
             >
           </Button>
           <Button

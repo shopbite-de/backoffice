@@ -571,7 +571,7 @@ describe("an answer", () => {
     expect(again.className).toContain("h-13");
     const after = (one: Element, other: Element) =>
       !!(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
-    expect(after(buttonIn(panel(), "Zusagen")!, again) && after(again, buttonIn(panel(), "0123 456")!)).toBe(true);
+    expect(after(again, buttonIn(panel(), "Zusagen")!) && after(again, buttonIn(panel(), "0123 456")!)).toBe(true);
     expect(buttonIn(panel(), "Zusagen")).toBeDefined();
     expect(buttonIn(panel(), "Ändern")).toBeDefined();
   });
@@ -785,6 +785,16 @@ describe("no answer from the server", () => {
     expect(report()).toContain("Eine Tischanfrage wurde vielleicht nicht abgelehnt");
     expect(report()).toContain("Berg, heute 20:00");
   });
+});
+
+it("a long telephone number wraps in the opened request", async () => {
+  requests = [ask("Berg", { phone: "+49 (0) 1512 3456789012345678901234567890" })];
+  await openAll(Tag);
+  await openCard("Berg");
+  const call = panel().querySelector("a[href^='tel:']")!;
+  expect(call.className).toContain("whitespace-normal");
+  expect(call.className).not.toMatch(/(^| )(whitespace-nowrap|h-12)( |$)/);
+  expect(call.querySelector(".wrap-anywhere")!.textContent).toContain("4567890");
 });
 
 describe("not all of them are known", () => {
