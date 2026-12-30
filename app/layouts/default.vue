@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   CalendarCheck,
+  ChevronDown,
   CircleUser,
   Clock,
   ClipboardList,
@@ -16,6 +17,13 @@ const session = useAuthState();
 const stale = useStorefrontStale();
 const { picked, elsewhere, error: switchError } = useBranch();
 const switchTo = useBranchSwitch();
+const guard = useLeaveGuard();
+/** counts the questions: the select shows the present branch again meanwhile */
+const asked = ref(0);
+function pickBranch(id: string) {
+  if (guard.value?.(() => void switchTo(id))) asked.value++;
+  else void switchTo(id);
+}
 const auth = computed(() => (session.value?.loggedIn ? session.value : null));
 
 // `short` is the label in the bottom bar of phones, where five words must fit in 360 px
@@ -64,6 +72,10 @@ async function logout() {
 }
 
 const branchName = computed(() => auth.value?.channels.find((c) => c.id === auth.value?.channelId)?.name);
+/** the picked one at once, as the select says it */
+const shownBranch = computed(
+  () => auth.value?.channels.find((c) => c.id === (picked.value ?? auth.value?.channelId))?.name,
+);
 // branch names can be long: the buttons of the notice wrap instead of widening a phone's page
 const CHOICE =
   "h-auto min-h-8 w-full max-w-full shrink py-1.5 whitespace-normal wrap-anywhere sm:w-auto pointer-coarse:h-auto pointer-coarse:min-h-12";
@@ -95,16 +107,17 @@ function decide(id: string) {
         <SheetContent side="right" class="w-80 max-w-[85vw]">
           <SheetHeader class="pb-2">
             <SheetTitle class="text-lg">{{ auth.name }}</SheetTitle>
-            <SheetDescription>{{ roleLabel }} · {{ auth.username }}</SheetDescription>
+            <SheetDescription>{{ auth.restaurant }} · {{ roleLabel }} · {{ auth.username }}</SheetDescription>
           </SheetHeader>
           <div class="space-y-6 px-6">
             <div v-if="auth.channels.length > 1" class="grid gap-2">
               <Label for="filiale">Filiale</Label>
               <NativeSelect
                 id="filiale"
+                :key="asked"
                 class="w-full"
                 :model-value="picked ?? auth.channelId"
-                @update:model-value="switchTo(String($event))"
+                @update:model-value="pickBranch(String($event))"
               >
                 <option v-for="c in auth.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
               </NativeSelect>
@@ -127,9 +140,36 @@ function decide(id: string) {
     <!-- tablets: a rail, so that a page keeps its width; the rest is behind "Menü" as on phones -->
     <header
       v-if="auth"
+      data-rail
       class="sticky top-0 hidden h-dvh flex-col gap-4 overflow-y-auto border-r bg-card px-2 py-4 md:flex xl:hidden"
     >
       <img src="/favicon.ico" alt="ShopBite" width="32" height="32" class="mx-auto size-8" />
+      <!-- as narrow as the rail is: the name in full lines, and the whole of it is the choice -->
+      <div
+        v-if="auth.channels.length > 1"
+        data-branch
+        class="relative flex min-h-14 flex-col items-center justify-center rounded-xl border px-1 py-1.5 text-center text-sm leading-tight font-semibold has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring"
+        :title="shownBranch"
+      >
+        <span aria-hidden="true" class="line-clamp-3 max-w-full wrap-anywhere hyphens-auto">{{ shownBranch }}</span>
+        <ChevronDown class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <select
+          :key="asked"
+          aria-label="Filiale"
+          class="absolute inset-0 size-full cursor-pointer opacity-0"
+          :value="picked ?? auth.channelId"
+          @change="pickBranch(($event.target as HTMLSelectElement).value)"
+        >
+          <option v-for="c in auth.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
+        </select>
+      </div>
+      <p
+        v-else
+        class="line-clamp-3 text-center text-sm leading-tight font-semibold wrap-anywhere hyphens-auto"
+        :title="auth.restaurant"
+      >
+        {{ auth.restaurant }}
+      </p>
       <nav aria-label="Bereiche" class="flex-1">
         <ul class="flex flex-col gap-2">
           <li v-for="link in links" :key="link.to">
@@ -182,9 +222,10 @@ function decide(id: string) {
             <Label for="filiale-sidebar" class="text-muted-foreground">Filiale</Label>
             <NativeSelect
               id="filiale-sidebar"
+              :key="asked"
               class="w-full"
               :model-value="picked ?? auth.channelId"
-              @update:model-value="switchTo(String($event))"
+              @update:model-value="pickBranch(String($event))"
             >
               <option v-for="c in auth.channels" :key="c.id" :value="c.id">{{ c.name }}</option>
             </NativeSelect>

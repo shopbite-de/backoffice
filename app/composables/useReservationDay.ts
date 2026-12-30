@@ -6,7 +6,9 @@ const POLL_MS = 20_000;
 const TIMEOUT = 30_000;
 /** After a step the buttons mean something else at the same place: a second tap of a nervous finger must not count. */
 const SETTLE_MS = 800;
+const NOT_STORED = "Keine Antwort, es ist nicht gespeichert. Bitte noch einmal tippen.";
 
+export type FailedStep = "unsure" | "refused" | null;
 /** What a step sends besides the revision. */
 export type StepChange = {
   people?: number;
@@ -68,7 +70,8 @@ export type StepResult =
  * | answered                             | → settled; the answer takes its place in the list, then the day is read. What |
  * |                                      | takes it back (`UNDO`) names the revision of the answer, so it works at once |
  * | a read shows another revision, phase | → settled: a finger on its way to "Gäste sind da" must not hit "Gäste sind    |
- * | or other steps than before           | weg", whoever has changed it                                                 |
+ * | or other steps than before, or that  | weg", whoever has changed it                                                 |
+ * | somebody is still at its table       |                                                                              |
  * | a read or an answer shows others, in | all → settled: the list has moved. Who is there, and who is finished, stands  |
  * | another order, or one has sat down   | in another list                                                              |
  * | or is finished                       |                                                                              |
@@ -76,12 +79,14 @@ export type StepResult =
  * | above it, a message in another card  |                                                                              |
  * | the same step sent again             | the plugin answers with the present reservation: as answered                 |
  * | refused: somebody else was faster    | → settled; the present reservation takes its place, the message says so      |
- * | refused: a table is taken            | → idle; the page lets the person choose another one (`TableForm`)             |
+ * | refused: a table is taken            | → idle; the page lets the person choose another one (`TableForm`), unless     |
+ * |                                      | something else was opened meanwhile                                          |
  * | refused: it is gone                  | → idle, the day is read                                                      |
  * | no answer, or an outage              | → unknown, "vielleicht gespeichert"; a read that was sent before is dropped. |
- * |                                      | The next one that is answered says what is so, takes the message away and    |
- * |                                      | → settled                                                                    |
+ * |                                      | The next one that is answered → settled, and says what is so: another        |
+ * |                                      | revision takes the message away, the same one was not stored, and that stays |
  * | the page is closed meanwhile         | the step goes on, its answer is shown by nobody                              |
+ * | an entry was stored or refused       | `readAgain`: a read that is on its way was sent before it and is dropped     |
  */
 export function useReservationDay(day: Ref<string | undefined>) {
   const api = useBranchApi();
@@ -120,11 +125,19 @@ export function useReservationDay(day: Ref<string | undefined>) {
         failure.value = null;
         off.value = null;
         if (mode.value === "off") put(branch, "book");
-        for (const id of unanswered) {
-          if (notes.get(id)?.kind === "error") notes.delete(id);
+        for (const [id, revision] of unanswered) {
+          if (notes.has(id) && answer.reservations.some((r) => r.id === id && r.revision === revision)) {
+            unsaved.set(id, revision);
+            notes.set(id, { kind: "error", message: NOT_STORED });
+          } else notes.delete(id);
           settle(id);
         }
         unanswered.clear();
+        for (const [id, revision] of unsaved) {
+          if (answer.reservations.some((r) => r.id === id && r.revision === revision)) continue;
+          unsaved.delete(id);
+          notes.delete(id);
+        }
       }
     } catch (error) {
       if (reading !== mine || otherBranch(error)) return;
@@ -140,6 +153,11 @@ export function useReservationDay(day: Ref<string | undefined>) {
     }
     if (before !== steps) await read();
   }
+  /** something was done that a read on its way does not know yet */
+  function readAgain() {
+    steps++;
+    void read();
+  }
 
   watch(day, (now) => {
     // the same day by its other name, see the page
@@ -147,6 +165,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
     data.value = null;
     failure.value = null;
     notes.clear();
+    unsaved.clear();
     unanswered.clear();
     void read();
   });
@@ -167,8 +186,9 @@ export function useReservationDay(day: Ref<string | undefined>) {
   });
 
   // ids of reservations whose buttons are deaf, by the reason
-  const sending = shallowReactive(new Set<string>());
-  const unanswered = shallowReactive(new Set<string>());
+  const sending = shallowReactive(new Map<string, ReservationStep>());
+  /** with the revision that was sent */
+  const unanswered = shallowReactive(new Map<string, number>());
   const settling = shallowReactive(new Map<string, ReturnType<typeof setTimeout>>());
   function settle(id: string) {
     clearTimeout(settling.get(id));
@@ -177,7 +197,7 @@ export function useReservationDay(day: Ref<string | undefined>) {
       setTimeout(() => settling.delete(id), SETTLE_MS),
     );
   }
-  const looks = (r: Reservation) => [r.id, r.revision, r.phase, r.steps].join();
+  const looks = (r: Reservation) => [r.id, r.revision, r.phase, r.steps, !!r.blockedBy].join();
   /** as on the page: who is there and who is finished have lists of their own */
   const order = (list: Reservation[]) => {
     const isHere = (r: Reservation) => r.phase === "seated" || r.phase === "over";
@@ -194,7 +214,9 @@ export function useReservationDay(day: Ref<string | undefined>) {
     const known = new Set(before.map(looks));
     for (const r of now) if (haveMoved || !known.has(looks(r))) settle(r.id);
   }
-  /** what is said of a step, by reservation */
+  /** a step that has changed nothing, by reservation, with its revision: said until there is another one */
+  const unsaved = shallowReactive(new Map<string, number>());
+  /** what went wrong with a step, by reservation */
   const notes = shallowReactive(new Map<string, SaveState>());
 
   function show(reservation: Reservation) {
@@ -220,10 +242,10 @@ export function useReservationDay(day: Ref<string | undefined>) {
   ): Promise<StepResult> {
     const isForm = from === "form";
     if (sending.has(id) || (from === "card" && (unanswered.has(id) || settling.has(id)))) return { kind: "blocked" };
-    sending.add(id);
+    sending.set(id, name);
     unanswered.delete(id);
-    if (!isForm) notes.set(id, { kind: "saving", message: "Speichert…" });
-    else notes.delete(id);
+    notes.delete(id);
+    unsaved.delete(id);
     try {
       const body = { revision, ...change };
       const reservation = await api<Reservation>(`/api/reservations/${id}/${name}`, {
@@ -233,14 +255,14 @@ export function useReservationDay(day: Ref<string | undefined>) {
       });
       steps++;
       settle(id);
-      notes.delete(id);
       show(reservation);
       return { kind: "done", reservation };
     } catch (error) {
       const refusal = refusalOf(error);
-      const isUnknown = !refusal && isPassing((error as { statusCode?: number }).statusCode) && !isRefusedHere(error);
+      const isUnknown = hasNoAnswer(error);
+      // a read from before it still shows what was refused as possible
+      if (refusal) steps++;
       if (refusal?.reservation) {
-        steps++;
         settle(id);
         show(refusal.reservation);
       }
@@ -248,11 +270,13 @@ export function useReservationDay(day: Ref<string | undefined>) {
         ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, es wird gerade nachgesehen."
         : errorMessage(error);
       // a table is chosen in the form, which says why
-      if (!isForm && refusal?.reason !== "taken") notes.set(id, { kind: "error", message });
-      else if (!isForm) notes.delete(id);
+      if (!isForm && refusal?.reason !== "taken") {
+        notes.set(id, { kind: "error", message });
+        if (!isUnknown && !refusal?.reservation) unsaved.set(id, revision);
+      }
       if (isUnknown) {
         steps++;
-        unanswered.add(id);
+        unanswered.set(id, revision);
       }
       return { kind: isUnknown ? "unknown" : "refused", error };
     } finally {
@@ -267,13 +291,15 @@ export function useReservationDay(day: Ref<string | undefined>) {
     failure,
     off: computed(() => off.value ?? (isOld.value ? "missing" : null)),
     read,
+    readAgain,
     step,
     /** it stands elsewhere on the page, whatever the reason */
     hasMoved: settle,
     isBlocked: (id: string) => sending.has(id) || unanswered.has(id) || settling.has(id),
+    /** the step that is on its way: its button says so, nothing is added for it */
+    sending: (id: string) => sending.get(id) ?? null,
     note: (id: string) => notes.get(id) ?? null,
+    /** the last step may be stored, or is not; null also when the present state is shown instead */
+    failed: (id: string): FailedStep => (unanswered.has(id) ? "unsure" : unsaved.has(id) ? "refused" : null),
   };
 }
-
-/** Refused before anything was sent. */
-const isRefusedHere = (error: unknown) => error instanceof BranchSwitching;

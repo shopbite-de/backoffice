@@ -4,7 +4,15 @@ import type { Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { SaveState } from "~/composables/useSaveState";
 
 /** One reservation with everything that is known, and every step that is possible now. */
-const props = defineProps<{ reservation: Reservation; blocked: boolean; note: SaveState | null }>();
+const props = defineProps<{
+  reservation: Reservation;
+  blocked: boolean;
+  /** what went wrong with the last step */
+  note: SaveState | null;
+  sending: ReservationStep | null;
+  /** the same of the guests who still sit at the table */
+  blocker: { blocked: boolean; note: SaveState | null; sending: ReservationStep | null };
+}>();
 const emit = defineEmits<{ close: []; step: [step: ReservationStep]; free: [id: string] }>();
 const frame = useTemplateRef<{ focus: () => void }>("frame");
 const name = useTemplateRef<HTMLElement>("name");
@@ -58,14 +66,15 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
               <dd class="text-xl leading-tight font-semibold wrap-anywhere">
                 {{ tablesLabel(reservation.tables) }}
               </dd>
-              <dd class="text-sm text-muted-foreground wrap-anywhere">
-                {{ rooms }}
-              </dd>
+              <dd class="text-sm text-muted-foreground wrap-anywhere">{{ rooms }}</dd>
             </div>
           </dl>
           <p v-if="reservation.note" class="flex items-start gap-2 text-base wrap-anywhere">
             <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
           </p>
+        </div>
+        <!-- what comes and goes stands where it moves no button: above them in a sheet, which grows upwards, below them in the column -->
+        <div class="space-y-2 empty:hidden md:order-last @xl:order-none @xl:col-start-1">
           <div
             v-if="reservation.blockedBy"
             class="space-y-2 rounded-xl border border-warning-border bg-warning p-3 text-warning-foreground"
@@ -77,12 +86,15 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
               variant="outline"
               size="touch-sm"
               class="w-full bg-card text-foreground"
-              @click="emit('free', reservation.blockedBy.id)"
-              ><LogOut aria-hidden="true" />Die sind schon weg</Button
+              :aria-disabled="blocker.blocked"
+              @click="blocker.blocked || emit('free', reservation.blockedBy.id)"
+              ><LogOut aria-hidden="true" />{{ blocker.sending ? "Speichert…" : "Die sind schon weg" }}</Button
             >
+            <p v-if="blocker.note" role="alert" class="text-base font-semibold">{{ blocker.note.message }}</p>
           </div>
+          <p v-if="note"><SaveStatus :state="note" /></p>
         </div>
-        <div class="flex flex-wrap content-start gap-2">
+        <div class="flex flex-wrap content-start gap-2 @xl:col-start-2 @xl:row-span-2 @xl:row-start-1">
           <Button
             v-if="main"
             :variant="main === 'seat' || main === 'free' ? 'go' : 'outline'"
@@ -93,9 +105,8 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             ><LogIn v-if="main === 'seat'" aria-hidden="true" /><LogOut
               v-else-if="main === 'free'"
               aria-hidden="true"
-            />{{ stepLabel(main, reservation.phase) }}</Button
+            />{{ sending === main ? "Speichert…" : stepLabel(main, reservation.phase) }}</Button
           >
-          <p v-if="note" class="w-full"><SaveStatus :state="note" /></p>
           <Button
             v-if="reservation.phone"
             variant="outline"
@@ -116,7 +127,7 @@ const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.r
             :class="{ 'text-destructive': step === 'cancel' }"
             :aria-disabled="blocked"
             @click="tap(step)"
-            >{{ stepLabel(step, reservation.phase) }}</Button
+            >{{ sending === step ? "Speichert…" : stepLabel(step, reservation.phase) }}</Button
           >
         </div>
       </div>

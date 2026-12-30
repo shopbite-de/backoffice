@@ -152,6 +152,9 @@ defineExpose({ focus: () => document.querySelector<HTMLElement>(`[data-times="${
       <div role="status">
         <p v-if="chosen?.note" class="text-sm text-muted-foreground">{{ chosen.label }} Uhr, {{ chosen.note }}</p>
         <p v-if="times?.closed && !shown.length" class="text-base font-semibold">{{ CLOSED[times.closed] }}</p>
+        <p v-else-if="times && !list.length && !reading" class="text-base font-semibold">
+          Heute kann niemand mehr reservieren, es wird gleich geschlossen.
+        </p>
         <p v-else-if="times && list.length && !shown.length" class="text-base text-muted-foreground">
           {{ parts[part] }} ist schon vorbei.
         </p>

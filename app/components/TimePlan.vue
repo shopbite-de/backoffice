@@ -148,7 +148,7 @@ const WORDS = { booked: "reserviert", seated: "Gäste sind da", late: "überfäl
 const partners = (r: Reservation, table: DayTable) => r.tables.filter((t) => t.id !== table.id).map((t) => t.name);
 const ICONS = { booked: null, seated: UtensilsCrossed, late: Clock, past: Check };
 /** the second line of a bar after how many they are: what matters first, `short` where there is little room */
-function facts(r: Reservation, table: DayTable): { long: string; short?: string }[] {
+function facts(r: Reservation, table: DayTable): { long: string; short?: string; isExtra?: boolean }[] {
   const more = partners(r, table);
   return [
     !r.name && { long: "ohne Reservierung" },
@@ -156,7 +156,8 @@ function facts(r: Reservation, table: DayTable): { long: string; short?: string 
     r.phase === "missed" && { long: "nicht abgehakt" },
     r.blockedBy && { long: "Tisch noch besetzt" },
     r.phase === "over" && { long: `geplant bis ${r.until}`, short: `bis ${r.until}` },
-    r.phase === "gone" && { long: "gegangen" },
+    // the grey bar says it too
+    r.phase === "gone" && { long: "gegangen", isExtra: true },
     more.length && { long: `mit ${more.join(", ")}` },
   ].filter((fact) => !!fact);
 }
@@ -424,7 +425,11 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                               Pers.</span
                             ></span
                           >
-                          <span v-for="fact in facts(item.reservation, table)" :key="fact.long">
+                          <span
+                            v-for="fact in facts(item.reservation, table)"
+                            :key="fact.long"
+                            :class="fact.isExtra && '@max-[7.5rem]:hidden'"
+                          >
                             <template v-if="fact.short"
                               ><span class="@max-[10.5rem]:hidden">{{ fact.long }}</span
                               ><span class="@min-[10.5rem]:hidden">{{ fact.short }}</span></template

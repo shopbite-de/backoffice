@@ -1,4 +1,11 @@
-import type { ReservationMode, ReservationRefusal, ReservationSettings } from "#shared/types/backoffice";
+import type {
+  Reservation,
+  ReservationMode,
+  ReservationRefusal,
+  ReservationSettings,
+  ReservationStep,
+} from "#shared/types/backoffice";
+import { isPassing } from "#shared/utils/outage";
 import { FetchError } from "ofetch";
 
 const RETRY_MS = 30_000;
@@ -31,10 +38,10 @@ export function useReservationMode() {
   return { mode, isOverdue, put, isFresh: () => !!mode.value && Date.now() - known.value!.at < FRESH_MS };
 }
 
-/** A refusal for a table, with where to go on. */
+/** A refusal for a table, with where to go on: the message stands at the button, the tables above it. */
 export const takenMessage = (error: unknown) =>
   refusalOf(error)?.free?.tables.length
-    ? `${errorMessage(error)} Unten stehen die freien Tische.`
+    ? `${errorMessage(error)} Weiter oben steht, was frei ist.`
     : errorMessage(error);
 
 /** Keeps the mode of the shown branch up to date; for the layout. */
@@ -66,6 +73,21 @@ export function useReservationModeReads() {
   watch([shown, mayAsk, () => route.path], read, { immediate: true });
   const timer = setInterval(() => !mode.value && current.value && void read(), RETRY_MS);
   onScopeDispose(() => clearInterval(timer));
+}
+
+/** No answer, or an outage on the way: it may have been done. */
+export const hasNoAnswer = (error: unknown) =>
+  !refusalOf(error) &&
+  !(error instanceof BranchSwitching) &&
+  isPassing((error as { statusCode?: number } | null)?.statusCode);
+
+/** How something ended that a form had sent when it was closed: the page says it. */
+export interface LateAnswer {
+  what: ReservationStep | "enter" | "walk-in";
+  /** who it is about, in words */
+  guest: string;
+  reservation?: Reservation;
+  error?: unknown;
 }
 
 /** Why the reservation book refused something, undefined for every other error. */

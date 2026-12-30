@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { FreeTables, Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { StepChange, StepResult } from "~/composables/useReservationDay";
+import type { LateAnswer } from "~/composables/useReservationMode";
 
 /**
  * Only another table, for a step whose own one is taken: guests who sit down now, or who come back after a step was
@@ -19,6 +20,8 @@ const props = defineProps<{
   /** what the refusal has named */
   free: FreeTables;
   send: (change: StepChange) => Promise<StepResult>;
+  /** the answer came after the form was closed */
+  late: (answer: LateAnswer) => void;
 }>();
 const emit = defineEmits<{ close: [result?: StepResult] }>();
 const { reservation, step } = props;
@@ -45,11 +48,16 @@ const why = !own.length
     : `${tablesLabel(own)} ${own.length > 1 ? "sind" : "ist"} gerade nicht frei.`;
 
 const error = ref<string | null>(null);
+let isClosed = false;
+onScopeDispose(() => (isClosed = true));
+let isAboutChoice = false;
+watch(choice.selected, () => isAboutChoice && (error.value = null), { flush: "sync" });
 const sending = ref(false);
 const box = useTemplateRef<HTMLElement>("box");
 const frame = useTemplateRef<{ focus: () => void }>("frame");
 defineExpose({ focus: () => frame.value?.focus(), isTyped: () => false });
-async function say(message: string) {
+async function say(message: string, ofChoice = true) {
+  isAboutChoice = ofChoice;
   error.value = message;
   await nextTick();
   box.value?.focus();
@@ -59,6 +67,7 @@ async function save() {
   sending.value = true;
   error.value = null;
   await visitSettled(null, choice);
+  if (isClosed) return;
   const tableIds = choice.toSend();
   if (!tableIds) {
     sending.value = false;
@@ -66,6 +75,12 @@ async function save() {
   }
   const result = await props.send({ tableIds });
   sending.value = false;
+  if (isClosed)
+    return props.late({
+      what: step,
+      guest: guestName(reservation),
+      ...(result as { reservation?: Reservation; error?: unknown }),
+    });
   if (result.kind === "done") return emit("close", result);
   if (result.kind === "blocked") return;
   const refusal = refusalOf(result.error);
@@ -75,6 +90,7 @@ async function save() {
     result.kind === "unknown"
       ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert. Bitte noch einmal tippen, es wird nichts doppelt geändert."
       : takenMessage(result.error),
+    result.kind !== "unknown",
   );
 }
 </script>

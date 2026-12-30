@@ -145,6 +145,8 @@ export function useTableChoice(
     ownState,
     isOwn,
     missed,
+    /** the table of the plan that is meant, until another one is chosen by hand */
+    wish: computed(() => wish.value),
     /** another place on the plan was tapped */
     wishFor(table: NonNullable<typeof wished>) {
       wish.value = table;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChevronRight } from "@lucide/vue";
 import type { Reservation, WalkInTable, WalkInTables } from "#shared/types/backoffice";
-import { isPassing } from "#shared/utils/outage";
+import type { LateAnswer } from "~/composables/useReservationMode";
 
 /**
  * Guests at the door: how many, then a tap on the table. Every choice (people and table) has one `attemptId`:
@@ -12,9 +12,30 @@ import { isPassing } from "#shared/utils/outage";
  * | done                        | closes, the page says where they sit                                                  |
  * | refused: the table is taken | says so, the free tables are read anew                                                |
  * | no answer                   | "vielleicht sitzen sie schon": the same table again seats them once                   |
+ * | closed before the answer    | the page says how it ended (`late`)                                                   |
+ *
+ * | the table that was tapped before | it stands                                                                        |
+ * | -------------------------------- | -------------------------------------------------------------------------------- |
+ * | free for the whole visit         | first, with the large button                                                     |
+ * | free for a short time            | among the short ones, and a line above says how long; the large button has the   |
+ * |                                  | suggestion                                                                       |
+ * | too small, or no longer free     | nowhere, and the line says why                                                   |
  */
-const props = defineProps<{ people?: number; table?: { id: string; name: string } }>();
-const emit = defineEmits<{ close: []; seated: [reservation: Reservation]; later: [people: number] }>();
+const props = defineProps<{
+  people?: number;
+  table?: { id: string; name: string; maxPeople: number };
+  /** the answer came after it was closed */
+  late: (answer: LateAnswer) => void;
+}>();
+const emit = defineEmits<{
+  close: [];
+  seated: [reservation: Reservation];
+  later: [people: number];
+  /** refused: the day of the page is no longer the right one */
+  refused: [];
+}>();
+let isClosed = false;
+onScopeDispose(() => (isClosed = true));
 const api = useBranchApi();
 const people = ref<number | null>(props.people ?? null);
 const answer = shallowRef<{ people: number; tables: WalkInTables } | null>(null);
@@ -55,7 +76,7 @@ interface Option {
   seats: string;
 }
 const now = computed(() => (answer.value?.people === people.value ? answer.value.tables : null));
-/** The best one first: the table that was tapped, else the suggestion; then what fits, larger ones, and short stays. */
+/** The best one first: the table that was tapped, if it is free for the whole visit, else the suggestion; then what fits, larger ones, and short stays. */
 const options = computed(() => {
   const count = people.value ?? 0;
   const found = now.value?.tables ?? [];
@@ -70,7 +91,7 @@ const options = computed(() => {
   const suggested = found.filter((t) => now.value!.suggested.includes(t.id));
   const isGroup = suggested.length > 1;
   const order = (t: WalkInTable) => [
-    t.id === props.table?.id,
+    !t.until && t.id === props.table?.id,
     !t.until && !t.stillSeated && suggested.includes(t),
     !t.until && !t.stillSeated,
     !t.until,
@@ -95,6 +116,15 @@ const options = computed(() => {
   return [...group, ...sorted.map(single)];
 });
 const best = computed(() => options.value[0]);
+/** why the table that was tapped is not the first one */
+const tapped = computed(() => {
+  const { table } = props;
+  if (!table || !now.value || best.value?.key === table.id) return null;
+  if (table.maxPeople < (people.value ?? 0))
+    return `${tableTitle(table)} ist zu klein für ${personsLabel(people.value!)}.`;
+  const own = options.value.find((o) => o.key === table.id);
+  return own ? `${tableTitle(table)}: ${own.said}.` : `${tableTitle(table)} ist gerade nicht frei.`;
+});
 const others = computed(() => options.value.slice(1).filter((o) => !o.until));
 /** the next guests come too soon: never the one that is suggested */
 const short = computed(() => options.value.filter((o) => o.until));
@@ -113,10 +143,14 @@ async function seat(option: Option) {
       tableIds: option.tables.map((t) => t.id),
       ...(option.until && { until: option.until }),
     };
-    emit("seated", await api<Reservation>("/api/reservations/walk-in", { method: "POST", body, timeout: 30_000 }));
+    const path = "/api/reservations/walk-in";
+    const reservation = await api<Reservation>(path, { method: "POST", body, timeout: 30_000 });
+    if (isClosed) return props.late({ what: "walk-in", guest: "", reservation });
+    emit("seated", reservation);
   } catch (e) {
-    const isUnknown =
-      !refusalOf(e) && !(e instanceof BranchSwitching) && isPassing((e as { statusCode?: number }).statusCode);
+    if (isClosed) return props.late({ what: "walk-in", guest: personsLabel(people.value), error: e });
+    const isUnknown = hasNoAnswer(e);
+    if (refusalOf(e)) emit("refused");
     error.value = isUnknown
       ? `Keine Antwort. Vielleicht sitzen sie schon an ${tablesLabel(option.tables)}. Bitte noch einmal denselben Tisch antippen, es wird nichts doppelt eingetragen.`
       : errorMessage(e);
@@ -159,6 +193,7 @@ const lead = computed(() => (props.table ? `${tableTitle(props.table)}. ` : ""))
           >
         </div>
         <template v-else>
+          <p v-if="tapped" class="text-base font-medium">{{ tapped }}</p>
           <p v-if="best.until" class="text-base font-medium">
             Für die ganze Zeit ist kein Tisch frei, nur bis die nächsten Gäste kommen:
           </p>

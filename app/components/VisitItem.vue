@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CircleAlert, LogIn, LogOut, MessageSquareText } from "@lucide/vue";
 import type { PlanMinute, Reservation, ReservationStep } from "#shared/types/backoffice";
-import type { SaveState } from "~/composables/useSaveState";
+import type { FailedStep } from "~/composables/useReservationDay";
 
 /**
  * A reservation in a list; a tap on it opens it. The lines are the same everywhere: name, how many and where, how it
@@ -14,11 +14,17 @@ import type { SaveState } from "~/composables/useSaveState";
  * | at the table                       | "Sind weg", when `quick`                                |
  * | longer than planned                | "Sind weg"                                              |
  * | missed                             | none, it is opened to say what was                      |
+ *
+ * Nothing is added while a step is saved or when it was refused, so the next one keeps its place under the finger: the
+ * button says that it saves, the line of the state that it was not saved (the message of the page says why).
  */
 const props = defineProps<{
   reservation: Reservation;
   blocked: boolean;
-  note: SaveState | null;
+  /** the step that is on its way */
+  sending?: ReservationStep | null;
+  /** the last step may not be stored */
+  failed?: FailedStep;
   /** phones: there is no plan beside it, so the frequent steps are one tap away */
   quick?: boolean;
   /** the one that comes next: the only filled button of the list */
@@ -81,7 +87,11 @@ const isDone = computed(() => isFinished(props.reservation));
           :class="
             look === 'late' ? 'font-semibold text-late-foreground' : isDone ? 'text-muted-foreground' : 'font-medium'
           "
-          >{{ state }}</span
+          class="relative"
+          ><span :class="failed && 'invisible'">{{ state }}</span
+          ><span v-if="failed" class="absolute inset-0 font-semibold whitespace-nowrap text-destructive">{{
+            failed === "unsure" ? "Vielleicht gespeichert" : "Nicht gespeichert"
+          }}</span></span
         >
       </span>
       <span v-if="reservation.blockedBy" class="col-start-2 flex items-start gap-1.5 font-semibold"
@@ -106,9 +116,8 @@ const isDone = computed(() => isFinished(props.reservation));
       :aria-disabled="blocked"
       @click="blocked || emit('step', button)"
       ><component :is="button === 'seat' ? LogIn : LogOut" class="hidden @min-[20.5rem]:block" aria-hidden="true" />{{
-        button === "seat" ? "Sind da" : "Sind weg"
+        sending === button ? "Speichert…" : button === "seat" ? "Sind da" : "Sind weg"
       }}<span class="sr-only">, {{ guestName(reservation) }}</span></Button
     >
-    <p v-if="note" class="px-3 pb-2"><SaveStatus :state="note" /></p>
   </li>
 </template>

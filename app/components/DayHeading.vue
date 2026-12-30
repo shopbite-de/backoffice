@@ -17,6 +17,7 @@ const [weekday, date] = [
   computed(() => props.day?.label.split(", ")[0] ?? ""),
   computed(() => props.day?.label.split(", ")[1] ?? ""),
 ];
+const isLong = computed(() => (props.day?.label.length ?? 0) > 20);
 const count = computed(() => {
   const open = props.day?.reservations.filter((r) => !["noShow", "cancelled"].includes(r.phase)) ?? [];
   if (!open.length) return "";
@@ -47,7 +48,14 @@ function openPicker(event: Event) {
       class="relative min-w-0 flex-1 rounded-lg text-center has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-ring md:flex-none md:px-1 md:text-left"
     >
       <h1 class="text-xl leading-tight font-semibold whitespace-nowrap xl:text-2xl xl:leading-tight">
-        {{ day ? (day.isToday ? `Heute, ${date}` : `${weekday}, ${date}`) : "Reservierungen" }}
+        <template v-if="!day">Reservierungen</template>
+        <template v-else-if="day.isToday">Heute, {{ date }}</template>
+        <!-- "Donnerstag, 30. September" is wider than the place between the two buttons of a phone -->
+        <template v-else
+          ><span v-if="isLong" aria-hidden="true" class="md:hidden">{{ weekday.slice(0, 2) }}.</span
+          ><span :class="isLong && 'max-md:sr-only'">{{ weekday }}</span
+          >, {{ date }}</template
+        >
       </h1>
       <p class="min-h-5 truncate text-sm leading-tight text-muted-foreground">
         {{ count || hours }}

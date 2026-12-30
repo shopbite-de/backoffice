@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { CalendarOff, DoorOpen, Plus, TriangleAlert } from "@lucide/vue";
-import { useMediaQuery, useOnline } from "@vueuse/core";
+import { useEventListener, useMediaQuery, useOnline, useResizeObserver } from "@vueuse/core";
 import type { DayTable, FreeTables, Reservation, ReservationStep } from "#shared/types/backoffice";
 import type { Notice } from "~/components/DayNotice.vue";
 import type { StepResult } from "~/composables/useReservationDay";
+import type { LateAnswer } from "~/composables/useReservationMode";
 import type { WantedTime } from "~/composables/useVisitTime";
 import type { PlanSlot, VisitPreview } from "~/utils/timePlan";
 
@@ -23,7 +24,17 @@ import type { PlanSlot, VisitPreview } from "~/utils/timePlan";
  * | tableCard | phones: one table of the day                      | when something else is opened                   |
  *
  * All of them close with their button, with Escape and with "back" of the browser (`zeige` in the address, which names
- * the panel only). A new entry with something typed asks first.
+ * the panel only). A form with something typed asks first, also before the page is left or the branch switched; nothing
+ * else replaces it.
+ *
+ * An answer can come late, when something else is open by then:
+ *
+ * | the answer to                    | the same panel is open, or none            | something else is                      |
+ * | -------------------------------- | ------------------------------------------ | -------------------------------------- |
+ * | a step that was done             | the panel closes, the focus goes to the    | the message says it, nothing else      |
+ * |                                  | message                                    | happens                                |
+ * | a step, refused for the table    | "An welchen Tisch?"                        | the message says it                    |
+ * | a form that was closed meanwhile | the message says it (`late`); an entry can be taken back                            |
  */
 definePageMeta({ capability: "reservations", fills: true });
 const route = useRoute();
@@ -60,7 +71,8 @@ const day = computed(() => {
 // `day` reads it only later
 
 const book = useReservationDay(day);
-const { data, state, failure, off, read, step, hasMoved, isBlocked, note } = book;
+const { data, state, failure, off, read, readAgain, step, hasMoved, isBlocked, note, sending, failed } = book;
+const { changed } = useSecondTap();
 const { isOverdue } = useReservationMode();
 /** without a network the layout says so */
 const isStale = computed(() => state.value === "stale" && isOnline.value);
@@ -76,6 +88,11 @@ watch(
 
 /* What the plan shows of the day */
 const pickedView = ref<string | null>(null);
+// the time in the form leads; until it is another one the person may look elsewhere
+watch(
+  () => [preview.value?.part, preview.value?.from],
+  ([part]) => part && (pickedView.value = null),
+);
 // noon was picked: in the evening the plan goes on to the evening
 watch(
   () => (data.value?.isToday ? data.value.view : null),
@@ -83,7 +100,7 @@ watch(
 );
 const view = computed(() => {
   const views = data.value?.views ?? [];
-  const wanted = preview.value?.part ?? pickedView.value;
+  const wanted = pickedView.value ?? preview.value?.part;
   return views.find((v) => v.label === wanted) ?? views[data.value?.view ?? 0] ?? null;
 });
 const viewOptions = computed(() =>
@@ -110,11 +127,14 @@ const tabs = computed(() => {
 const panelView = useTemplateRef<{
   focus: () => void;
   isTyped: () => boolean;
+  /** it is on its way and stays so when the form closes */
+  isSent?: () => boolean;
   take?: (table: Table, time: WantedTime) => void;
 }>("panelView");
 /** the address has an entry of its own for the panel */
 let isPushed = false;
 let closing: Promise<void> | null = null;
+let pushing: Promise<unknown> | null = null;
 /** where the focus goes back to: a bar or an entry of the list, a gap of the plan; else the button for a new one */
 let opener: string | null = null;
 async function show(next: Panel) {
@@ -125,6 +145,7 @@ async function show(next: Panel) {
     opener = open ? `[data-open="${open}"]` : key ? `[data-key="${key}"]` : null;
   }
   notice.value = null;
+  changed();
   if (next.kind !== "new" && next.kind !== "change") preview.value = null;
   panel.value = next;
   await nextTick();
@@ -134,19 +155,25 @@ async function show(next: Panel) {
   const query = { ...route.query, zeige: next.kind };
   if (wasOpen && isPushed) return void router.replace({ query });
   isPushed = true;
-  await router.push({ query });
+  await (pushing = router.push({ query }));
 }
 /** `to`: the day to show then, when it is not the one from before */
 async function hide(to?: string | null) {
   if (!panel.value) return;
   panel.value = null;
   preview.value = null;
+  askDiscard.value = false;
+  changed();
   const query = { ...route.query, zeige: undefined, ...(to !== undefined && { tag: to ?? undefined }) };
   if (isPushed && to === undefined) {
-    closing = new Promise((resolve) => {
-      const stop = router.afterEach(() => (stop(), resolve()));
-      router.back();
-    });
+    // closed before its entry in the history was there: one step back would leave the page
+    closing = Promise.resolve(pushing).then(
+      () =>
+        new Promise((resolve) => {
+          const stop = router.afterEach(() => (stop(), resolve()));
+          router.back();
+        }),
+    );
   } else closing = router.replace({ query }).then(() => undefined);
   isPushed = false;
   await closing;
@@ -159,15 +186,50 @@ async function dismiss() {
   back?.focus({ preventScroll: true });
 }
 const askDiscard = ref(false);
-const wouldLose = () => panel.value?.kind === "new" && !!panelView.value?.isTyped();
+/** where the person was going when it was asked */
+let leavesTo: (() => void) | null = null;
+let isLeft = false;
+const wouldLose = () => !!panelView.value?.isTyped();
+const question = computed(() => {
+  if (panelView.value?.isSent?.())
+    return {
+      title: "Wird gerade gespeichert",
+      text: "Das ist schon abgeschickt. Ob es gespeichert wurde, sehen Sie danach bei den Reservierungen.",
+      stay: "Warten",
+      leave: "Schließen und nachsehen",
+    };
+  return panel.value?.kind === "change"
+    ? { title: "Änderung verwerfen?", text: "Was Sie geändert haben, ist dann weg.", stay: "Weiter ändern" }
+    : { title: "Eintrag verwerfen?", text: "Was Sie eingetippt haben, ist dann weg.", stay: "Weiter eintragen" };
+});
 function requestClose() {
+  leavesTo = null;
   if (wouldLose()) askDiscard.value = true;
   else void dismiss();
 }
+function discard() {
+  if (!leavesTo) return void dismiss();
+  askDiscard.value = false;
+  leavesTo();
+}
+const guard = useLeaveGuard();
+guard.value = (goOn) => {
+  if (!wouldLose()) return false;
+  leavesTo = goOn;
+  return (askDiscard.value = true);
+};
+onScopeDispose(() => (guard.value = null));
+useEventListener(window, "beforeunload", (event) => wouldLose() && event.preventDefault());
 onScopeDispose(
   router.beforeEach((to, from) => {
     const isLeaving = to.path !== from.path;
-    if (!wouldLose() || !(isLeaving || (isPushed && from.query.zeige && !to.query.zeige))) return;
+    if (isLeft || !wouldLose() || !(isLeaving || (isPushed && from.query.zeige && !to.query.zeige))) return;
+    leavesTo = isLeaving
+      ? () => {
+          isLeft = true;
+          void router.push(to.fullPath).finally(() => (isLeft = false));
+        }
+      : null;
     askDiscard.value = true;
     return false;
   }),
@@ -179,6 +241,7 @@ watch(
     isPushed = false;
     panel.value = null;
     preview.value = null;
+    changed();
   },
 );
 onMounted(() => {
@@ -224,8 +287,9 @@ const openWalkIn = async () => {
 };
 
 /* Steps */
-type Undo = { reservation: Reservation; steps: ReservationStep[] };
-const notice = ref<(Notice & { undo?: Undo }) | null>(null);
+type Undo = { reservation: Reservation; steps: ReservationStep[]; isRest?: boolean };
+/** `about`: gone as soon as the page knows how that one stands */
+const notice = ref<(Notice & { undo?: Undo; about?: string }) | null>(null);
 const noticeLine = useTemplateRef<{ focus: () => void }>("noticeLine");
 const isUndoing = ref(false);
 /** Nothing of one day stays on the page of another one. */
@@ -246,12 +310,27 @@ const DONE: Record<ReservationStep, (r: Reservation) => string> = {
   resume: (r) => `${guestName(r)}: wieder am ${tablesLabel(r.tables)}`,
 };
 
-/** After a step the focus goes where the person can read what has become of it, never to another button. */
-async function say(message: string, more: Partial<Notice & { undo: Undo }> = {}) {
+/**
+ * After a step the focus goes where the person can read what has become of it, never to another button. `from` is where
+ * it was when the step was sent: somewhere else by now, or in a panel, it stays.
+ */
+async function say(message: string, more: Partial<Notice & { undo: Undo; about: string }> = {}, from?: Element | null) {
   notice.value = { kind: "done", message, canUndo: !!more.undo, ...more };
+  changed();
   await nextTick();
-  noticeLine.value?.focus();
+  const at = document.activeElement;
+  // a sheet that closes still has it for a moment
+  const isFree = !at || at === document.body || at === from || !!at.closest("[role=dialog]");
+  if (!panel.value && isFree) noticeLine.value?.focus();
 }
+watch(
+  () => (notice.value?.about ? note(notice.value.about)?.message : undefined),
+  (now, before) => {
+    const told = notice.value;
+    if (!told?.about || !before) return;
+    notice.value = now ? { ...told, message: told.message.replace(before, now) } : null;
+  },
+);
 function undoOf(before: ReservationStep, now: Reservation): Undo | undefined {
   const back = UNDO[before];
   // from here a `no-show` would be what it says
@@ -262,20 +341,34 @@ function undoOf(before: ReservationStep, now: Reservation): Undo | undefined {
 async function run(reservation: Reservation, name: ReservationStep, change = {}, from?: "form"): Promise<StepResult> {
   notice.value = null;
   fresh.value = null;
+  const was = panel.value;
+  const focused = document.activeElement;
   const result = await step(reservation, name, change, from);
-  if (result.kind === "refused" && refusalOf(result.error)?.reason === "taken" && from !== "form") {
-    // their table is not free yet, or no longer
-    void show({ kind: "table", reservation, step: name, free: refusalOf(result.error)!.free! });
-  }
+  changed();
+  if (from === "form" || result.kind === "done" || result.kind === "blocked") return result;
+  const refusal = refusalOf(result.error);
+  const isTaken = refusal?.reason === "taken";
+  // their table is not free yet, or no longer
+  if (isTaken && panel.value === was && !wouldLose())
+    void show({ kind: "table", reservation, step: name, free: refusal!.free! });
+  // the opened one has room for it where it was tapped
+  else if (isTaken || panel.value !== was || was?.kind !== "detail")
+    void say(
+      `${guestName(reservation)}: ${note(reservation.id)?.message ?? errorMessage(result.error)}`,
+      { kind: "error", ...(!isTaken && { about: reservation.id }) },
+      focused,
+    );
   return result;
 }
 async function tap(reservation: Reservation, name: ReservationStep, stays = false) {
   if (name === "change") return void show({ kind: "change", reservation });
+  const was = panel.value;
+  const focused = document.activeElement;
   const result = await run(reservation, name);
   if (result.kind !== "done") return;
-  if (panel.value?.kind === "detail" && !stays) void hide();
+  if (was?.kind === "detail" && panel.value === was && !stays) void hide();
   const undo = undoOf(name, result.reservation);
-  await say(DONE[name](result.reservation), undo && { undo });
+  await say(DONE[name](result.reservation), undo && { undo }, focused);
 }
 async function closeForm(result?: StepResult) {
   if (!result) return requestClose();
@@ -284,6 +377,7 @@ async function closeForm(result?: StepResult) {
   const name = was.kind === "change" ? "change" : was.step;
   if (result.kind === "done") {
     const { reservation } = result;
+    keepView();
     void hide(name === "change" ? dayQuery(reservation.day) : undefined);
     fresh.value = reservation.id;
     const undo = undoOf(name, reservation);
@@ -295,42 +389,76 @@ async function closeForm(result?: StepResult) {
 }
 /** what `tag` is for a day; none for today */
 const dayQuery = (of: string) => (data.value?.isToday && data.value.day === of ? null : of);
+/** the plan goes on showing the part of the day it showed beside the form */
+const keepView = () => (pickedView.value = view.value?.label ?? null);
+const enteredAs = (r: Reservation) =>
+  `Eingetragen: ${guestName(r)}, ${personsLabel(r.people)}, ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}`;
 async function entered(r: Reservation) {
+  keepView();
   void hide(dayQuery(r.day));
-  void read();
+  readAgain();
   if (r.phase === "cancelled") return;
   fresh.value = r.id;
-  await say(
-    `Eingetragen: ${guestName(r)}, ${personsLabel(r.people)}, ${r.dayLabel}, ${timeOf(r)}, ${tablesLabel(r.tables)}`,
-  );
+  await say(enteredAs(r));
 }
+const seatedAs = (r: Reservation) =>
+  `${personsLabel(r.people)} an ${tablesLabel(r.tables)} gesetzt, bis etwa ${r.until} Uhr`;
+/** nobody expects them: taken back, they are gone from the book */
+const undoSeated = (r: Reservation): Undo => ({ reservation: r, steps: ["no-show", "cancel"] });
 async function seated(r: Reservation) {
   void hide();
-  void read();
+  readAgain();
   fresh.value = r.id;
-  // nobody expects them: taken back, they are gone from the book
-  await say(`${personsLabel(r.people)} an ${tablesLabel(r.tables)} gesetzt, bis etwa ${r.until} Uhr`, {
-    undo: { reservation: r, steps: ["no-show", "cancel"] },
-  });
+  await say(seatedAs(r), { undo: undoSeated(r) });
 }
+/** a form was closed before its answer came */
+async function late({ what, guest, reservation, error }: LateAnswer) {
+  readAgain();
+  if (!reservation) {
+    const why = hasNoAnswer(error)
+      ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, bitte bei den Reservierungen nachsehen."
+      : errorMessage(error);
+    return say(`Nicht gespeichert (${guest}): ${why}`, { kind: "error" });
+  }
+  if (what === "walk-in") return say(seatedAs(reservation), { undo: undoSeated(reservation) });
+  // the person had closed it, so it is easy to take back
+  if (what === "enter")
+    return say(enteredAs(reservation), {
+      ...(reservation.steps.includes("cancel") && { undo: { reservation, steps: ["cancel"] } }),
+    });
+  const undo = undoOf(what, reservation);
+  await say(DONE[what](reservation), undo && { undo });
+}
+/** What is left of it stays in the message when it stops half way: the next tap goes on from there. */
 async function undo() {
   const back = notice.value?.undo;
   if (!back || isUndoing.value) return;
   isUndoing.value = true;
+  const was = panel.value;
+  const focused = document.activeElement;
   let now = back.reservation;
   try {
-    for (const name of back.steps) {
+    for (const [i, name] of back.steps.entries()) {
       const result = await step(now, name, {}, "undo");
       if (result.kind === "blocked") return;
       if (result.kind !== "done") {
-        const free = refusalOf(result.error)?.free;
-        if (free) return void show({ kind: "table", reservation: now, step: name, free });
-        return void (await say(errorMessage(result.error), { kind: "error" }));
+        const refusal = refusalOf(result.error);
+        if (refusal?.free && panel.value === was && !wouldLose())
+          return void show({ kind: "table", reservation: now, step: name, free: refusal.free });
+        const isOver = !!refusal && ["changed", "gone", "off", "missing"].includes(refusal.reason);
+        const why =
+          result.kind === "unknown"
+            ? "Keine Antwort. Vielleicht ist es trotzdem gespeichert, bitte noch einmal „Rückgängig“ tippen."
+            : errorMessage(result.error);
+        const undo = isOver
+          ? undefined
+          : { reservation: now, steps: back.steps.slice(i), isRest: back.isRest || i > 0 };
+        return void (await say(i ? `Erst zum Teil zurückgenommen. ${why}` : why, { kind: "error", undo }, focused));
       }
       now = result.reservation;
     }
     fresh.value = null;
-    await say(back.steps.length > 1 ? "Zurückgenommen" : DONE[back.steps[0]!](now));
+    await say(back.isRest || back.steps.length > 1 ? "Zurückgenommen" : DONE[back.steps[0]!](now), {}, focused);
   } finally {
     isUndoing.value = false;
   }
@@ -338,17 +466,37 @@ async function undo() {
 
 /* Items of the list come and go above others: what has moved must not be tapped by a finger on its way. */
 const list = useTemplateRef<HTMLElement>("list");
+const page = useTemplateRef<HTMLElement>("page");
 let places = new Map<string, number>();
-onUpdated(() => {
+function measure() {
   const before = places;
   places = new Map();
-  for (const row of list.value?.querySelectorAll<HTMLElement>("[data-reservation]") ?? []) {
+  if (!list.value) return;
+  // on the page, not on the screen: scrolling is no reason
+  const scrolled = list.value.scrollTop + window.scrollY;
+  for (const row of list.value.querySelectorAll<HTMLElement>("[data-reservation]")) {
     const id = row.dataset.reservation!;
-    // in the list, not on the screen: scrolling is no reason
-    places.set(id, row.offsetTop);
-    if (before.has(id) && before.get(id) !== row.offsetTop) hasMoved(id);
+    const top = Math.round(row.getBoundingClientRect().top + scrolled);
+    places.set(id, top);
+    if (before.has(id) && before.get(id) !== top) hasMoved(id);
   }
+}
+onUpdated(measure);
+// something above the page came or went, like the word about a lost connection
+useResizeObserver([page, () => document.body], measure);
+/** the guests who still sit at the table of the opened one */
+const blocker = computed(() => {
+  const id = opened.value?.blockedBy?.id ?? "";
+  return {
+    blocked: !data.value?.reservations.some((r) => r.id === id) || isBlocked(id),
+    note: note(id),
+    sending: sending(id),
+  };
 });
+function freeBlocker(id: string) {
+  const guests = data.value?.reservations.find((r) => r.id === id);
+  if (guests) void tap(guests, "free", true);
+}
 
 const TITLES: Record<Panel["kind"], string> = {
   detail: "Reservierung",
@@ -358,11 +506,13 @@ const TITLES: Record<Panel["kind"], string> = {
   walkIn: "Gäste jetzt setzen",
   tableCard: "Tisch",
 };
+/** all that can stand there is in the same cell, and the message lies over its end */
+const PLAN = "md:col-start-1 md:row-start-1";
 const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes(panel.value.kind));
 </script>
 
 <template>
-  <div class="relative flex flex-col gap-3 md:min-h-0 md:flex-1" :class="isForm && 'md:pr-[24.75rem]'">
+  <div ref="page" class="relative flex flex-col gap-3 md:min-h-0 md:flex-1" :class="isForm && 'md:pr-[24.75rem]'">
     <template v-if="state === 'off'">
       <h1 class="text-2xl font-semibold">Reservierungen</h1>
       <Card class="max-w-2xl">
@@ -410,7 +560,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
       </div>
 
       <p
-        v-if="data?.holiday && data.reservations.some((r) => !isFinished(r))"
+        v-if="data && (data.holiday || !data.hours) && !data.isPast && data.reservations.some((r) => !isFinished(r))"
         class="flex items-start gap-2 rounded-xl border border-warning-border bg-warning px-3.5 py-2.5 text-base font-medium text-warning-foreground"
       >
         <CalendarOff class="mt-0.5 size-5 shrink-0" aria-hidden="true" />An diesem Tag ist geschlossen, es gibt aber
@@ -432,7 +582,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
             : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(12rem,1fr)] lg:grid-cols-[minmax(0,1fr)_19.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
         "
       >
-        <LoadError v-if="state === 'failed'" :error="failure as Error" :retry="read" />
+        <LoadError v-if="state === 'failed'" :class="PLAN" :error="failure as Error" :retry="read" />
         <!-- phones: who comes next, or the tables -->
         <template v-else-if="!isWide">
           <SegmentedChoice
@@ -455,17 +605,28 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               :day="data"
               @open="(table) => show({ kind: 'tableCard', id: table.id })"
             />
-            <VisitList v-else :day="data" :is-blocked="isBlocked" :note="note" quick @open="open" @step="tap" />
+            <VisitList
+              v-else
+              :day="data"
+              :is-blocked="isBlocked"
+              :sending="sending"
+              :failed="failed"
+              quick
+              @open="open"
+              @step="tap"
+              @rendered="measure"
+            />
             <SetupLinks v-if="maySetUp" />
           </div>
         </template>
         <div
           v-else-if="!data"
           class="grid place-items-center rounded-2xl border bg-card text-base text-muted-foreground"
+          :class="PLAN"
         >
           Reservierungen werden geladen…
         </div>
-        <div v-else-if="!hasTables" class="grid place-items-center rounded-2xl border bg-card p-6">
+        <div v-else-if="!hasTables" class="grid place-items-center rounded-2xl border bg-card p-6" :class="PLAN">
           <div class="space-y-3 text-center">
             <p class="text-lg font-semibold">Es sind noch keine Tische eingerichtet</p>
             <Button v-if="maySetUp" size="touch" as-child
@@ -473,7 +634,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
             >
           </div>
         </div>
-        <div v-else-if="!view" class="grid place-items-center rounded-2xl border bg-card p-6 text-center">
+        <div v-else-if="!view" class="grid place-items-center rounded-2xl border bg-card p-6 text-center" :class="PLAN">
           <div class="space-y-1">
             <CalendarOff class="mx-auto mb-2 size-8 text-muted-foreground" aria-hidden="true" />
             <p class="text-lg font-semibold">
@@ -483,6 +644,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
         </div>
         <TimePlan
           v-else
+          :class="PLAN"
           :day="data"
           :view="view"
           :selected="selected"
@@ -492,6 +654,15 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
           @open="open"
           @create="create"
         />
+        <!-- the steps are tapped in the list and in the column: a second tap there finds nothing new -->
+        <div
+          v-if="isWide"
+          class="pointer-events-none z-30 space-y-2 self-end justify-self-center p-2 *:pointer-events-auto"
+          :class="PLAN"
+        >
+          <StaleNotice v-if="isStale" class="rounded-xl border border-warning-border bg-warning p-3 shadow-lg" />
+          <DayNotice ref="noticeLine" :notice="notice" :busy="isUndoing" @undo="undo" @close="notice = null" />
+        </div>
 
         <SidePanel
           :open="!!panel"
@@ -510,16 +681,11 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               :reservation="opened"
               :blocked="isBlocked(opened.id)"
               :note="note(opened.id)"
+              :sending="sending(opened.id)"
+              :blocker="blocker"
               @close="dismiss"
               @step="tap(opened, $event)"
-              @free="
-                (id) =>
-                  tap(
-                    data!.reservations.find((r) => r.id === id)!,
-                    'free',
-                    true,
-                  )
-              "
+              @free="freeBlocker"
             />
             <VisitForm
               v-else-if="panel.kind === 'new' || panel.kind === 'change'"
@@ -535,7 +701,9 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
                       send: (c) => run((panel as { reservation: Reservation }).reservation, 'change', c, 'form'),
                     }
               "
+              :late="late"
               @preview="preview = $event"
+              @refused="readAgain"
               @entered="entered"
               @close="closeForm"
             />
@@ -555,6 +723,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
                     'form',
                   )
               "
+              :late="late"
               @close="closeForm"
             />
             <WalkIn
@@ -562,6 +731,8 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
               ref="panelView"
               :people="panel.people"
               :table="panel.table"
+              :late="late"
+              @refused="readAgain"
               @close="dismiss"
               @seated="seated"
               @later="(people) => show({ kind: 'new', people })"
@@ -581,45 +752,32 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
             <div
               ref="list"
               class="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-2.5 pb-3 [scrollbar-width:thin]"
-              :class="notice && 'pb-32'"
             >
-              <VisitList v-if="data" :day="data" :is-blocked="isBlocked" :note="note" @open="open" @step="tap" />
+              <VisitList
+                v-if="data"
+                :day="data"
+                :is-blocked="isBlocked"
+                :sending="sending"
+                :failed="failed"
+                @open="open"
+                @step="tap"
+                @rendered="measure"
+              />
             </div>
           </template>
         </SidePanel>
       </div>
 
-      <!-- over the end of the list, or of the plan beside a form: so the plan needs no room for it, and nothing moves -->
+      <!-- phones: over the name of the restaurant, where no step is tapped. The buttons below keep their place -->
       <div
-        v-if="isWide"
-        class="absolute bottom-0 z-20 p-2 empty:hidden"
-        :class="[
-          isForm ? 'right-[24.75rem] left-0' : 'inset-x-0 lg:left-auto lg:w-[19.5rem] 2xl:w-[23rem]',
-          !notice && !isStale && 'sr-only',
-        ]"
+        v-if="!isWide"
+        class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 p-1 *:pointer-events-auto"
       >
-        <DayNotice
-          ref="noticeLine"
-          class="rounded-xl shadow-lg"
-          :class="isStale && !notice && 'border border-warning-border bg-warning p-3'"
-          :notice="notice"
-          :stale="isStale"
-          :busy="isUndoing"
-          @undo="undo"
-          @close="notice = null"
-        />
+        <DayNotice ref="noticeLine" :notice="notice" :busy="isUndoing" @undo="undo" @close="notice = null" />
       </div>
-
       <!-- phones: the two buttons are always within reach of the thumb -->
-      <div v-else class="fixed inset-x-0 bottom-[var(--nav-bottom)] z-30 space-y-2 border-t bg-card px-3 py-2">
-        <DayNotice
-          ref="noticeLine"
-          :notice="notice"
-          :stale="isStale"
-          :busy="isUndoing"
-          @undo="undo"
-          @close="notice = null"
-        />
+      <div v-if="!isWide" class="fixed inset-x-0 bottom-[var(--nav-bottom)] z-30 space-y-2 border-t bg-card px-3 py-2">
+        <StaleNotice v-if="isStale" />
         <div class="grid grid-cols-2 gap-2">
           <Button v-if="data && !data.isToday" variant="outline" size="touch" class="px-2" @click="go(undefined)"
             >Zurück zu heute</Button
@@ -634,12 +792,14 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
     <AlertDialog v-model:open="askDiscard">
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Eintrag verwerfen?</AlertDialogTitle>
-          <AlertDialogDescription>Was Sie eingetippt haben, ist dann weg.</AlertDialogDescription>
+          <AlertDialogTitle>{{ question.title }}</AlertDialogTitle>
+          <AlertDialogDescription>{{ question.text }}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Weiter eintragen</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" @click="dismiss">Verwerfen</AlertDialogAction>
+          <AlertDialogCancel>{{ question.stay }}</AlertDialogCancel>
+          <AlertDialogAction :variant="question.leave ? 'default' : 'destructive'" @click="discard">{{
+            question.leave ?? "Verwerfen"
+          }}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
