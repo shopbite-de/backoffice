@@ -239,7 +239,7 @@ export interface Reservation {
 export interface RequestState {
   /** "Heute", "Morgen", "Sa. 9.1." */
   day: string;
-  /** "bis 18:50", "noch 12 Min.", "Zeit vorbei"; null once it was answered */
+  /** "bis 18:50", "Zeit vorbei"; null once it was answered */
   hold: string | null;
   /** its table is held for less than half an hour more, or no longer */
   isUrgent: boolean;

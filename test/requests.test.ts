@@ -52,8 +52,8 @@ describe("what a guest has asked for", () => {
   it.each<[string, Partial<Row>, string, string | null, boolean, string, string]>([
     ["18:00", {}, "asked", "bis 19:00", false, "", "confirm change decline"],
     ["18:30", {}, "asked", "bis 19:00", false, "", "confirm change decline"],
-    ["18:31", {}, "asked", "noch 29 Min.", true, "", "confirm change decline"],
-    ["18:59", {}, "asked", "noch 1 Min.", true, "", "confirm change decline"],
+    ["18:31", {}, "asked", "bis 19:00", true, "", "confirm change decline"],
+    ["18:59", {}, "asked", "bis 19:00", true, "", "confirm change decline"],
     ["19:10", expired, "unanswered", "Zeit vorbei", true, "", "confirm decline"],
     ["18:40", answered("confirmed", "theke"), "expected", null, false, "Zugesagt (theke, 18:31)", ""],
     ["18:40", answered("declined", "theke"), "declined", null, false, "Abgelehnt (theke, 18:31)", ""],
