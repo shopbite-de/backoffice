@@ -50,10 +50,10 @@ const answered = (state: string, by: string | null, cancelledBy: string | null =
 
 describe("what a guest has asked for", () => {
   it.each<[string, Partial<Row>, string, string | null, boolean, string, string]>([
-    ["18:00", {}, "asked", "bis 19:00", false, "", "confirm change decline"],
-    ["18:30", {}, "asked", "bis 19:00", false, "", "confirm change decline"],
-    ["18:31", {}, "asked", "bis 19:00", true, "", "confirm change decline"],
-    ["18:59", {}, "asked", "bis 19:00", true, "", "confirm change decline"],
+    ["18:00", {}, "asked", "Antwort bis 19:00", false, "", "confirm change decline"],
+    ["18:30", {}, "asked", "Antwort bis 19:00", false, "", "confirm change decline"],
+    ["18:31", {}, "asked", "Antwort bis 19:00", true, "", "confirm change decline"],
+    ["18:59", {}, "asked", "Antwort bis 19:00", true, "", "confirm change decline"],
     ["19:10", expired, "unanswered", "Zeit vorbei", true, "", "confirm decline"],
     ["18:40", answered("confirmed", "theke"), "expected", null, false, "Zugesagt (theke, 18:31)", ""],
     ["18:40", answered("declined", "theke"), "declined", null, false, "Abgelehnt (theke, 18:31)", ""],
@@ -79,10 +79,12 @@ describe("what a guest has asked for", () => {
       );
       return [request!.day, request!.hold];
     };
-    expect(seen("2027-01-02", "2027-01-02T23:00:00+01:00")).toEqual(["Heute", "bis 23:00"]);
-    expect(seen("2027-01-03", "2027-01-03T17:30:00+01:00")).toEqual(["Morgen", "bis morgen 17:30"]);
-    expect(seen("2027-01-07", "2027-01-04T17:30:00+01:00")).toEqual(["Do.", "bis Mo. 17:30"]);
-    expect(seen("2027-01-16", "2027-01-04T17:30:00+01:00")).toEqual(["Sa. 16.1.", "bis Mo. 17:30"]);
+    expect(seen("2027-01-02", "2027-01-02T23:00:00+01:00")).toEqual(["Heute", "Antwort bis 23:00"]);
+    // "bis 23:30" would be read as the end of tomorrow's visit
+    expect(seen("2027-01-03", "2027-01-02T23:30:00+01:00")).toEqual(["Morgen", "Antwort bis heute 23:30"]);
+    expect(seen("2027-01-03", "2027-01-03T17:30:00+01:00")).toEqual(["Morgen", "Antwort bis morgen 17:30"]);
+    expect(seen("2027-01-07", "2027-01-04T17:30:00+01:00")).toEqual(["Do.", "Antwort bis Mo. 17:30"]);
+    expect(seen("2027-01-16", "2027-01-04T17:30:00+01:00")).toEqual(["Sa. 16.1.", "Antwort bis Mo. 17:30"]);
   });
 
   it("is news when the guest has cancelled, until the visit would begin", () => {
@@ -100,7 +102,12 @@ describe("what a guest has asked for", () => {
     };
     expect(seen({}, 2)).toBe("2 weitere Anfragen mit dieser Nummer");
     expect(seen(expired, 1)).toBe("1 weitere Anfrage mit dieser Nummer");
-    expect([seen({}, 0), seen({}), seen(answered("confirmed", "theke"), 2)]).toEqual(["", "", ""]);
+    expect([
+      seen({}, 0),
+      seen({}),
+      seen({}, null as unknown as number),
+      seen(answered("confirmed", "theke"), 2),
+    ]).toEqual(["", "", "", ""]);
   });
 
   it("is nothing for a reservation that the staff has entered", () => {
@@ -282,6 +289,22 @@ describe("the routes", () => {
     expect((await call("GET", "/api/reservations/requests", { branch: SUED })).status).toBe(412);
     const body = { mode: "online" };
     expect((await call("PATCH", "/api/reservations/setup/settings", { branch: NORD, body })).status).toBe(403);
+  });
+
+  it("when they cannot be read the day comes all the same, with what the day says of those on the page", async () => {
+    shopware.answers[`${PLUGIN}/requests`] = refuse(500, "0");
+    shopware.answers[PLUGIN] = day([row()]);
+    const { status, json } = await call("GET", `/api/reservations/day?asked=${ID}@2027-01-02`, { branch: NORD });
+    expect([status, json.requests, json.requestsAre]).toEqual([200, null, "failed"]);
+    expect(json.answered.map((r: { id: string }) => r.id)).toEqual([ID]);
+    // the number in the navigation stays as it was
+    expect((await call("GET", "/api/reservations/requests", { branch: NORD })).status).toBeGreaterThanOrEqual(500);
+  });
+  it("says when the plugin has not named all of them", async () => {
+    shopware.answers[`${PLUGIN}/requests`] = () => ({ truncated: true, reservations: [row()] });
+    expect((await read()).requestsAre).toBe("cut");
+    shopware.answers[`${PLUGIN}/requests`] = () => ({ truncated: false, reservations: [row()] });
+    expect((await read()).requestsAre).toBe("known");
   });
 
   it("with an older plugin there are none, and it is not asked again with every reading", async () => {

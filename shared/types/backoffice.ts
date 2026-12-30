@@ -239,7 +239,7 @@ export interface Reservation {
 export interface RequestState {
   /** "Heute", "Morgen", "Sa. 9.1." */
   day: string;
-  /** "bis 18:50", "Zeit vorbei"; null once it was answered */
+  /** "Antwort bis 18:50", "Zeit vorbei"; null once it was answered */
   hold: string | null;
   /** its table is held for less than half an hour more, or no longer */
   isUrgent: boolean;
@@ -292,6 +292,8 @@ export interface PlanView {
 export interface ReservationDay {
   /** what guests wait for, whatever the day, the most urgent first; null = the plugin does not know it */
   requests: Reservation[] | null;
+  /** `failed`: they could not be read, the day could; `cut`: there are more whose time has run out than `requests` has */
+  requestsAre: "known" | "failed" | "cut";
   /** those the page has asked about (`asked`) that wait no longer: what became of them */
   answered: Reservation[];
   day: string;
