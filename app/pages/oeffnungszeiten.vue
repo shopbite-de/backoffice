@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { CalendarOff, Copy, Phone, Plus, X } from "@lucide/vue";
-import type { Capability, Holiday, HolidayWithOrders, OpeningInterval } from "#shared/types/backoffice";
+import type {
+  Capability,
+  Holiday,
+  HolidayWithOrders,
+  OpeningInterval,
+  PreorderSettings,
+} from "#shared/types/backoffice";
 
 definePageMeta({ capability: "hours" });
 useHead({ title: "Öffnungszeiten" });
@@ -11,6 +17,8 @@ const saving = ref(false);
 type Times = { open: string; close: string };
 const DEFAULT: Times = { open: "11:00", close: "22:00" };
 
+// asked beside the others, so that the page does not wait longer
+const preorders = useBranchData<PreorderSettings>("preorder-days", "/api/preorder-days");
 const { data } = await useBranchData<OpeningInterval[]>("hours", "/api/hours");
 const week = ref<Times[][]>([]);
 // what a day had before it became a closed day, so switching it back on brings the times back
@@ -49,12 +57,14 @@ async function save() {
   const intervals = week.value.flatMap((day, i) =>
     day.map((h) => ({ dayOfWeek: i + 1, openingTime: h.open, closingTime: h.close })),
   );
-  await saves.run(
+  const ok = await saves.run(
     "week",
     () => api("/api/hours", { method: "PUT", body: { intervals } }),
     "Öffnungszeiten gespeichert",
   );
   saving.value = false;
+  // the last day guests can order for
+  if (ok) void preorders.refresh();
 }
 
 // holidays and company vacations: saved at once, independent of the week
@@ -100,6 +110,7 @@ async function addHoliday() {
   );
   if (ok) {
     newEnd.value = "";
+    void preorders.refresh();
     await refreshHolidays();
     const entered = holidays.value?.find((h) => h.id === added);
     // the list shows an entered day whose orders could not be read by itself
@@ -128,8 +139,10 @@ const reservationsTitle = (h: HolidayWithOrders) =>
 async function removeHoliday(h: Holiday) {
   unchecked.value = null;
   await saves.run("holiday", () => api(`/api/holidays/${h.id}`, { method: "DELETE" }), "Schließtag entfernt");
+  void preorders.refresh();
   await refreshHolidays();
 }
+await preorders;
 </script>
 
 <template>
@@ -178,6 +191,8 @@ async function removeHoliday(h: Holiday) {
         <SaveStatus :state="saves.state('week')" />
       </div>
     </form>
+
+    <PreorderDays :request="preorders" />
 
     <section aria-labelledby="schliesstage" class="space-y-4">
       <div>
