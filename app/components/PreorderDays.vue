@@ -20,13 +20,15 @@ import type { PreorderSettings } from "#shared/types/backoffice";
  * | - that failed too, no answer to the save      | stays            | that nobody knows, please save again (`Doubt`)   |
  * | the branch is read later, with such a doubt   | as read          | "Gespeichert", or not saved and why              |
  * | another branch is active (412)                | stays            | the layout asks which one to show                |
- * | the branch was switched, or the page left     | goes             | the result, when the person comes back meanwhile |
+ * | the branch was switched, or the page left     | goes             | the result, once the person comes back; what a   |
+ * |                                               |                  | page has shown (`seen`) is gone after leaving it |
  */
 const URL = "/api/preorder-days";
 const props = defineProps<{ request: ReturnType<typeof useBranchData<PreorderSettings>> }>();
 const { data, error, pending, refresh } = props.request;
 const api = useBranchApi();
-const branch = useBranch().current.value;
+const { current, shown } = useBranch();
+const branch = current.value;
 const NAME = `preorder-days-${branch}`;
 
 /** A save after which the branch could not be read, for example because another one was active by then. */
@@ -50,6 +52,11 @@ watch(
   { immediate: true },
 );
 const isSaving = computed(() => state.value?.kind === "saving");
+/** The last result the person could read: not one that came while this page only waits for the next branch. */
+let seen: SaveState | null = null;
+watchPostEffect(() => {
+  if (state.value && !isSaving.value && data.value && shown.value === branch) seen = state.value;
+});
 
 /** What the person has chosen and not saved, and the value it started from. */
 const entry = ref<{ days: number; was: number } | null>(null);
@@ -101,6 +108,7 @@ async function save() {
   if (!isChanged.value || isSaving.value) return;
   const { days: wanted, was } = entry.value!;
   let failure: SaveState & { doubt?: Doubt } = { kind: "error", message: "" };
+  const isTooLate = shown.value !== branch;
   await saves.run(branch, async () => {
     try {
       const body = { days: wanted, was, told: told.value };
@@ -125,6 +133,8 @@ async function save() {
     }
   });
   if (failure.message) states.set(branch, failure);
+  // the answer to a tap during a switch, true only now
+  if (isTooLate) seen = states.get(branch) ?? null;
   // this page may be closed and opened anew
   if (isGone) await refreshNuxtData(NAME);
 }
@@ -136,7 +146,7 @@ onMounted(() => document.addEventListener("visibilitychange", onWake));
 onBeforeUnmount(() => {
   isGone = true;
   document.removeEventListener("visibilitychange", onWake);
-  if (!isSaving.value) states.delete(branch);
+  if (seen && seen === states.get(branch)) states.delete(branch);
 });
 </script>
 

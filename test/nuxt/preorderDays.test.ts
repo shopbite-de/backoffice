@@ -1,6 +1,7 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearNuxtData, clearNuxtState, nextTick, useAuthState } from "#imports";
+import App from "../../app/app.vue";
 import Heute from "../../app/pages/index.vue";
 import Oeffnungszeiten from "../../app/pages/oeffnungszeiten.vue";
 import type { PreorderSettings } from "../../shared/types/backoffice";
@@ -323,6 +324,146 @@ describe("the branch is switched during a save, and the answer comes while the o
     expect(select().value).toBe("5");
     expect(text()).toContain("Gespeichert");
     expect(text()).not.toMatch(/Nicht gespeichert|Keine Verbindung/);
+  });
+});
+
+/* With app.vue: the page of Nord stays until the server has switched and the page of Süd can be shown. */
+describe("the answer comes between the tap on another branch and its page", () => {
+  const REFUSED = "Nicht gespeichert. Shopware ist gerade nicht erreichbar. Bitte noch einmal speichern.";
+  const refusal = () => problem(502, "Shopware ist gerade nicht erreichbar");
+  const lost = () => new TypeError("Failed to fetch");
+  let canRead: boolean;
+
+  beforeEach(() => {
+    canRead = true;
+    const nord = server.data[PATH]!;
+    server.data[PATH] = (active) => {
+      const call = server.calls.at(-1)!;
+      // refused by the fake server
+      if (!call.endsWith(` for ${active}`)) return null;
+      if (active === "sued") return settings(1);
+      return canRead || !call.startsWith("GET") ? nord(active) : problem(400, "Lesen geht nicht");
+    };
+  });
+
+  /** The next request to the path waits until it is let go; those after it do not. */
+  function holdNext(path: string) {
+    let release = () => {};
+    server.hold.set(path, new Promise<void>((resolve) => (release = resolve)));
+    return {
+      sent: () => server.hold.delete(path),
+      letGo: async () => {
+        release();
+        await settle();
+        await settle();
+      },
+    };
+  }
+  async function pick(branch: string) {
+    await page.get("#filiale-sidebar").setValue(branch);
+    await settle();
+    await settle();
+  }
+  async function saveInNord(answer: () => unknown) {
+    answers = [answer];
+    page = (await mountSuspended(App, { attachTo: document.body, route: "/oeffnungszeiten" })) as typeof page;
+    await settle();
+    await choose(5);
+    const saving = holdNext(PATH);
+    await save();
+    saving.sent();
+    return saving;
+  }
+  /** Süd is picked, the save is answered, and only then Süd is shown. */
+  async function answeredDuringSwitch(answer: () => unknown, waiting: string) {
+    const saving = await saveInNord(answer);
+    const switching = holdNext(waiting);
+    await pick("sued");
+    switching.sent();
+    await saving.letGo();
+    await switching.letGo();
+    expect(select().value).toBe("1");
+    expect(text()).not.toMatch(/espeichert|Keine Verbindung/);
+  }
+
+  describe.each(["/api/channels/active", "/api/hours"])("while %s waits", (waiting) => {
+    it.each<[string, () => unknown, string, string]>([
+      ["a refused save", refusal, "3", REFUSED],
+      ["a lost answer, not saved", lost, "3", "Nicht gespeichert. Der Shop hat nicht geantwortet."],
+      ["a lost answer, saved", () => ((stored = settings(5)), lost()), "5", "Gespeichert"],
+      [
+        "a conflict",
+        () => ((stored = settings(9)), problem(409, "Inzwischen gilt 9", { current: stored })),
+        "9",
+        "Inzwischen gilt 9",
+      ],
+    ])("%s is told back in Nord, once", async (_, answer, value, message) => {
+      await answeredDuringSwitch(answer, waiting);
+      await pick("nord");
+      expect(select().value).toBe(value);
+      expect(text()).toContain(message);
+      // it was shown, so it is gone after leaving
+      await pick("sued");
+      await pick("nord");
+      expect(text()).not.toMatch(/espeichert|Inzwischen|Keine Verbindung/);
+    });
+  });
+
+  it("is told after quick switches there and back", async () => {
+    const saving = await saveInNord(refusal);
+    const switching = holdNext("/api/channels/active");
+    for (const branch of ["sued", "nord", "sued", "nord"]) {
+      void page.get("#filiale-sidebar").setValue(branch);
+      await nextTick();
+    }
+    await settle();
+    switching.sent();
+    await saving.letGo();
+    await switching.letGo();
+    expect(select().value).toBe("3");
+    expect(text()).toContain(REFUSED);
+  });
+
+  it("is told by a page that stays, because the switch fails, and then is gone after leaving", async () => {
+    const saving = await saveInNord(refusal);
+    server.data["/api/channels/active"] = () => ((server.branch = "nord"), problem(400, "Geht nicht"));
+    const switching = holdNext("/api/channels/active");
+    await pick("sued");
+    switching.sent();
+    await saving.letGo();
+    await switching.letGo();
+    expect(text()).toContain(REFUSED);
+    delete server.data["/api/channels/active"];
+    await pick("sued");
+    await pick("nord");
+    expect(text()).not.toContain("Nicht gespeichert");
+  });
+
+  it("waits while Nord cannot be read, also when the person leaves again", async () => {
+    const saving = await saveInNord(refusal);
+    await pick("sued");
+    await saving.letGo();
+    canRead = false;
+    await pick("nord");
+    expect(text()).toContain("Lesen geht nicht");
+    canRead = true;
+    await pick("sued");
+    await pick("nord");
+    expect(text()).toContain(REFUSED);
+  });
+
+  it("a tap on save during the switch is answered at once, and not again later", async () => {
+    const saving = await saveInNord(refusal);
+    await saving.letGo();
+    const switching = holdNext("/api/hours");
+    await pick("sued");
+    switching.sent();
+    await save();
+    // the page of Nord says so while it is still there
+    expect(text()).toContain("die Filiale wird gerade gewechselt");
+    await switching.letGo();
+    await pick("nord");
+    expect(text()).not.toMatch(/espeichert/);
   });
 });
 
