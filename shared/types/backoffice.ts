@@ -161,7 +161,7 @@ export interface RoomPlan {
 }
 
 /** What the staff does with a reservation; the plugin names the ones that are possible. */
-export type ReservationStep = "seat" | "free" | "change" | "no-show" | "cancel";
+export type ReservationStep = "seat" | "free" | "change" | "no-show" | "cancel" | "restore" | "resume";
 
 /** Where a reservation stands at this moment (table: server/utils/reservations.ts). */
 export type ReservationPhase =
@@ -172,6 +172,11 @@ export interface Reservation {
   /** what the person saw, sent back with a step */
   revision: number;
   phase: ReservationPhase;
+  /** its bar in the plan (`PlanMinute`): from when its guests have the table, or should, until they leave */
+  from: PlanMinute;
+  to: PlanMinute;
+  /** they stay longer than planned: until now */
+  stays: PlanMinute | null;
   /** "2027-01-02", the day whose service it belongs to */
   day: string;
   /** "Samstag, 2. Januar" */
@@ -196,18 +201,38 @@ export interface Reservation {
   said: string;
   /** it began yesterday and still has its table */
   fromYesterday: boolean;
+  /** guests who still sit at its table when it is due, only with the day of today */
+  blockedBy: { id: string; said: string } | null;
 }
+
+/** A place on the time axis of the plan, in minutes. Only to compare and to draw with; never a time to show or send. */
+export type PlanMinute = number;
 
 /** Whether a table is taken at this moment. */
 export interface TableNow {
   id: string;
-  name: string;
-  room: string;
   /** `over`: the guests stay longer than planned; `reserved`: they should be there by now */
   use: "free" | "seated" | "over" | "reserved";
   guest: string | null;
   /** "frei bis 19:30", "besetzt bis 21:00" */
   said: string;
+}
+
+export interface DayTable extends DiningTable {
+  /** at this moment, only today */
+  now: Omit<TableNow, "id"> | null;
+}
+
+/** A part of the day that is shown at once: noon or evening. */
+export interface PlanView {
+  /** "Mittag", "Abend" */
+  label: string;
+  from: PlanMinute;
+  to: PlanMinute;
+  /** the full hours */
+  ticks: { at: PlanMinute; label: string }[];
+  /** when a new visit can begin: every quarter of an hour that is ahead and within the opening hours */
+  slots: { at: PlanMinute; startsAt: string; label: string; clock: string }[];
 }
 
 /** The book of one day. All times are ready to show, in the restaurant's time zone. */
@@ -223,8 +248,30 @@ export interface ReservationDay {
   /** "17:00 bis 22:00", empty = closed */
   hours: string;
   reservations: Reservation[];
+  /** the tables of the plan in the restaurant's order; one that is switched off only while it has reservations */
+  rooms: { id: string; name: string; tables: DayTable[] }[];
+  /** none = closed and nothing entered */
+  views: PlanView[];
+  /** which one matters at this moment, on another day the last */
+  view: number;
   /** only today */
-  tables: TableNow[];
+  now: { at: PlanMinute; label: string } | null;
+}
+
+export interface TimeOption {
+  /** an instant, to be sent back */
+  startsAt: string;
+  label: string;
+  /** what `label` alone does not say, as in `Reservation` */
+  note: string | null;
+  clock: string;
+  /** its bar in the plan; the planned end is known only with a number of people */
+  at: PlanMinute;
+  to: PlanMinute | null;
+  /** the part of the day it is in, an index of `parts` */
+  part: number;
+  /** whether so many people find a table; null = nobody has said how many yet */
+  free: boolean | null;
 }
 
 /** When guests can come on a day. */
@@ -233,13 +280,13 @@ export interface ReservationTimes {
   label: string;
   isToday: boolean;
   today: string;
-  tomorrow: string;
+  /** the next days to choose from with one tap */
+  days: { day: string; name: string; date: string; label: string; closed: boolean }[];
+  /** "Mittag", "Abend"; none when there is nothing to choose */
+  parts: string[];
   /** why there are no times; null = there are some */
   closed: "past" | "holiday" | "closed" | "over" | null;
-  /** quarters of an hour; `startsAt` is an instant, to be sent back */
-  times: { startsAt: string; label: string; clock: string }[];
-  /** guests who are here already */
-  now: { startsAt: string; label: string } | null;
+  times: TimeOption[];
 }
 
 export interface FreeTable {
@@ -254,10 +301,25 @@ export interface FreeTable {
   stillSeated: boolean;
 }
 
-/** The free tables for a visit, the best one first. */
+/** The free tables for a visit, the best one first. `suggested` can be several of one room for a group. */
 export interface FreeTables {
   suggested: string[];
   tables: FreeTable[];
+  /** the planned end, "21:00"; not known in a refusal */
+  until: string | null;
+}
+
+/** A table for guests who have come without a reservation. */
+export interface WalkInTable extends FreeTable {
+  /** "frei bis Ladenschluss", "frei bis 21:30", "nur 50 Min., dann reserviert" */
+  said: string;
+  /** the planned end to send when the next guests come before the usual one */
+  until: string | null;
+}
+export interface WalkInTables {
+  /** one or several, for the usual length of a visit */
+  suggested: string[];
+  tables: WalkInTable[];
 }
 
 /** Why the reservation book did not do what was asked, in `data` of the error (table: server/utils/reservations.ts). */

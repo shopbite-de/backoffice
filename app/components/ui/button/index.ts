@@ -13,6 +13,7 @@ export const buttonVariants = cva(
         secondary: 'bg-secondary text-secondary-foreground not-aria-disabled:hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
         ghost: 'not-aria-disabled:hover:bg-muted not-aria-disabled:hover:text-foreground dark:not-aria-disabled:hover:bg-muted/50 aria-expanded:bg-muted aria-expanded:text-foreground',
         destructive: 'bg-destructive/10 not-aria-disabled:hover:bg-destructive/20 focus-visible:ring-destructive/20 dark:focus-visible:ring-destructive/40 dark:bg-destructive/20 text-destructive focus-visible:border-destructive/40 dark:not-aria-disabled:hover:bg-destructive/30',
+        go: 'bg-success text-card not-aria-disabled:hover:bg-success/85',
         link: 'text-primary underline-offset-4 not-aria-disabled:hover:underline',
       },
       size: {
@@ -20,6 +21,10 @@ export const buttonVariants = cva(
         'xs': 'h-5 gap-1 rounded-sm px-2 text-[0.625rem] has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*=size-])]:size-2.5',
         'sm': 'h-6 gap-1 px-2 text-xs/relaxed pointer-coarse:h-9 pointer-coarse:px-3 pointer-coarse:text-sm has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*=size-])]:size-3',
         'lg': 'h-8 gap-1 px-2.5 text-xs/relaxed pointer-coarse:h-12 pointer-coarse:px-5 pointer-coarse:text-base has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2 [&_svg:not([class*=size-])]:size-4',
+        // the reservation book: large for everybody, it is used standing and in a hurry
+        'touch': 'h-12 gap-2 rounded-lg px-4 text-base font-semibold [&_svg:not([class*=size-])]:size-5',
+        'touch-sm': 'h-11 gap-1.5 rounded-lg px-3 text-sm font-semibold [&_svg:not([class*=size-])]:size-4.5',
+        'touch-icon': 'size-11 rounded-lg [&_svg:not([class*=size-])]:size-5',
         'icon': 'size-7 [&_svg:not([class*=size-])]:size-3.5 pointer-coarse:size-11 pointer-coarse:[&_svg:not([class*=size-])]:size-5',
         'icon-xs': 'size-5 rounded-sm [&_svg:not([class*=size-])]:size-2.5',
         'icon-sm': 'size-6 [&_svg:not([class*=size-])]:size-3 pointer-coarse:size-9',

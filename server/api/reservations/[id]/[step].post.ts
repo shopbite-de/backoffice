@@ -2,11 +2,15 @@ import { z } from "zod";
 import type { Reservation } from "#shared/types/backoffice";
 import type { RefusalWords, ReservationRow } from "../../../utils/reservations";
 
-const Step = z.enum(["seat", "free", "change", "no-show", "cancel"]);
+const Step = z.enum(["seat", "free", "change", "no-show", "cancel", "restore", "resume"]);
 const Revision = z.number().int().min(1);
 const { tableIds, ...details } = ReservationFields;
+/** At other tables, when its own are taken. */
+const AtTables = z.strictObject({ revision: Revision, tableIds: tableIds.optional() });
 const BODIES = {
-  seat: z.strictObject({ revision: Revision, tableIds: tableIds.optional() }),
+  seat: AtTables,
+  restore: AtTables,
+  resume: AtTables,
   // what is left out stays as it is
   change: z
     .strictObject({ revision: Revision, ...details, tableIds })
@@ -30,6 +34,12 @@ function changeWords(body: { startsAt?: string; tableIds?: string[] }): RefusalW
   };
 }
 
+/** What is taken back too late. */
+const STEP_WORDS: Partial<Record<z.infer<typeof Step>, RefusalWords>> = {
+  restore: { OVER: "Der Besuch wäre schon vorbei, das lässt sich nicht mehr zurücknehmen." },
+  resume: { OVER: "Der Tag ist vorbei, das lässt sich nicht mehr zurücknehmen." },
+};
+
 /**
  * One step of a reservation. `revision` is the one the person saw: the plugin answers a repeated step with the present
  * reservation, and refuses one that somebody else has overtaken.
@@ -40,7 +50,7 @@ export default defineEventHandler(async (event): Promise<Reservation> => {
   if (!id.success || !step.success) throw createError({ statusCode: 404, statusMessage: "Das gibt es nicht." });
   const body = await readValidBody(event, BODIES[step.data]);
   const channel = await currentSalesChannel(event);
-  const words = step.data === "change" ? changeWords(body as Parameters<typeof changeWords>[0]) : undefined;
+  const words = step.data === "change" ? changeWords(body as Parameters<typeof changeWords>[0]) : STEP_WORDS[step.data];
   const path = `/${id.data}/${step.data}`;
   const row = await reservationApi<ReservationRow>(event, channel, path, { method: "POST", body }, words);
   return toReservation(row, Date.now(), channel.timeZone);

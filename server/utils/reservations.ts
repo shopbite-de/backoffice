@@ -2,6 +2,7 @@ import type { H3Event } from "h3";
 import { z } from "zod";
 import type {
   FreeTables,
+  PlanView,
   Reservation,
   ReservationDay,
   ReservationMode,
@@ -12,8 +13,11 @@ import type {
   ReservationTimes,
   RoomPlan,
   TableNow,
+  TimeOption,
   VisitDuration,
+  WalkInTables,
 } from "#shared/types/backoffice";
+import { tablesLabel } from "#shared/utils/reservations";
 import { DAY, dayOf, MINUTE } from "./orderingPause";
 import { dateOf, dayLabel, momentLabel, timeLabel } from "./preorders";
 import type { SalesChannel } from "./salesChannel";
@@ -23,25 +27,24 @@ import type { SalesChannel } from "./salesChannel";
  * into words. It never says whether a table is free for a visit or a step possible; it says what is so at this moment.
  *
  * Where a reservation stands (`phaseOf`), first match, and the steps in the order of the buttons. A step shows only when
- * the plugin names it too; `main` of them are always visible (`shared/utils/reservations.ts`), the others behind "Mehr":
+ * the plugin names it too; the lists have a button for the first one only, the opened reservation has all of them:
  *
  * | state     | and now                            | phase     | said                             | steps, the likely one first   |
  * | --------- | ---------------------------------- | --------- | -------------------------------- | ----------------------------- |
  * | confirmed | more than an hour before the start | expected  |                                  | seat*, change, cancel         |
  * | confirmed | less than an hour before           | expected  | "In 25 Min."                     | seat, change, cancel          |
  * | confirmed | from the start on                  | due       | "Jetzt erwartet"                 | seat, change, no-show, cancel |
- * | confirmed | 10 minutes after the start**       | late      | "Seit 20 Min. überfällig"        | seat, no-show, change, cancel |
+ * | confirmed | 10 minutes after the start**       | late      | "20 Min. zu spät"                | seat, no-show, change, cancel |
  * | confirmed | after the planned end              | missed    | "Zeit vorbei, nicht abgehakt"    | no-show, seat, change, cancel |
  * | seated    | until the planned end              | seated    | "Am Tisch bis etwa 21:00"        | free, change, no-show         |
  * | seated    | up to 3 hours after it             | over      | "Länger als geplant (21:00)"     | free, change, no-show         |
- * | seated    | later, nobody has said they left   | gone      | "War da"                         |                               |
- * | seated    | freed                              | gone      | "Gegangen um 20:50"              |                               |
+ * | seated    | later, nobody has said they left   | gone      | "War da"                         | resume                        |
+ * | seated    | freed                              | gone      | "Gegangen um 20:50"              | resume                        |
  * | no_show   |                                    | noShow    | "Nicht gekommen"                 | seat                          |
- * | cancelled |                                    | cancelled | "Storniert"                      |                               |
+ * | cancelled |                                    | cancelled | "Storniert"                      | restore                       |
  * | any other | (a newer plugin)                   | other     | "Bitte Backoffice aktualisieren" | what the plugin names         |
  *
- * `**` or after the entry, when that was later: "Jetzt" starts on the quarter it is in (`toTimes`), and guests at the door
- * are not late. A reservation that is changed to "Jetzt" was entered before, so it can read as late at once; accepted.
+ * `**` or after the entry, when that was later: who is entered for a time that has begun is not late at once.
  * `*` `seat` is left out more than 12 hours before the start: a wrong tap there takes the table until somebody takes it
  * back. The 3 hours are the plugin's own, after which it no longer says `stillSeated`.
  *
@@ -71,10 +74,10 @@ const STEPS: Record<ReservationPhase, ReservationStep[]> = {
   missed: ["no-show", "seat", "change", "cancel"],
   seated: ["free", "change", "no-show"],
   over: ["free", "change", "no-show"],
-  gone: [],
+  gone: ["resume"],
   noShow: ["seat"],
-  cancelled: [],
-  other: ["seat", "free", "change", "no-show", "cancel"],
+  cancelled: ["restore"],
+  other: ["seat", "free", "change", "no-show", "cancel", "restore", "resume"],
 };
 
 /** Of the plugin's answers only what is used here. Moments are ISO 8601 with an offset. */
@@ -111,11 +114,18 @@ export interface DaysAnswer {
   reservations: ReservationRow[];
 }
 export interface FreeAnswer {
+  endsAt?: string;
   suggestedTableIds: string[];
   freeTables: (TableRow & { minPeople: number; maxPeople: number; fits: boolean; stillSeated: string | null })[];
 }
+/** The free times of a day, `GET /free-times`. */
+export interface TimesAnswer {
+  times: { startsAt: string; endsAt: string; free: boolean }[];
+}
 export interface SettingsAnswer {
   reservations: string;
+  /** what the installed plugin can do; missing with an older one, and while the book is off */
+  features?: string[];
   durations: VisitDuration[];
   deleteAfterDays: number;
   deletion: { lastRunAt: string | null; overdue: boolean };
@@ -168,7 +178,7 @@ function saidOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZ
     case "due":
       return "Jetzt erwartet";
     case "late":
-      return `Seit ${span(now - waitedSince(row))} überfällig`;
+      return `${span(now - waitedSince(row))} zu spät`;
     case "missed":
       return "Zeit vorbei, nicht abgehakt";
     case "seated":
@@ -210,16 +220,24 @@ function clockOf(at: number, day: string, timeZone: string) {
   };
 }
 
+/** Minutes of all time: they run on through midnight and a clock change, so a bar is as long as its visit. */
+const planMinute = (at: number) => Math.round(at / MINUTE);
+
 export function toReservation(row: ReservationRow, now: number, timeZone: string, today?: string): Reservation {
   const phase = phaseOf(row, now);
   const start = Date.parse(row.startsAt);
   const { time, note, clock } = clockOf(start, row.day, timeZone);
   const mayShow = (step: ReservationStep) =>
     row.steps.includes(step) && !(step === "seat" && phase === "expected" && start - now > SEAT_FROM);
+  const seatedAt = row.state === "seated" && row.stateChangedAt ? Date.parse(row.stateChangedAt) : start;
   return {
     id: row.id,
     revision: row.revision,
     phase,
+    // the plugin gives them the table from the moment they sit down
+    from: planMinute(Math.min(start, seatedAt)),
+    to: planMinute(Date.parse(row.freedAt ?? row.endsAt)),
+    stays: phase === "over" ? planMinute(now) : null,
     day: row.day,
     dayLabel: dayLabel(Date.parse(row.day), "UTC"),
     startsAt: new Date(start).toISOString(),
@@ -235,6 +253,7 @@ export function toReservation(row: ReservationRow, now: number, timeZone: string
     steps: STEPS[phase].filter(mayShow),
     said: saidOf(row, phase, now, timeZone),
     fromYesterday: !!today && row.day < today && AT_TABLE.includes(phase),
+    blockedBy: null,
   };
 }
 
@@ -258,12 +277,12 @@ export function tablesNow(plan: RoomPlan, rows: ReservationRow[], now: number, t
         .filter(({ row }) => row.tables.some(({ id }) => id === table.id))
         .sort((a, b) => Date.parse(a.row.startsAt) - Date.parse(b.row.startsAt));
       const taken = AT_TABLE.map((phase) => here.find((r) => r.phase === phase)).find(Boolean);
-      const { id, name } = table;
+      const { id } = table;
       if (!taken) {
         if (!table.active || !room.active) return [];
         const next = here.find(({ phase }) => phase === "expected");
         const said = next ? `frei bis ${at(next.row.startsAt)}` : "frei";
-        return [{ id, name, room: room.name, use: "free", guest: null, said }];
+        return [{ id, use: "free", guest: null, said }];
       }
       const { row, phase } = taken;
       const [use, said] =
@@ -272,24 +291,150 @@ export function tablesNow(plan: RoomPlan, rows: ReservationRow[], now: number, t
           : phase === "over"
             ? (["over", `noch besetzt, geplant bis ${at(row.endsAt)}`] as const)
             : (["reserved", `reserviert seit ${at(row.startsAt)}`] as const);
-      return [{ id, name, room: room.name, use, guest: row.name, said }];
+      return [{ id, use, guest: row.name, said }];
     }),
   );
 }
 
-/** The page of a day; `plan` only for today. */
+const HALF_HOUR = 30 * MINUTE;
+/** Longer than this a day does not fit on the plan at once. */
+const LONG_SERVICE = 8 * HOUR;
+const down = (at: number, step: number) => Math.floor(at / step) * step;
+const up = (at: number, step: number) => Math.ceil(at / step) * step;
+
+interface Part {
+  opens: number;
+  closes: number;
+  label: string;
+}
+/**
+ * The parts of a day, "Mittag" and "Abend", for the plan and the times to choose from. First match:
+ *
+ * | a service                                             | its parts                                     |
+ * | ----------------------------------------------------- | --------------------------------------------- |
+ * | longer than 8 hours, 16:00 is an hour or more from    | until 16:00, and from then on                 |
+ * | its beginning and its end                             |                                               |
+ * | any other                                             | one                                           |
+ *
+ * | a part                       | is called                                                              |
+ * | ---------------------------- | ---------------------------------------------------------------------- |
+ * | ends at 12:00 or before      | "Vormittag"                                                            |
+ * | begins between 5:00 and 15:00 | "Mittag"                                                              |
+ * | any other                    | "Abend"                                                                |
+ * | the name comes twice         | by its hours instead, "11:30 bis 14:00", all of the day                |
+ */
+export function partsOf(row: DayRow, timeZone: string): Part[] {
+  const at = (instant: number) => timeLabel(instant, timeZone);
+  const parts = servicesOf(row)
+    .sort((a, b) => a.opens - b.opens)
+    .flatMap(({ opens, closes }) => {
+      if (closes - opens <= LONG_SERVICE) return [{ opens, closes }];
+      for (let cut = up(opens + HOUR, QUARTER); cut <= closes - HOUR; cut += QUARTER) {
+        if (at(cut) === "16:00")
+          return [
+            { opens, closes: cut },
+            { opens: cut, closes },
+          ];
+      }
+      return [{ opens, closes }];
+    });
+  const nameOf = ({ opens, closes }: { opens: number; closes: number }) => {
+    const [from, to] = [at(opens), at(closes)];
+    if (from < to && to <= "12:00") return "Vormittag";
+    return from >= "05:00" && from < "15:00" ? "Mittag" : "Abend";
+  };
+  const names = parts.map(nameOf);
+  const isClear = new Set(names).size === names.length;
+  return parts.map((p, i) => ({ ...p, label: isClear ? names[i]! : `${at(p.opens)} bis ${at(p.closes)}` }));
+}
+
+/** The opening and every quarter of an hour until the closing. */
+function quartersOf({ opens, closes }: Pick<Part, "opens" | "closes">): number[] {
+  const quarters = [opens];
+  for (let at = down(opens, QUARTER) + QUARTER; at < closes; at += QUARTER) quarters.push(at);
+  return quarters;
+}
+
+/**
+ * What the plan shows at once: the parts of the day, on half hours. A visit that is in none of them (the opening hours
+ * were changed, or the day is closed by now) makes the nearest part longer, so every bar is on the plan.
+ */
+export function viewsOf(row: DayRow, visits: { from: number; to: number }[], now: number, timeZone: string) {
+  const parts = partsOf(row, timeZone);
+  const spans = parts.map((p) => ({ label: p.label, from: down(p.opens, HALF_HOUR), to: up(p.closes, HALF_HOUR) }));
+  for (const { from, to } of visits) {
+    if (spans.some((s) => from < s.to && to > s.from)) continue;
+    const [first, last] = [down(from, HOUR), up(to, HOUR)];
+    const distance = (s: (typeof spans)[number]) => Math.max(s.from - to, from - s.to);
+    const nearest = spans.toSorted((a, b) => distance(a) - distance(b))[0];
+    if (!nearest) spans.push({ label: "Tag", from: first, to: last });
+    else Object.assign(nearest, { from: Math.min(nearest.from, first), to: Math.max(nearest.to, last) });
+  }
+  return spans.map(({ label, from, to }, i): PlanView => {
+    const hours: PlanView["ticks"] = [];
+    for (let at = from; at <= to; at += QUARTER) {
+      const time = timeLabel(at, timeZone);
+      if (time.endsWith(":00")) hours.push({ at: planMinute(at), label: time });
+    }
+    const slots = row.holiday || !parts[i] ? [] : quartersOf(parts[i]).filter((at) => at >= now);
+    return {
+      label,
+      from: planMinute(from),
+      to: planMinute(to),
+      ticks: hours,
+      slots: slots.map((at) => {
+        const { time, clock } = clockOf(at, row.day, timeZone);
+        return { at: planMinute(at), startsAt: new Date(at).toISOString(), label: time, clock };
+      }),
+    };
+  });
+}
+
+/** Phases that keep a bar on the plan; who has not come or has cancelled left the table to others. */
+const ON_PLAN: ReservationPhase[] = ["expected", "due", "late", "missed", "seated", "over", "gone", "other"];
+const isOnPlan = ({ phase, tables }: Reservation) => ON_PLAN.includes(phase) && tables.length > 0;
+
+/** Who still sits at the table of a reservation that is due or begins within the hour. */
+function blockedBy(
+  { id, phase, from, tables }: Reservation,
+  all: Reservation[],
+  now: number,
+): Reservation["blockedBy"] {
+  const isNear = ["due", "late"].includes(phase) || (phase === "expected" && from - planMinute(now) < 60);
+  if (!isNear) return null;
+  for (const other of all) {
+    if (other.id === id || !["seated", "over"].includes(other.phase)) continue;
+    const shared = other.tables.filter((t) => tables.some((own) => own.id === t.id));
+    if (!shared.length || (other.phase === "seated" && phase === "expected")) continue;
+    const guest = other.name ? `${other.name}, ` : "";
+    return { id: other.id, said: `${tablesLabel(shared)} ist noch besetzt (${guest}geplant bis ${other.until})` };
+  }
+  return null;
+}
+
+/** The page of a day. */
 export function toReservationDay(
   answer: DaysAnswer,
   day: string,
   today: string,
-  plan: RoomPlan | null,
+  plan: RoomPlan,
   now: number,
   timeZone: string,
 ): ReservationDay {
   const isToday = day === today;
-  const row = answer.days.find((d) => d.day === day);
+  const row = answer.days.find((d) => d.day === day) ?? { day, holiday: false, services: [] };
   const all = answer.reservations.map((r) => toReservation(r, now, timeZone, today));
-  const hours = row && !row.holiday ? servicesOf(row).sort((a, b) => a.opens - b.opens) : [];
+  const reservations = all
+    .filter((r) => r.day === day || (isToday && r.fromYesterday))
+    .map((r) => (isToday ? { ...r, blockedBy: blockedBy(r, all, now) } : r));
+  const hours = row.holiday ? [] : servicesOf(row).sort((a, b) => a.opens - b.opens);
+  const bars = reservations.filter(isOnPlan);
+  // guests of yesterday are at the beginning of the plan, not a reason to show the night
+  const own = bars.filter((r) => !r.fromYesterday).map((r) => ({ from: r.from * MINUTE, to: r.to * MINUTE }));
+  const views = viewsOf(row, own, now, timeZone);
+  const next = views.findIndex((v) => v.to > planMinute(now));
+  const states = new Map(isToday ? tablesNow(plan, answer.reservations, now, timeZone).map((t) => [t.id, t]) : []);
+  const isUsed = (id: string) => bars.some((r) => r.tables.some((t) => t.id === id));
   return {
     day,
     label: dayLabel(Date.parse(day), "UTC"),
@@ -297,42 +442,90 @@ export function toReservationDay(
     isPast: day < today,
     previous: addDays(day, -1),
     next: addDays(day, 1),
-    holiday: !!row?.holiday,
+    holiday: row.holiday,
     hours: hours.map((s) => `${timeLabel(s.opens, timeZone)} bis ${timeLabel(s.closes, timeZone)}`).join(" und "),
-    reservations: all.filter((r) => r.day === day || (isToday && r.fromYesterday)),
-    tables: isToday && plan ? tablesNow(plan, answer.reservations, now, timeZone) : [],
+    reservations,
+    rooms: plan.rooms
+      .map((room) => ({
+        id: room.id,
+        name: room.name,
+        tables: room.tables
+          .filter((t) => (t.active && room.active) || isUsed(t.id))
+          .map(({ id, name, minPeople, maxPeople, active }) => {
+            const { use, guest, said } = states.get(id) ?? {};
+            return {
+              id,
+              name,
+              minPeople,
+              maxPeople,
+              active: active && room.active,
+              now: use ? { use, guest: guest ?? null, said: said ?? "" } : null,
+            };
+          }),
+      }))
+      .filter((room) => room.tables.length),
+    views,
+    view: isToday && next >= 0 ? next : Math.max(0, views.length - 1),
+    now: isToday ? { at: planMinute(now), label: timeLabel(now, timeZone) } : null,
   };
 }
 
 const QUARTER = 15 * MINUTE;
+/** So many days can be chosen with one tap. */
+export const DAYS_AHEAD = 5;
 
 /**
  * The times of a day to choose from: the opening and every quarter of an hour until the closing, those ahead only. The
- * plugin takes any minute, and checks it again.
+ * plugin takes any minute, and checks it again. `found` is what it says of them for so many people (`free`), with the
+ * time a changed reservation has, which may be none of these.
  */
-export function toTimes(row: DayRow, today: string, now: number, timeZone: string): ReservationTimes {
-  const services = row.holiday ? [] : servicesOf(row);
-  const starts = services
-    .flatMap(({ opens, closes }) => {
-      const quarters = [opens];
-      for (let at = (Math.floor(opens / QUARTER) + 1) * QUARTER; at < closes; at += QUARTER) quarters.push(at);
-      return quarters;
-    })
-    .filter((at, i, all) => at >= now && all.indexOf(at) === i)
-    .sort((a, b) => a - b);
-  const times = starts.map((at) => {
-    const { time, note, clock } = clockOf(at, row.day, timeZone);
-    return { startsAt: new Date(at).toISOString(), label: note ? `${time} (${note})` : time, clock };
-  });
-  const running = services.find((s) => s.opens <= now && now < s.closes);
-  // on the quarter like every other time, so that the table is free again on one; it is taken from now on all the same
-  const start = running && Math.max(running.opens, Math.floor(now / QUARTER) * QUARTER);
+export function toTimes(
+  row: DayRow,
+  upcoming: DayRow[],
+  found: TimesAnswer["times"] | null,
+  today: string,
+  now: number,
+  timeZone: string,
+  own?: string,
+): ReservationTimes {
+  const parts = row.holiday ? [] : partsOf(row, timeZone);
+  const starts = found
+    ? found.map((t) => Date.parse(t.startsAt)).filter((at) => at >= now || at === (own && Date.parse(own)))
+    : parts.flatMap(quartersOf).filter((at, i, all) => at >= now && all.indexOf(at) === i);
+  const answers = new Map(found?.map((t) => [Date.parse(t.startsAt), t]));
+  const times = starts
+    .sort((a, b) => a - b)
+    .map((at): TimeOption => {
+      const { time, note, clock } = clockOf(at, row.day, timeZone);
+      return {
+        startsAt: new Date(at).toISOString(),
+        label: time,
+        note,
+        clock,
+        at: planMinute(at),
+        to: answers.has(at) ? planMinute(Date.parse(answers.get(at)!.endsAt)) : null,
+        part: Math.max(
+          0,
+          parts.findLastIndex((p) => p.opens <= at),
+        ),
+        free: answers.get(at)?.free ?? null,
+      };
+    });
+  const runs = parts.some((p) => p.opens <= now && now < p.closes);
   return {
     day: row.day,
     label: dayLabel(Date.parse(row.day), "UTC"),
     isToday: row.day === today,
     today,
-    tomorrow: addDays(today, 1),
+    days: upcoming
+      .filter((d) => d.day >= today)
+      .slice(0, DAYS_AHEAD)
+      .map(({ day, holiday, services }) => {
+        const label = dayLabel(Date.parse(day), "UTC");
+        const name = day === today ? "Heute" : day === addDays(today, 1) ? "Morgen" : label.slice(0, 2);
+        return { day, name, date: `${Number(day.slice(8))}.`, label, closed: holiday || !services.length };
+      }),
+    parts: parts.map((p) => p.label),
     closed:
       row.day < today
         ? "past"
@@ -340,16 +533,69 @@ export function toTimes(row: DayRow, today: string, now: number, timeZone: strin
           ? "holiday"
           : !row.services.length
             ? "closed"
-            : times.length || running
+            : times.length || runs
               ? null
               : "over",
     times,
-    now: start ? { startsAt: new Date(start).toISOString(), label: `Jetzt (${timeLabel(start, timeZone)})` } : null,
   };
 }
 
-export const toFreeTables = ({ suggestedTableIds, freeTables }: FreeAnswer): FreeTables => ({
+/**
+ * The tables for guests who are at the door. The plugin says which are free for the usual length of a visit; one whose
+ * next guests come before that is offered for the time until then.
+ *
+ * | a table                                          | shows                                    | sends `until` |
+ * | ------------------------------------------------ | ---------------------------------------- | ------------- |
+ * | free for the whole visit                         | "frei bis 21:30", "frei bis Ladenschluss" | no           |
+ * | free now, the next guests come before that       | "nur 50 Min., dann reserviert"           | their start   |
+ * | the same, in less than 30 minutes                | nothing                                  |               |
+ * | taken, or switched off                           | nothing                                  |               |
+ */
+export function toWalkIn(
+  free: FreeAnswer,
+  plan: RoomPlan,
+  rows: ReservationRow[],
+  people: number,
+  now: number,
+  timeZone: string,
+): WalkInTables {
+  const nextAt = (id: string) =>
+    rows
+      .filter((r) => r.tables.some((t) => t.id === id) && phaseOf(r, now) === "expected")
+      .map((r) => Date.parse(r.startsAt))
+      .sort((a, b) => a - b)[0];
+  const saidOfFree = (id: string) => {
+    const next = nextAt(id);
+    return `frei bis ${next === undefined ? "Ladenschluss" : timeLabel(next, timeZone)}`;
+  };
+  const whole = toFreeTables(free, timeZone).tables;
+  const states = new Map(tablesNow(plan, rows, now, timeZone).map((t) => [t.id, t.use]));
+  const short = plan.rooms.flatMap((room) =>
+    room.tables.flatMap((t) => {
+      const next = nextAt(t.id);
+      const isOpen = states.get(t.id) === "free" && !whole.some((w) => w.id === t.id);
+      if (!isOpen || next === undefined || next - now < HALF_HOUR) return [];
+      const { id, name, minPeople, maxPeople } = t;
+      return [
+        {
+          ...{ id, name, minPeople, maxPeople, room: room.name },
+          fits: minPeople <= people && people <= maxPeople,
+          stillSeated: false,
+          said: `nur ${span(next - now)}, dann reserviert`,
+          until: new Date(next).toISOString(),
+        },
+      ];
+    }),
+  );
+  return {
+    suggested: free.suggestedTableIds,
+    tables: [...whole.map((t) => ({ ...t, said: saidOfFree(t.id), until: null })), ...short],
+  };
+}
+
+export const toFreeTables = ({ suggestedTableIds, freeTables, endsAt }: FreeAnswer, timeZone: string): FreeTables => ({
   suggested: suggestedTableIds,
+  until: endsAt ? timeLabel(Date.parse(endsAt), timeZone) : null,
   tables: freeTables.map(({ id, name, roomName, minPeople, maxPeople, fits, stillSeated }) => ({
     id,
     name,
@@ -362,15 +608,20 @@ export const toFreeTables = ({ suggestedTableIds, freeTables }: FreeAnswer): Fre
 });
 
 export const toSettings = (answer: SettingsAnswer, timeZone: string): ReservationSettings => ({
-  // more values may follow, all of them keep the book
-  mode: answer.reservations === "off" ? "off" : "book",
+  // more values may follow, all of them keep the book; a plugin that lacks a part of it is as good as none
+  mode:
+    answer.reservations === "off"
+      ? "off"
+      : ["freeTimes", "walkIn", "restore", "resume"].every((f) => answer.features?.includes(f))
+        ? "book"
+        : "missing",
   durations: answer.durations.map(({ upToPeople, minutes }) => ({ upToPeople, minutes })),
   deleteAfterDays: answer.deleteAfterDays,
   lastDeletion: answer.deletion.lastRunAt && momentLabel(Date.parse(answer.deletion.lastRunAt), timeZone),
   deletionOverdue: answer.deletion.overdue,
 });
 
-/** A shop whose plugin does not know reservations. */
+/** A shop whose plugin does not know reservations, or not yet all that the page needs. */
 export const NO_BOOK: ReservationSettings = {
   mode: "missing" satisfies ReservationMode,
   durations: [],
@@ -466,6 +717,13 @@ interface PluginMeta extends Partial<FreeAnswer> {
 /** Other words for a refusal, by the plugin's code, where the usual ones are wrong. */
 export type RefusalWords = Partial<Record<keyof typeof REFUSALS, string>>;
 
+/** For guests at the door, who have no other time. */
+export const WALK_IN_WORDS: RefusalWords = {
+  CLOSED: "Gerade ist geschlossen. Gäste lassen sich nur während der Öffnungszeiten setzen.",
+  HOLIDAY: "Heute ist Feiertag oder Urlaub eingetragen.",
+  TABLE_TAKEN: "Dieser Tisch ist inzwischen vergeben.",
+};
+
 export function reservationProblem(error: unknown, now: number, timeZone: string, words: RefusalWords = {}) {
   const { statusCode, cause } = error as { statusCode?: number; cause?: unknown };
   const refuse = (
@@ -493,7 +751,7 @@ export function reservationProblem(error: unknown, now: number, timeZone: string
       return refuse(reason, message, { reservation });
     case "taken": {
       const { suggestedTableIds = [], freeTables = [], tableIds } = meta ?? {};
-      return refuse(reason, message, { tableIds, free: toFreeTables({ suggestedTableIds, freeTables }) });
+      return refuse(reason, message, { tableIds, free: toFreeTables({ suggestedTableIds, freeTables }, timeZone) });
     }
     case "tableInUse": {
       const names = meta?.tables?.map((t) => `${t.name} (${t.upcoming})`).join(", ");
@@ -528,6 +786,8 @@ export async function reservationApi<T>(
 
 /** Of reservations, rooms and tables. */
 export const ReservationId = z.string().regex(/^[0-9a-f]{32}$/);
+/** Made by the page once per entry; whatever is sent again with it is stored once. */
+export const AttemptId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 const optionalText = (max: number, message: string) =>
   z
     .string()
@@ -566,9 +826,9 @@ export async function loadReservationSettings(event: H3Event, channel: SalesChan
 export const loadDays = (event: H3Event, channel: SalesChannel, from: string, until = from) =>
   reservationApi<DaysAnswer>(event, channel, `?day=${from}&until=${until}`);
 
-/** Yesterday, which may still run, and today by the calendar. */
-export async function loadToday(event: H3Event, channel: SalesChannel, now: number) {
+/** Yesterday, which may still run, and today by the calendar; with some days ahead. */
+export async function loadToday(event: H3Event, channel: SalesChannel, now: number, ahead = 0) {
   const calendarDay = dateOf(dayOf(now, channel.timeZone));
-  const answer = await loadDays(event, channel, addDays(calendarDay, -1), calendarDay);
+  const answer = await loadDays(event, channel, addDays(calendarDay, -1), addDays(calendarDay, ahead));
   return { answer, today: todayOf(answer.days[0], now, channel.timeZone) };
 }

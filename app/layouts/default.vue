@@ -75,7 +75,10 @@ function decide(id: string) {
 </script>
 
 <template>
-  <div class="min-h-dvh" :class="{ 'md:grid md:grid-cols-[16rem_1fr]': auth }">
+  <div
+    class="min-h-dvh"
+    :class="{ 'md:grid md:grid-cols-[5.5rem_minmax(0,1fr)] xl:grid-cols-[16rem_minmax(0,1fr)]': auth }"
+  >
     <a
       href="#inhalt"
       class="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-card focus:px-4 focus:py-2"
@@ -121,8 +124,40 @@ function decide(id: string) {
       </Sheet>
     </header>
 
-    <!-- from md: the sidebar with everything -->
-    <header v-if="auth" class="sticky top-0 hidden h-dvh border-r bg-card md:block">
+    <!-- tablets: a rail, so that a page keeps its width; the rest is behind "Menü" as on phones -->
+    <header
+      v-if="auth"
+      class="sticky top-0 hidden h-dvh flex-col gap-4 overflow-y-auto border-r bg-card px-2 py-4 md:flex xl:hidden"
+    >
+      <img src="/favicon.ico" alt="ShopBite" width="32" height="32" class="mx-auto size-8" />
+      <nav aria-label="Bereiche" class="flex-1">
+        <ul class="flex flex-col gap-2">
+          <li v-for="link in links" :key="link.to">
+            <NuxtLink
+              :to="link.to"
+              class="flex min-h-16 flex-col items-center justify-center gap-1 rounded-xl px-1 text-center text-xs font-medium text-muted-foreground transition-colors hover:bg-muted"
+              :class="{ 'bg-accent font-semibold text-accent-foreground': isActive(link.to) }"
+              :aria-current="isActive(link.to) ? 'page' : undefined"
+            >
+              <component :is="link.icon" class="size-6" aria-hidden="true" />{{ link.short
+              }}<span class="sr-only">{{ link.short === link.label ? "" : ` (${link.label})` }}</span>
+            </NuxtLink>
+          </li>
+        </ul>
+      </nav>
+      <Button
+        variant="ghost"
+        class="h-16 flex-col gap-1 rounded-xl px-1 text-xs text-muted-foreground pointer-coarse:h-16 pointer-coarse:gap-1 pointer-coarse:px-1 pointer-coarse:text-xs [&_svg:not([class*=size-])]:size-6"
+        aria-haspopup="dialog"
+        :aria-expanded="drawer"
+        @click="drawer = true"
+      >
+        <Menu aria-hidden="true" />Menü
+      </Button>
+    </header>
+
+    <!-- from xl: the sidebar with everything -->
+    <header v-if="auth" class="sticky top-0 hidden h-dvh border-r bg-card xl:block">
       <div class="flex h-full flex-col">
         <div class="space-y-3 px-5 py-6">
           <img
@@ -187,7 +222,11 @@ function decide(id: string) {
     <main
       id="inhalt"
       tabindex="-1"
-      class="mx-auto w-full max-w-4xl px-4 pt-6 pb-[calc(var(--nav-bottom)+1.5rem)] md:px-8 md:py-8"
+      :class="
+        route.meta.fills
+          ? 'flex w-full flex-col px-3 pt-2 pb-[calc(var(--nav-bottom)+1.5rem)] md:h-dvh md:min-h-[38rem] md:px-4 md:py-4 xl:px-6'
+          : 'mx-auto w-full max-w-4xl px-4 pt-6 pb-[calc(var(--nav-bottom)+1.5rem)] md:px-8 md:py-8'
+      "
     >
       <OfflineNotice class="mb-4 rounded-lg" />
       <ErrorAlert class="mb-4" :message="switchError" />

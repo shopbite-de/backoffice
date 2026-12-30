@@ -13,8 +13,10 @@ export type TableQuery = string | null;
  * | free tables read, or named by a    | made by hand: stays as far as it is still free, else as below                 |
  * | refusal (409)                      | else the tables the reservation has (`own`), when they do; else the           |
  * |                                    | suggestion, else nothing                                                      |
- * | tap on a table                     | this one; with "Mehrere Tische" on it is added or taken away                  |
- * | no single table has enough seats   | "Mehrere Tische" is on                                                        |
+ * | tap on a table                     | this one; with "Mehrere" on it is added or taken away                         |
+ * | the suggestion is several tables,  | "Mehrere" is on                                                               |
+ * | or no single one has enough seats  |                                                                               |
+ * | wished for on the plan (`wish`)    | it, when it is free and large enough; else as above, and `missed` says why    |
  * | people, day or time change         | what is chosen stays until the new answer; an answer for before is dropped    |
  * | the read fails                     | nothing is chosen, `error` says why. A new entry goes without a table then:   |
  * |                                    | the plugin takes the best one; one that needs nothing new keeps its own       |
@@ -39,6 +41,8 @@ export function useTableChoice(
   query: Ref<TableQuery>,
   people: () => number | null,
   own: () => OwnTables | null = () => null,
+  /** the table of the place on the plan that was tapped */
+  wished: { id: string; name: string; maxPeople: number } | null = null,
 ) {
   const api = useBranchApi();
   const free = shallowRef<FreeTables | null>(null);
@@ -48,6 +52,7 @@ export function useTableChoice(
   /** the time cannot be: the same words as when saving */
   const impossible = ref(false);
   const reading = ref(false);
+  const wish = shallowRef(wished);
   let byHand = false;
   let last: Promise<void> = Promise.resolve();
   let asked = 0;
@@ -68,14 +73,26 @@ export function useTableChoice(
     return ids.length > 0 && ids.length === selected.value.length && ids.every((id) => selected.value.includes(id));
   };
 
+  const missed = computed(() => {
+    const table = wish.value;
+    if (!table || !free.value) return null;
+    if (!isFree(table.id)) return `${tableTitle(table)} ist dann belegt`;
+    return table.maxPeople < (people() ?? 1) ? `${tableTitle(table)} ist zu klein` : null;
+  });
+
   function put(next: FreeTables) {
     free.value = next;
     const kept = selected.value.filter(isFree);
     const before = ownIds();
-    if (!next.tables.some((t) => t.maxPeople >= (people() ?? 1))) several.value = true;
+    if (next.suggested.length > 1 || !next.tables.some((t) => t.maxPeople >= (people() ?? 1))) several.value = true;
     else if (!byHand) several.value = before.length > 1;
     if (byHand && kept.length && kept.length === selected.value.length) return;
     byHand = false;
+    if (wish.value && !missed.value) {
+      selected.value = [wish.value.id];
+      several.value = false;
+      return;
+    }
     const keeps = before.length && (!ownState.value || ownState.value === "hidden");
     selected.value = keeps ? before : [...next.suggested];
   }
@@ -127,6 +144,13 @@ export function useTableChoice(
     own: computed(() => own()?.tables ?? []),
     ownState,
     isOwn,
+    missed,
+    /** another place on the plan was tapped */
+    wishFor(table: NonNullable<typeof wished>) {
+      wish.value = table;
+      byHand = false;
+      if (free.value) put(free.value);
+    },
     toSend: () => (!selected.value.length || (isOwn() && ownState.value !== "small") ? undefined : [...selected.value]),
     /** although they have too few seats */
     keepOwn() {
@@ -140,6 +164,7 @@ export function useTableChoice(
     settled: () => last,
     toggle(id: string) {
       byHand = true;
+      wish.value = null;
       if (!several.value) selected.value = [id];
       else if (selected.value.includes(id)) selected.value = selected.value.filter((other) => other !== id);
       else selected.value = [...selected.value, id];
@@ -147,6 +172,7 @@ export function useTableChoice(
     setSeveral(on: boolean) {
       several.value = on;
       byHand = true;
+      wish.value = null;
       if (!on) selected.value = selected.value.slice(0, 1);
     },
   };

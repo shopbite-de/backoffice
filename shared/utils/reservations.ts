@@ -6,27 +6,43 @@ export function stepLabel(step: ReservationStep, phase: ReservationPhase): strin
     case "seat":
       return phase === "noShow" ? "Doch noch gekommen" : "Gäste sind da";
     case "free":
-      return "Tisch ist frei";
+      return "Gäste sind weg";
     case "change":
       return "Ändern";
     case "no-show":
       return phase === "seated" || phase === "over" ? "Doch nicht da" : "Nicht gekommen";
     case "cancel":
       return "Stornieren";
+    case "restore":
+      return "Stornierung zurücknehmen";
+    case "resume":
+      return "Gäste sind noch da";
   }
 }
+/** The step that takes this one back, when the plugin names it. */
+export const UNDO: Partial<Record<ReservationStep, ReservationStep>> = {
+  seat: "no-show",
+  free: "resume",
+  cancel: "restore",
+};
 
-/** How many steps are visible at once; who is late may come or not, everybody else has one likely step. */
-export const mainSteps = ({ phase, steps }: Reservation) =>
-  steps.slice(0, phase === "late" || phase === "missed" ? 2 : 1);
-export const moreSteps = (reservation: Reservation) => reservation.steps.slice(mainSteps(reservation).length);
+/** Guests who came without a reservation gave no name. */
+export const guestName = ({ name }: Pick<Reservation, "name">) => name || "Ohne Reservierung";
 
 /** Nothing is left to do with it. */
 export const isFinished = ({ phase }: Reservation) => ["gone", "noShow", "cancelled"].includes(phase);
 
 export const personsLabel = (people: number) => (people === 1 ? "1 Person" : `${people} Personen`);
-export const tablesLabel = (tables: { name: string }[]) =>
-  tables.length ? `${tables.length === 1 ? "Tisch" : "Tische"} ${tables.map((t) => t.name).join(" + ")}` : "Kein Tisch";
+export function tablesLabel(tables: { name: string }[]): string {
+  if (!tables.length) return "Kein Tisch";
+  if (tables.length === 1) return tableTitle(tables[0]!);
+  const names = tables.map((t) => t.name).join(" + ");
+  return tables.some((t) => tableTitle(t) === t.name) ? names : `Tische ${names}`;
+}
+/** "Tisch 7", but "Stammtisch" and "Fensterplatz": a name that is a word needs no "Tisch" before it. */
+export const tableTitle = ({ name }: { name: string }) => (/^\p{L}{4,}/u.test(name) ? name : `Tisch ${name}`);
+export const seatsLabel = ({ minPeople, maxPeople }: { minPeople: number; maxPeople: number }) =>
+  minPeople === maxPeople ? String(maxPeople) : `${minPeople}–${maxPeople}`;
 /** "19:00 Uhr", "02:15 Uhr (nach Mitternacht, Sommerzeit)" */
 export const timeOf = ({ time, timeNote }: Pick<Reservation, "time" | "timeNote">) =>
   `${time} Uhr${timeNote ? ` (${timeNote})` : ""}`;

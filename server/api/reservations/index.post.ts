@@ -5,7 +5,7 @@ import type { ReservationRow } from "../../utils/reservations";
 const { people, startsAt, name, phone, note, tableIds } = ReservationFields;
 const Body = z.object({
   /** made once per form, so an entry that is sent again is stored once */
-  attemptId: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
+  attemptId: AttemptId,
   people,
   startsAt,
   name,

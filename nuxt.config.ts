@@ -13,7 +13,8 @@ export default defineNuxtConfig({
       htmlAttrs: { lang: "de" },
       title: "ShopBite Backoffice",
       meta: [
-        { name: "viewport", content: "width=device-width, initial-scale=1" },
+        // the keyboard of a phone makes the page smaller, so a button at its bottom stays in sight (iOS: useKeyboard)
+        { name: "viewport", content: "width=device-width, initial-scale=1, interactive-widget=resizes-content" },
         { name: "robots", content: "noindex, nofollow" },
         { name: "theme-color", content: "#ffffff" },
         { name: "apple-mobile-web-app-capable", content: "yes" },

@@ -1,0 +1,125 @@
+<script setup lang="ts">
+import { LogIn, LogOut, Phone, StickyNote, TriangleAlert } from "@lucide/vue";
+import type { Reservation, ReservationStep } from "#shared/types/backoffice";
+import type { SaveState } from "~/composables/useSaveState";
+
+/** One reservation with everything that is known, and every step that is possible now. */
+const props = defineProps<{ reservation: Reservation; blocked: boolean; note: SaveState | null }>();
+const emit = defineEmits<{ close: []; step: [step: ReservationStep]; free: [id: string] }>();
+const frame = useTemplateRef<{ focus: () => void }>("frame");
+const name = useTemplateRef<HTMLElement>("name");
+defineExpose({ focus: () => name.value?.focus({ preventScroll: true }), isTyped: () => false });
+
+const LARGE: ReservationStep[] = ["seat", "free", "restore", "resume"];
+/** the likely one, as in the lists; who is late past the end has two that are as likely */
+const main = computed(() => props.reservation.steps.find((s) => LARGE.includes(s)));
+const others = computed(() => props.reservation.steps.filter((s) => s !== main.value));
+const tap = (step: ReservationStep) => props.blocked || emit("step", step);
+const said = computed(() => {
+  const { said, dayLabel, fromYesterday } = props.reservation;
+  return `${fromYesterday ? "Von gestern. " : ""}${said || dayLabel}`;
+});
+const rooms = computed(() => [...new Set(props.reservation.tables.map((t) => t.room))].join(", "));
+</script>
+
+<template>
+  <PanelFrame ref="frame" @close="emit('close')">
+    <template #title>
+      <p class="inline-block rounded-lg border px-2.5 py-1 text-base font-semibold" :class="LOOKS[lookOf(reservation)]">
+        {{ said }}
+      </p>
+    </template>
+    <div class="@container">
+      <div class="grid gap-3.5 @xl:grid-cols-2 @xl:gap-5">
+        <div class="space-y-3.5">
+          <h2
+            id="feld-titel"
+            ref="name"
+            tabindex="-1"
+            class="text-2xl leading-tight font-semibold wrap-anywhere outline-none"
+          >
+            {{ guestName(reservation) }}
+          </h2>
+          <dl class="flex border-y py-2.5 [&>div]:flex-1 [&>div+div]:border-l [&>div+div]:pl-3">
+            <div>
+              <dt class="sr-only">Zeit</dt>
+              <dd class="text-xl leading-tight font-semibold">{{ reservation.time }}</dd>
+              <dd class="text-sm text-muted-foreground">
+                bis {{ reservation.until }}<template v-if="reservation.timeNote">, {{ reservation.timeNote }}</template>
+              </dd>
+            </div>
+            <div>
+              <dt class="sr-only">Personen</dt>
+              <dd class="text-xl leading-tight font-semibold tabular-nums">{{ reservation.people }}</dd>
+              <dd class="text-sm text-muted-foreground">{{ reservation.people === 1 ? "Person" : "Personen" }}</dd>
+            </div>
+            <div class="min-w-0">
+              <dt class="sr-only">Tisch</dt>
+              <dd class="text-xl leading-tight font-semibold wrap-anywhere">
+                {{ tablesLabel(reservation.tables) }}
+              </dd>
+              <dd class="text-sm text-muted-foreground wrap-anywhere">
+                {{ rooms }}
+              </dd>
+            </div>
+          </dl>
+          <p v-if="reservation.note" class="flex items-start gap-2 text-base wrap-anywhere">
+            <StickyNote class="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-hidden="true" />{{ reservation.note }}
+          </p>
+          <div
+            v-if="reservation.blockedBy"
+            class="space-y-2 rounded-xl border border-warning-border bg-warning p-3 text-warning-foreground"
+          >
+            <p class="flex items-start gap-2 text-base font-semibold">
+              <TriangleAlert class="mt-0.5 size-5 shrink-0" aria-hidden="true" />{{ reservation.blockedBy.said }}
+            </p>
+            <Button
+              variant="outline"
+              size="touch-sm"
+              class="w-full bg-card text-foreground"
+              @click="emit('free', reservation.blockedBy.id)"
+              ><LogOut aria-hidden="true" />Die sind schon weg</Button
+            >
+          </div>
+        </div>
+        <div class="flex flex-wrap content-start gap-2">
+          <Button
+            v-if="main"
+            :variant="main === 'seat' || main === 'free' ? 'go' : 'outline'"
+            size="touch"
+            class="h-13 w-full text-lg"
+            :aria-disabled="blocked"
+            @click="tap(main)"
+            ><LogIn v-if="main === 'seat'" aria-hidden="true" /><LogOut
+              v-else-if="main === 'free'"
+              aria-hidden="true"
+            />{{ stepLabel(main, reservation.phase) }}</Button
+          >
+          <p v-if="note" class="w-full"><SaveStatus :state="note" /></p>
+          <Button
+            v-if="reservation.phone"
+            variant="outline"
+            size="touch"
+            class="w-full px-3 @xl:w-auto @xl:flex-auto"
+            as-child
+          >
+            <a :href="telHref(reservation.phone)"
+              ><Phone aria-hidden="true" /><span class="sr-only">Anrufen: </span>{{ reservation.phone }}</a
+            >
+          </Button>
+          <Button
+            v-for="step in others"
+            :key="step"
+            variant="outline"
+            size="touch"
+            class="flex-auto px-3 font-medium"
+            :class="{ 'text-destructive': step === 'cancel' }"
+            :aria-disabled="blocked"
+            @click="tap(step)"
+            >{{ stepLabel(step, reservation.phase) }}</Button
+          >
+        </div>
+      </div>
+    </div>
+  </PanelFrame>
+</template>
