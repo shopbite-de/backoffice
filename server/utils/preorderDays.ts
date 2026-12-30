@@ -24,8 +24,8 @@ import type { PluginSettings } from "./settings";
  * | ----------------------------------------- | ---------------------------------------------------------------- |
  * | 0 days                                    | only for today                                                   |
  * | its last day can be ordered for           | until that day                                                   |
- * | its last days are closed                  | until the last day that is not, and how many after it are closed |
- * | all of its days are closed                | only for today, and that                                         |
+ * | guests find no time on its last days       | until the last day that is possible, and how many after it are not |
+ * | none of its days is possible              | only for today, and that                                         |
  * | the hours could not be read               | the number of days, without a date                               |
  *
  * What a save does (`refusalOfDays`). `was` is the value the person started from, `told` how many orders beyond the new
@@ -54,14 +54,15 @@ export const preorderDaysOf = ({ preorderDays }: PluginSettings): number | null 
 function openingsOf(schedule: Schedule, day: number): Service[] {
   const always = { ...schedule, holidays: [] };
   const midnight = (of: number) => instantOf(of, schedule.timeZone);
-  /** up to 24:00, and not around the clock: goes on in one from 00:00 of the next day */
+  /** up to 24:00, and not around the clock: goes on in one that opens at 00:00 and closes before the next midnight */
   const goesOn = (of: number) => (s: Service) => s.end === midnight(of + DAY) && s.start > midnight(of);
+  const continues = (of: number) => (s: Service) => s.start === midnight(of) && s.end < midnight(of + DAY);
   const isContinued = servicesFrom(always, day - DAY).some(goesOn(day - DAY));
   return servicesFrom(always, day)
-    .filter(({ start }) => !isContinued || start !== midnight(day))
+    .filter((service) => !isContinued || !continues(day)(service))
     .map((service) => {
       if (!goesOn(day)(service)) return service;
-      const next = servicesFrom(always, day + DAY).filter(({ start }) => start === service.end);
+      const next = servicesFrom(always, day + DAY).filter(continues(day + DAY));
       return { ...service, end: Math.max(service.end, ...next.map(({ end }) => end)) };
     });
 }
@@ -77,7 +78,8 @@ function takesOrdersFor(schedule: Schedule, day: number, leadMinutes: number): b
   });
 }
 
-/** `last`: the last day guests can order for, null = only today; `closed`: how many days of the range come after it. */
+/** `last`: the last day guests can order for, null = only today; `closed`: how many days of the range come after it, closed
+ * or with hours as short as the lead time. */
 export interface PreorderRange {
   days: number;
   last: number | null;
@@ -109,7 +111,7 @@ export function rangeSentence(days: number, range: PreorderRange | null): string
   if (!range) return `Gäste können bis zu ${inDays(days)} bestellen.`;
   const until = range.last === null ? "nur für heute" : `bis ${lastLabel(range.last)}`;
   const closed = range.closed === 1 ? "am Tag danach" : `an den ${range.closed} Tagen danach`;
-  return `Gäste können ${until} bestellen${range.closed ? `, ${closed} ist geschlossen` : ""}.`;
+  return `Gäste können ${until} bestellen${range.closed ? `, ${closed} geht es nicht` : ""}.`;
 }
 
 /** The same behind the word "Vorbestellungen": "bis Mittwoch, 6. Januar" */
