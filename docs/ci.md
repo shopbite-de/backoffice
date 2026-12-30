@@ -30,6 +30,10 @@ Im Backoffice steht das Logo klein über dem Namen des Restaurants: Das Restaura
 | `--warning` / `--warning-foreground` / `--warning-border` | `#fef9c3` / `#713f12` / `#ca8a04` | Hinweise (pausiert, Allergene fehlen), bewusst Gelb statt Orange | 8,1:1 |
 | `--destructive` | `#b91c1c` | Stornieren, Fehler | 6,5:1 |
 | `--success` | `#15803d` | "Gespeichert" direkt an der Änderung (`SaveStatus`) | 5,0:1 |
+| `--booked` / `--booked-line` | `#ffeedf` / `#d2691e` | Balken und Karten im Zeitplan: reserviert, dazu immer ein Wort oder Symbol | Text 9,6:1, Rahmen 3,6:1 |
+| `--seated` / `--seated-line` | `#e2f4e8` / `#2c8a51` | Balken und Karten im Zeitplan: Gäste sind da, dazu immer ein Wort oder Symbol | Text 9,5:1, Rahmen 4,3:1 |
+| `--late` / `--late-line` / `--late-foreground` | `#fde4e2` / `#c8322b` / `#9f1f19` | Balken und Karten im Zeitplan: überfällig, dazu immer ein Wort oder Symbol | Text 9,0:1, Rahmen 5,3:1, Schrift 6,5:1 |
+| `--segment` / `--segment-on` / `--chip-line` | `#ececec` / `#ffffff` / `#cfcfcf` | Umschalter und Auswahlknöpfe (`SegmentedChoice`, `chip`) | Text auf Umschalter 5,7:1 |
 
 Grautöne sind neutral (kein Blau- oder Braunstich), wie `neutral` in der Homepage.
 
@@ -47,6 +51,10 @@ Folgt der Einstellung des Geräts, umschaltbar (wie Gerät, Hell, Dunkel), gespe
 | `--warning` / `--warning-foreground` / `--warning-border` | `#3b2f07` / `#fde68a` / `#a16207` | 10,6:1 |
 | `--destructive` | `#f87171` | 6,0:1 |
 | `--success` | `#4ade80` | 9,6:1 |
+| `--booked` / `--booked-line` | `#40291a` / `#d98142` | Text 11,6:1, Rahmen 5,7:1 |
+| `--seated` / `--seated-line` | `#17331f` / `#4fae75` | Text 11,7:1, Rahmen 6,1:1 |
+| `--late` / `--late-line` / `--late-foreground` | `#4a1d1c` / `#e8645c` / `#ffa49d` | Text 12,1:1, Rahmen 5,1:1, Schrift 7,4:1 |
+| `--segment` / `--segment-on` / `--chip-line` | `#333333` / `#5a5a5a` / `#4d4d4d` | Text auf Umschalter 5,0:1 |
 
 Logo im Dunkeln: `shopbite-logo-white.svg`.
 
@@ -58,6 +66,7 @@ Logo im Dunkeln: `shopbite-logo-white.svg`.
 
 - Komponenten im shadcn-Stil **Mira** ("kompakt, für dichte Oberflächen"): mit Maus dicht (Buttons und Felder 28 px, Schrift 12 px).
 - **Touch (Handy, Tablet) automatisch größer** über `pointer-coarse`: Buttons und Felder 44 px, Felder mit 16 px Schrift (kein Zoom unter iOS), größere Checkboxen, Radios und Schalter.
+- **Reservierungen** immer in Touch-Größe, auch mit Maus: Sie werden im Stehen am Tablet bedient (`size="touch"`, 44 px und mehr).
 - Radius 10 px (`--radius`), Karten mit 1 px Rahmen statt Schatten.
 - Fokus immer sichtbar: 2 px Rahmen in `--primary` mit 2 px Abstand.
 - Icons: Lucide, Linienstärke Standard, immer mit Text oder `sr-only`-Beschriftung.
