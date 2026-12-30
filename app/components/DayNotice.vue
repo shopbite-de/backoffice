@@ -95,7 +95,10 @@ const isDeaf = computed(() => props.busy || isFresh.value);
       tabindex="-1"
       class="min-w-0 flex-1 text-base leading-snug font-medium wrap-anywhere outline-none"
       :class="
-        notice && ['py-1.5', notice.canUndo && (notice.kind === 'done' ? 'pl-2' : 'basis-[calc(100%-4rem)] pl-3')]
+        notice && [
+          'py-1.5',
+          notice.canUndo && (notice.kind === 'done' ? 'pl-2 max-md:pr-2.5' : 'basis-[calc(100%-4rem)] pl-3'),
+        ]
       "
     >
       <span :class="notice?.kind === 'done' && 'line-clamp-2'">{{ notice?.message }}</span>

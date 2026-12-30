@@ -625,7 +625,10 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
         :class="
           isForm
             ? 'md:grid-rows-1'
-            : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(12rem,1fr)] lg:grid-cols-[minmax(0,1fr)_19.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
+            : (panel
+                ? 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(19rem,1fr)]'
+                : 'md:max-lg:grid-rows-[minmax(0,max-content)_minmax(12rem,1fr)]') +
+              ' lg:grid-cols-[minmax(0,1fr)_19.5rem] 2xl:grid-cols-[minmax(0,1fr)_23rem]'
         "
       >
         <LoadError v-if="state === 'failed'" :class="PLAN" :error="failure as Error" :retry="read" />
