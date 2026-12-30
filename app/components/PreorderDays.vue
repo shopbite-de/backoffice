@@ -9,13 +9,16 @@ import type { PreorderSettings } from "#shared/types/backoffice";
  *
  * | the save                                      | the choice       | what is said                                     |
  * | --------------------------------------------- | ---------------- | ------------------------------------------------ |
- * | is on its way                                 | can be changed   | "Speichert…", a second tap does nothing          |
+ * | is on its way                                 | can be changed   | "Speichert…", a second tap does nothing; the     |
+ * |                                               |                  | error of the last try stays until the answer     |
  * | answered                                      | is the value     | "Gespeichert"; one changed meanwhile stays open  |
  * | 409: somebody else, or new orders             | stays            | what is so now, the next tap saves               |
  * | failed or no answer, then it is read again:   |                  |                                                  |
  * | - the wanted value                            | is the value     | "Gespeichert", it went through after all         |
  * | - another one                                 | stays            | not saved, and why                               |
- * | - no answer either                            | stays            | that nobody knows, please save again             |
+ * | - that failed too, the save had an answer     | stays            | not saved, and why (`Doubt`)                     |
+ * | - that failed too, no answer to the save      | stays            | that nobody knows, please save again (`Doubt`)   |
+ * | the branch is read later, with such a doubt   | as read          | "Gespeichert", or not saved and why              |
  * | another branch is active (412)                | stays            | the layout asks which one to show                |
  * | the branch was switched, or the page left     | goes             | the result, when the person comes back meanwhile |
  */
@@ -26,11 +29,26 @@ const api = useBranchApi();
 const branch = useBranch().current.value;
 const NAME = `preorder-days-${branch}`;
 
+/** A save after which the branch could not be read, for example because another one was active by then. */
+type Doubt = { wanted: number; reason?: string };
 // per branch, and longer than the page: a save reports to whoever looks when it is done
-const kept = useState("preorder-saves", () => shallowReactive(new Map<string, SaveState>()));
+const kept = useState("preorder-saves", () => shallowReactive(new Map<string, SaveState & { doubt?: Doubt }>()));
 const states = kept.value;
 const saves = useSaveState(states);
 const state = computed(() => saves.state(branch));
+/** The last error, also while the next try is on its way, so that nothing below jumps up and down again. */
+const problem = shallowRef<SaveState | null>(null);
+/** the next one is read out again, also with the same words */
+const problems = ref(0);
+watch(
+  state,
+  (now) => {
+    if (now?.kind === "saving") return;
+    problem.value = now?.kind === "error" ? now : null;
+    if (problem.value) problems.value++;
+  },
+  { immediate: true },
+);
 const isSaving = computed(() => state.value?.kind === "saving");
 
 /** What the person has chosen and not saved, and the value it started from. */
@@ -50,8 +68,9 @@ const told = computed(() => (data.value?.orders ? ordersBeyond(data.value, days.
 /** What the server says is so now, when it refused because of that. */
 const currentOf = (cause: unknown): PreorderSettings | undefined =>
   cause instanceof FetchError ? cause.data?.data?.current : undefined;
-const reasonOf = (cause: unknown) =>
-  cause instanceof FetchError && cause.response ? errorMessage(cause) : "Der Shop hat nicht geantwortet";
+/** The words of the server; undefined = no answer, or only one of a proxy. */
+const reasonOf = (cause: unknown): string | undefined =>
+  cause instanceof FetchError ? cause.data?.statusMessage || undefined : undefined;
 /** After a save without a clear answer: what is so now, null = nobody knows. */
 const readAgain = () => api<PreorderSettings>(URL, { timeout: 30_000 }).catch(() => null);
 /** What is so now; what the person has chosen beside it stays. */
@@ -66,11 +85,22 @@ function startFrom(now: PreorderSettings) {
   take(now);
   if (entry.value) entry.value.was = now.days!;
 }
+const notSaved = (reason = "Der Shop hat nicht geantwortet") =>
+  `Nicht gespeichert. ${reason}. Bitte noch einmal speichern.`;
+/** What was read since says it. */
+function settleDoubt(now: PreorderSettings | undefined) {
+  const doubt = states.get(branch)?.doubt;
+  if (!doubt || !now) return;
+  if (now.days !== doubt.wanted) return saves.set(branch, { kind: "error", message: notSaved(doubt.reason) });
+  if (entry.value?.days === now.days) entry.value = null;
+  saves.set(branch, { kind: "saved", message: "Gespeichert" });
+}
+watch(data, settleDoubt, { immediate: true });
 
 async function save() {
   if (!isChanged.value || isSaving.value) return;
   const { days: wanted, was } = entry.value!;
-  let message = "";
+  let failure: SaveState & { doubt?: Doubt } = { kind: "error", message: "" };
   await saves.run(branch, async () => {
     try {
       const body = { days: wanted, was, told: told.value };
@@ -82,13 +112,19 @@ async function save() {
       const again = await readAgain();
       if (again) take(again);
       if (again?.days === wanted) return;
-      message = again
-        ? `Nicht gespeichert. ${reasonOf(cause)}. Bitte noch einmal speichern.`
-        : "Keine Verbindung. Ob gespeichert wurde, ist nicht sicher. Bitte noch einmal speichern.";
+      const reason = reasonOf(cause);
+      failure = {
+        kind: "error",
+        message:
+          again || reason
+            ? notSaved(reason)
+            : "Keine Verbindung. Ob gespeichert wurde, ist nicht sicher. Bitte noch einmal speichern.",
+        doubt: again ? undefined : { wanted, reason },
+      };
       throw cause;
     }
   });
-  if (message) states.set(branch, { kind: "error", message });
+  if (failure.message) states.set(branch, failure);
   // this page may be closed and opened anew
   if (isGone) await refreshNuxtData(NAME);
 }
@@ -133,7 +169,7 @@ onBeforeUnmount(() => {
         </div>
         <p id="vorbestellungen-heisst" aria-live="polite" class="text-sm pointer-coarse:text-base">
           {{ data.choices[days] }}
-          <template v-if="days">Der Bon druckt am Wunschtag um 06:00&nbsp;Uhr.</template>
+          <template v-if="days">Der Bon druckt am Wunschtag spätestens um 06:00&nbsp;Uhr.</template>
         </p>
         <div role="status" class="contents">
           <div
@@ -153,7 +189,7 @@ onBeforeUnmount(() => {
             </p>
           </div>
         </div>
-        <SaveStatus :state="state?.kind === 'error' ? state : null" />
+        <SaveStatus :key="problems" :state="problem" />
       </form>
     </Card>
   </section>
