@@ -1,8 +1,12 @@
-import type { Reservation, ReservationPhase, ReservationStep } from "../types/backoffice";
+import type { RequestState, Reservation, ReservationPhase, ReservationStep } from "../types/backoffice";
 
 /** The words of a step, by where the reservation stands. */
 export function stepLabel(step: ReservationStep, phase: ReservationPhase): string {
   switch (step) {
+    case "confirm":
+      return "Zusagen";
+    case "decline":
+      return "Ablehnen";
     case "seat":
       return phase === "noShow" ? "Doch noch gekommen" : "Gäste sind da";
     case "free":
@@ -19,7 +23,10 @@ export function stepLabel(step: ReservationStep, phase: ReservationPhase): strin
       return "Gäste sind noch da";
   }
 }
-/** The step that takes this one back, when the plugin names it. */
+/**
+ * The step that takes this one back, when the plugin names it. None does for the answer to a request: a "no" is sent
+ * only after a moment instead (`useDecline`), and what was confirmed can be cancelled like any other reservation.
+ */
 export const UNDO: Partial<Record<ReservationStep, ReservationStep>> = {
   seat: "no-show",
   free: "resume",
@@ -29,8 +36,20 @@ export const UNDO: Partial<Record<ReservationStep, ReservationStep>> = {
 /** Guests who came without a reservation gave no name. */
 export const guestName = ({ name }: Pick<Reservation, "name">) => name || "Ohne Reservierung";
 
+/** A request of a guest that the staff can still answer, also late. */
+export const awaitsAnswer = ({ phase, steps }: Pick<Reservation, "phase" | "steps">) =>
+  phase === "asked" || (phase === "unanswered" && steps.includes("confirm"));
+/** "Zugesagt (theke, 18:31)"; empty while nobody has answered */
+export const answerOf = (request: RequestState | null | undefined) =>
+  request?.answer ? `${request.answer}${request.by ? ` (${request.by})` : ""}` : "";
 /** Nothing is left to do with it. */
-export const isFinished = ({ phase }: Reservation) => ["gone", "noShow", "cancelled"].includes(phase);
+export const isFinished = (r: Pick<Reservation, "phase" | "steps">) =>
+  ["gone", "noShow", "cancelled", "declined"].includes(r.phase) || (r.phase === "unanswered" && !awaitsAnswer(r));
+/** It takes its table from others, or did: it is on the plan. */
+export const takesTable = ({ phase }: Pick<Reservation, "phase">) =>
+  !["noShow", "cancelled", "declined", "unanswered"].includes(phase);
+/** It counts as a reservation of the day; a request does so once the staff has said yes. */
+export const isBooked = (r: Pick<Reservation, "phase">) => takesTable(r) && r.phase !== "asked";
 
 export const personsLabel = (people: number) => (people === 1 ? "1 Person" : `${people} Personen`);
 export function tablesLabel(tables: { name: string }[]): string {
@@ -47,10 +66,10 @@ export const seatsLabel = ({ minPeople, maxPeople }: { minPeople: number; maxPeo
 export const timeOf = ({ time, timeNote }: Pick<Reservation, "time" | "timeNote">) =>
   `${time} Uhr${timeNote ? ` (${timeNote})` : ""}`;
 /** "Do.", and from a week on "Do. 14.1." */
-export function shortDay(day: string): string {
+export function shortDay(day: string, now = Date.now()): string {
   const at = new Date(`${day}T12:00:00Z`);
   const name = `${at.toLocaleDateString("de-DE", { weekday: "short", timeZone: "UTC" }).replace(".", "")}.`;
-  const isNear = Math.abs(at.getTime() - Date.now()) < 6 * 864e5;
+  const isNear = Math.abs(at.getTime() - now) < 6 * 864e5;
   return isNear ? name : `${name} ${at.getUTCDate()}.${at.getUTCMonth() + 1}.`;
 }
 /** "1 Std. 30 Min." */

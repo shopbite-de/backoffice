@@ -130,8 +130,23 @@ export interface VisitDuration {
   minutes: number;
 }
 
+/** What guests may ask for in the shop. */
+export interface OnlineRequests {
+  isOn: boolean;
+  /** how long before the visit at the latest */
+  minimumNoticeMinutes: number;
+  daysAhead: number;
+  /** how long before the closing guests arrive at the latest */
+  lastArrivalMinutes: number;
+  largestOnlineGroup: number;
+  /** how long a request holds its table, counted in opening time */
+  holdMinutes: number;
+}
+
 export interface ReservationSettings {
   mode: ReservationMode;
+  /** null = the installed plugin does not know requests by guests, or the book is off */
+  online: OnlineRequests | null;
   durations: VisitDuration[];
   deleteAfterDays: number;
   /** when old reservations were deleted last, "Dienstag, 29. Dezember um 03:00 Uhr"; null = never yet */
@@ -161,11 +176,24 @@ export interface RoomPlan {
 }
 
 /** What the staff does with a reservation; the plugin names the ones that are possible. */
-export type ReservationStep = "seat" | "free" | "change" | "no-show" | "cancel" | "restore" | "resume";
+export type ReservationStep =
+  "confirm" | "decline" | "seat" | "free" | "change" | "no-show" | "cancel" | "restore" | "resume";
 
 /** Where a reservation stands at this moment (table: server/utils/reservations.ts). */
 export type ReservationPhase =
-  "expected" | "due" | "late" | "missed" | "seated" | "over" | "gone" | "noShow" | "cancelled" | "other";
+  | "asked"
+  | "unanswered"
+  | "declined"
+  | "expected"
+  | "due"
+  | "late"
+  | "missed"
+  | "seated"
+  | "over"
+  | "gone"
+  | "noShow"
+  | "cancelled"
+  | "other";
 
 export interface Reservation {
   id: string;
@@ -203,6 +231,29 @@ export interface Reservation {
   fromYesterday: boolean;
   /** guests who still sit at its table when it is due, only with the day of today */
   blockedBy: { id: string; said: string } | null;
+  /** only when a guest has asked for it in the shop */
+  request: RequestState | null;
+}
+
+/** A request of a guest, in words (table: server/utils/reservations.ts). */
+export interface RequestState {
+  /** "Heute", "Morgen", "Sa. 9.1." */
+  day: string;
+  /** "bis 18:50", "noch 12 Min.", "Zeit vorbei"; null once it was answered */
+  hold: string | null;
+  /** its table is held for less than half an hour more, or no longer */
+  isUrgent: boolean;
+  /** what became of it: "Zugesagt", "Vom Gast storniert"; null while nobody has answered */
+  answer: string | null;
+  /** who and when, "theke, 18:31"; null when nothing is known of it */
+  by: string | null;
+  /** the guest has cancelled, and the visit has not begun: the staff should notice */
+  isNews: boolean;
+}
+
+/** Which requests of guests still wait for an answer; null = the plugin does not know them. No guest data. */
+export interface WaitingRequests {
+  ids: string[] | null;
 }
 
 /** A place on the time axis of the plan, in minutes. Only to compare and to draw with; never a time to show or send. */
@@ -237,6 +288,10 @@ export interface PlanView {
 
 /** The book of one day. All times are ready to show, in the restaurant's time zone. */
 export interface ReservationDay {
+  /** what guests wait for, whatever the day, the most urgent first; null = the plugin does not know it */
+  requests: Reservation[] | null;
+  /** those the page has asked about (`asked`) that wait no longer: what became of them */
+  answered: Reservation[];
   day: string;
   /** "Samstag, 2. Januar" */
   label: string;

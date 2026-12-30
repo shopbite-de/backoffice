@@ -78,7 +78,7 @@ describe("where a reservation stands, and its steps", () => {
     ],
     [
       "19:30",
-      { state: "requested" },
+      { state: "waitlisted" },
       "other",
       "Unbekannter Stand, bitte das Backoffice aktualisieren",
       "seat free change no-show cancel restore resume",
@@ -575,7 +575,7 @@ describe("the routes", () => {
   });
 
   it.each([
-    ["a step that does not exist", "confirm", { revision: 1 }, 404],
+    ["a step that does not exist", "wait", { revision: 1 }, 404],
     ["no revision", "seat", {}, 400],
     ["a change of nothing", "change", { revision: 1 }, 400],
     ["a time without an offset", "change", { revision: 1, startsAt: "2027-01-02T19:00:00" }, 400],
@@ -627,6 +627,7 @@ describe("the routes", () => {
     });
     expect((await settings()).json).toEqual({
       mode: "off",
+      online: null,
       durations: [{ upToPeople: null, minutes: 90 }],
       deleteAfterDays: 30,
       lastDeletion: "Dienstag, 29. Dezember um 03:00 Uhr",
