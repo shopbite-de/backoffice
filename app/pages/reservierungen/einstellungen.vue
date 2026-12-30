@@ -15,14 +15,26 @@ const { data, error, refresh } = await useBranchData<ReservationSettings>(
   "reservation-settings",
   "/api/reservations/settings",
 );
-watch(data, (now) => now && put(branch, now.mode, now.deletionOverdue), { immediate: true });
+watch(data, (now) => now && put(branch, now.mode, now), { immediate: true });
 
 // what is typed stays as it is until it is saved or the page is opened again
 const steps = ref<{ upToPeople: number | null; minutes: number }[]>([]);
 const days = ref<number | string>(30);
+/** what guests can ask for in the shop */
+const online = ref({
+  minimumNoticeMinutes: 120,
+  daysAhead: 60 as number | string,
+  lastArrivalMinutes: 60,
+  largestOnlineGroup: 9 as number | string,
+  holdMinutes: 120,
+});
 const fill = (settings: ReservationSettings) => {
   steps.value = settings.durations.map((d) => ({ ...d }));
   days.value = settings.deleteAfterDays;
+  if (settings.online) {
+    const { isOn: _isOn, ...values } = settings.online;
+    online.value = values;
+  }
 };
 const stop = watch(
   data,
@@ -59,6 +71,27 @@ async function switchOn() {
   }
   busy.value = false;
 }
+const HOURS = [1, 2, 3, 4, 6, 8, 12, 24, 48, 72].map((h) => h * 60);
+const LAST = [0, 15, 30, 45, 60, 90, 120, 180];
+const HOLD = [15, 30, 45, 60, 90, 120, 180, 240, 360, 720, 1440];
+/** with the value that is stored, whoever has set it */
+const withOwn = (list: number[], own: number) => (list.includes(own) ? list : [...list, own].sort((a, b) => a - b));
+const saveOnline = () =>
+  save(
+    "online",
+    {
+      ...online.value,
+      daysAhead: Number(online.value.daysAhead),
+      largestOnlineGroup: Number(online.value.largestOnlineGroup),
+    },
+    "Gespeichert, gilt für neue Anfragen",
+  );
+const switchRequests = (isOn: boolean) =>
+  save(
+    "requests",
+    { mode: isOn ? "online" : "book" },
+    isOn ? "Gäste können jetzt im Shop anfragen" : "Gäste können nicht mehr anfragen, offene Anfragen bleiben stehen",
+  );
 const askOff = ref(false);
 const switchOff = () => save("mode", { mode: "off" }, "Reservierungen sind aus");
 
@@ -189,6 +222,103 @@ const saveDurations = () =>
             <SaveStatus :state="saves.state('durations')" />
           </div>
         </form>
+      </FormSection>
+
+      <FormSection
+        v-if="data.online"
+        title="Tischanfragen aus dem Shop"
+        hint="Gäste fragen im Shop nach einem Tisch. Ihr Personal sagt hier zu oder lehnt ab, von selbst wird nichts zugesagt."
+      >
+        <div v-if="!data.online.isOn" class="space-y-4 text-base">
+          <p class="font-medium">Bevor Sie einschalten:</p>
+          <ul class="list-disc space-y-1 pl-5">
+            <li>
+              Jede Reservierung muss in diesem Buch stehen, auch jede vom Telefon. Sonst bekommt ein Gast einen Tisch
+              angeboten, der schon vergeben ist.
+            </li>
+            <li>Während Sie geöffnet haben, muss jemand auf neue Anfragen achten. Sie klingeln wie eine Bestellung.</li>
+            <li>
+              Gäste sehen Ihre Antwort nur auf ihrer Seite im Shop, sie bekommen keine Mail. Wenn es eilt, rufen Sie an.
+            </li>
+          </ul>
+          <Button size="touch" class="w-full sm:w-auto" @click="switchRequests(true)">Anfragen einschalten</Button>
+        </div>
+        <form v-else class="space-y-4" @submit.prevent="saveOnline">
+          <div class="space-y-3 text-base">
+            <div class="flex items-center justify-between gap-3">
+              <Label for="vorlauf" class="text-base font-normal">Mindestens so lange vor dem Besuch</Label>
+              <NativeSelect
+                id="vorlauf"
+                v-model="online.minimumNoticeMinutes"
+                class="w-36 shrink-0 sm:w-44 [&_select]:h-11 [&_select]:bg-card [&_select]:text-base"
+              >
+                <option v-for="m in withOwn(HOURS, online.minimumNoticeMinutes)" :key="m" :value="m">
+                  {{ minutesLabel(m) }}
+                </option>
+              </NativeSelect>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <Label for="voraus" class="text-base font-normal">Höchstens so viele Tage im Voraus</Label>
+              <Input
+                id="voraus"
+                v-model="online.daysAhead"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max="365"
+                required
+                class="h-11 w-36 shrink-0 bg-card text-base sm:w-44 md:text-base"
+              />
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <Label for="ankunft" class="text-base font-normal">Letzte Ankunft vor Ladenschluss</Label>
+              <NativeSelect
+                id="ankunft"
+                v-model="online.lastArrivalMinutes"
+                class="w-36 shrink-0 sm:w-44 [&_select]:h-11 [&_select]:bg-card [&_select]:text-base"
+              >
+                <option v-for="m in withOwn(LAST, online.lastArrivalMinutes)" :key="m" :value="m">
+                  {{ m ? minutesLabel(m) : "bis zum Schluss" }}
+                </option>
+              </NativeSelect>
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <Label for="gruppe" class="text-base font-normal">Größte Gruppe, darüber bitte anrufen</Label>
+              <Input
+                id="gruppe"
+                v-model="online.largestOnlineGroup"
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max="500"
+                required
+                class="h-11 w-36 shrink-0 bg-card text-base sm:w-44 md:text-base"
+              />
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <Label for="halten" class="text-base font-normal">So lange wird der Tisch gehalten</Label>
+              <NativeSelect
+                id="halten"
+                v-model="online.holdMinutes"
+                class="w-36 shrink-0 sm:w-44 [&_select]:h-11 [&_select]:bg-card [&_select]:text-base"
+              >
+                <option v-for="m in withOwn(HOLD, online.holdMinutes)" :key="m" :value="m">
+                  {{ minutesLabel(m) }}
+                </option>
+              </NativeSelect>
+            </div>
+          </div>
+          <p class="text-sm text-muted-foreground">
+            Die Zeit zum Antworten zählt nur, während Sie geöffnet haben, und endet spätestens 30 Minuten vor dem
+            Besuch. Danach ist der Tisch wieder frei, Sie können aber noch zusagen, wenn er frei geblieben ist.
+          </p>
+          <div class="flex flex-wrap items-center gap-3">
+            <Button type="submit" size="touch">Regeln speichern</Button>
+            <Button variant="outline" size="touch" @click="switchRequests(false)">Anfragen ausschalten</Button>
+            <SaveStatus :state="saves.state('online')" />
+          </div>
+        </form>
+        <SaveStatus class="mt-3" :state="saves.state('requests')" />
       </FormSection>
 
       <FormSection
