@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { ChevronDown } from "@lucide/vue";
 import type { Reservation, ReservationDay, ReservationStep } from "#shared/types/backoffice";
-import type { SaveState } from "~/composables/useSaveState";
+import type { FailedStep } from "~/composables/useReservationDay";
 
 /** The guests of a day in the order of time: today who comes next and who is there, else noon and evening. */
 const props = defineProps<{
   day: ReservationDay;
   isBlocked: (id: string) => boolean;
-  note: (id: string) => SaveState | null;
+  sending: (id: string) => ReservationStep | null;
+  failed: (id: string) => FailedStep;
   quick?: boolean;
 }>();
-const emit = defineEmits<{ open: [r: Reservation]; step: [r: Reservation, step: ReservationStep] }>();
+const emit = defineEmits<{ open: [r: Reservation]; step: [r: Reservation, step: ReservationStep]; rendered: [] }>();
+// the page measures what has moved, also when only the list was drawn anew
+onUpdated(() => emit("rendered"));
 
 const people = (list: Reservation[]) => personsLabel(list.reduce((sum, r) => sum + r.people, 0));
 const isHere = (r: Reservation) => r.phase === "seated" || r.phase === "over";
@@ -52,7 +55,8 @@ const finished = computed(() => props.day.reservations.filter(isFinished));
           :key="r.id"
           :reservation="r"
           :blocked="isBlocked(r.id)"
-          :note="note(r.id)"
+          :failed="failed(r.id)"
+          :sending="sending(r.id)"
           :quick="quick"
           :first="r.id === first"
           :now="day.now?.at"
@@ -91,7 +95,7 @@ const finished = computed(() => props.day.reservations.filter(isFinished));
           :key="r.id"
           :reservation="r"
           :blocked="isBlocked(r.id)"
-          :note="note(r.id)"
+          :failed="failed(r.id)"
           @open="emit('open', r)"
           @step="emit('step', r, $event)"
         />

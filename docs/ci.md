@@ -50,7 +50,7 @@ Folgt der Einstellung des Geräts, umschaltbar (wie Gerät, Hell, Dunkel), gespe
 | `--accent` / `--accent-foreground` | `#3a2010` / `#ffb07a` | 8,4:1 |
 | `--input` | `#737373` | 3,5:1 |
 | `--warning` / `--warning-foreground` / `--warning-border` | `#3b2f07` / `#fde68a` / `#a16207` | 10,6:1 |
-| `--destructive` | `#f87171` | 6,0:1 |
+| `--destructive` | `#fca5a5` | 8,8:1 auf Karten, 6,2:1 auf dem Grund umrandeter Knöpfe |
 | `--success` | `#4ade80` | 9,6:1 |
 | `--go` / `--go-foreground` | `#1f7a45` / `#ffffff` (gedämpft, damit er im dunklen Raum nicht blendet) | 5,3:1 |
 | `--booked` / `--booked-line` | `#40291a` / `#d98142` | Text 11,6:1, Rahmen 5,7:1 |

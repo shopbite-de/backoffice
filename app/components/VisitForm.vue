@@ -3,7 +3,7 @@ import type { Reservation } from "#shared/types/backoffice";
 import type { StepChange, StepResult } from "~/composables/useReservationDay";
 import type { WantedTime } from "~/composables/useVisitTime";
 import type { VisitPreview } from "~/utils/timePlan";
-import { isPassing } from "#shared/utils/outage";
+import type { LateAnswer } from "~/composables/useReservationMode";
 
 /**
  * A new entry while the guest is on the phone, and the same form for a change (`before`).
@@ -20,6 +20,8 @@ import { isPassing } from "#shared/utils/outage";
  * | no answer, an outage                    | keeps everything, "vielleicht gespeichert": the same tap again is safe    |
  * | stored by an earlier try, but the form  | says what is stored, asks: leave it, or change it to what is in the form  |
  * | was changed since (`asSent: false`)     | now. That is not offered while no table is free for it                    |
+ * | closed while it is being sent           | the page says how it ended (`late`), also with a change                   |
+ * | closed while it waits for the tables    | nothing is sent                                                           |
  *
  * A change keeps the reservation it was opened with, so the page beside it goes on reading without changing anything
  * here; only what the person has changed is sent, with the revision of then:
@@ -45,12 +47,16 @@ const props = defineProps<{
   view?: string;
   /** sends a change */
   send?: (change: StepChange) => Promise<StepResult>;
+  /** the answer came after the form was closed */
+  late: (answer: LateAnswer) => void;
 }>();
 const emit = defineEmits<{
   close: [result?: StepResult];
   entered: [reservation: Reservation];
   /** what the plan shows of the form */
   preview: [preview: VisitPreview];
+  /** refused: the day of the page is no longer the right one */
+  refused: [];
 }>();
 const api = useBranchApi();
 
@@ -99,7 +105,7 @@ const choice = useTableChoice(
 const missing = computed(() => {
   const what = [!people.value && "Personen", !startsAt.value && "Uhrzeit"].filter(Boolean).join(" und ");
   const known = [
-    props.table && !changing.value && tableTitle(props.table),
+    choice.wish.value && !changing.value && tableTitle(choice.wish.value),
     visit?.chosen.value && `${visit.chosen.value.label} Uhr`,
   ].filter(Boolean);
   if (known.length) return `${known.join(", ")}. Noch antippen: ${what}.`;
@@ -110,8 +116,8 @@ watchEffect(() => {
   const chosen = visit?.chosen.value;
   const tables = choice.selected.value.length
     ? choice.selected.value
-    : props.table && !query.value
-      ? [props.table.id]
+    : choice.wish.value && !query.value
+      ? [choice.wish.value.id]
       : [];
   emit("preview", {
     day: visit?.shownDay.value ?? before!.day,
@@ -128,8 +134,16 @@ defineExpose({
     visit?.choose(time);
     choice.wishFor(table);
   },
-  /** something would be lost */
-  isTyped: () => !before && [name.value, phone.value, note.value].some((t) => t.trim()),
+  /** something would be lost; two taps for people and time of a new entry are no loss */
+  isTyped: () =>
+    before
+      ? [name.value, phone.value, note.value].join("|") !==
+          [before.name, before.phone, before.note].map((t) => t ?? "").join("|") ||
+        people.value !== before.people ||
+        (!!visit && (visit.shownDay.value !== before.day || visit.wanted.value?.startsAt !== before.startsAt)) ||
+        !!choice.toSend()
+      : [name.value, phone.value, note.value].some((t) => t.trim()),
+  isSent: () => isSent.value,
   focus: () => frame.value?.focus(),
 });
 
@@ -152,7 +166,15 @@ const changeNow = (of: Reservation): StepChange => {
 const isSame = computed(() => !!before && !!startsAt.value && !!people.value && !Object.keys(changeNow(before)).length);
 
 const sending = ref(false);
+/** it is on its way: closing the form does not take it back */
+const isSent = ref(false);
+let isClosed = false;
+onScopeDispose(() => (isClosed = true));
+const guest = computed(() => name.value.trim() || (before ? guestName(before) : ""));
 const error = ref<string | null>(null);
+/** what the message is about is chosen anew: it is no longer true */
+let isAboutChoice = false;
+watch([choice.selected, people, startsAt], () => isAboutChoice && (error.value = null), { flush: "sync" });
 /** a try had no answer, so `before` may no longer be what is stored */
 const isUnsure = ref(false);
 const problem = reactive<{ people?: string; time?: string; name?: string }>({});
@@ -168,8 +190,9 @@ const phoneField = useTemplateRef<HTMLInputElement>("phoneField");
 /** nobody asked guests at the door for their name */
 const needsName = computed(() => !before || !!before.name);
 
-async function say(message: string) {
+async function say(message: string, ofChoice = true) {
   error.value = message;
+  isAboutChoice = ofChoice;
   await nextTick();
   box.value?.focus();
 }
@@ -177,7 +200,8 @@ async function say(message: string) {
 async function isComplete() {
   const noName = needsName.value && !name.value.trim();
   if (!people.value) problem.people = "Bitte die Personenzahl wählen.";
-  if (!startsAt.value && !visit?.error.value) problem.time = "Bitte eine Uhrzeit wählen.";
+  if (!startsAt.value && !visit?.error.value)
+    problem.time = visit?.list.value.length ? "Bitte eine Uhrzeit wählen." : "Bitte einen anderen Tag wählen.";
   if (noName) problem.name = "Bitte einen Namen eintragen.";
   await nextTick();
   if (!people.value) peopleField.value?.focus();
@@ -202,12 +226,14 @@ async function save() {
   error.value = null;
   try {
     await settled();
-    if (!(await isComplete())) return;
+    if (isClosed || !(await isComplete())) return;
+    isSent.value = true;
     await (before ? sendChange() : enter());
   } catch (e) {
+    if (isClosed) return props.late({ what: "enter", guest: guest.value, error: e });
     await showFailure(e, "Eintragen");
   } finally {
-    sending.value = false;
+    sending.value = isSent.value = false;
   }
 }
 
@@ -226,6 +252,7 @@ async function enter() {
       ...(choice.selected.value.length && { tableIds: choice.selected.value }),
     },
   });
+  if (isClosed) return props.late({ what: "enter", guest: guest.value, reservation });
   if (asSent) return emit("entered", reservation);
   stored.value = reservation;
   await nextTick();
@@ -237,10 +264,17 @@ async function sendChange() {
     if (isUnsure.value)
       await say(
         "Der erste Versuch ist vielleicht gespeichert. Bitte schließen und auf dem Plan nachsehen, was dort steht.",
+        false,
       );
     return;
   }
   const result = await props.send!(changeNow(before!));
+  if (isClosed)
+    return props.late({
+      what: "change",
+      guest: guest.value,
+      ...(result as { reservation?: Reservation; error?: unknown }),
+    });
   if (result.kind === "done") return emit("close", result);
   if (result.kind === "blocked") return;
   const refusal = refusalOf(result.error);
@@ -251,15 +285,17 @@ async function sendChange() {
 
 async function showFailure(e: unknown, button: string) {
   const refusal = refusalOf(e);
+  if (refusal) emit("refused");
   if (refusal?.free) choice.put(refusal.free);
   if (refusal?.reason === "time") problem.time = errorMessage(e);
   // somebody was faster: the crossed out times are no longer the right ones
   if (refusal?.reason === "taken") void visit?.read();
-  const isUnknown = !refusal && !(e instanceof BranchSwitching) && isPassing((e as { statusCode?: number }).statusCode);
+  const isUnknown = hasNoAnswer(e);
   await say(
     isUnknown
       ? `Keine Antwort. Vielleicht ist es trotzdem gespeichert. Bitte noch einmal auf „${button}“ tippen, es wird nichts doppelt ${before || stored.value ? "geändert" : "eingetragen"}.`
       : takenMessage(e),
+    !isUnknown,
   );
 }
 
@@ -279,20 +315,22 @@ async function replaceStored() {
   error.value = null;
   try {
     await settled();
-    if (!(await isComplete())) return;
+    if (isClosed || !(await isComplete())) return;
     const change = changeNow(old);
     if (!Object.keys(change).length) return emit("entered", old);
     const body = { revision: old.revision, ...change };
-    emit(
-      "entered",
-      await api<Reservation>(`/api/reservations/${old.id}/change`, { method: "POST", body, timeout: 30_000 }),
-    );
+    isSent.value = true;
+    const path = `/api/reservations/${old.id}/change`;
+    const reservation = await api<Reservation>(path, { method: "POST", body, timeout: 30_000 });
+    if (isClosed) return props.late({ what: "enter", guest: guest.value, reservation });
+    emit("entered", reservation);
   } catch (e) {
+    if (isClosed) return props.late({ what: "change", guest: guest.value, error: e });
     const refusal = refusalOf(e);
     if (refusal?.reservation) stored.value = refusal.reservation;
     await showFailure(e, "Auf diese Angaben ändern");
   } finally {
-    sending.value = false;
+    sending.value = isSent.value = false;
   }
 }
 const inputs =
@@ -327,13 +365,14 @@ const inputs =
           :problem="problem.time ?? (choice.impossible.value ? choice.error.value : null)"
         />
         <VisitTable
-          v-if="visit && !choice.impossible.value && !(visit.times.value?.closed && !visit.list.value.length)"
+          v-if="visit && !choice.impossible.value && !(visit.times.value && !visit.list.value.length)"
           :choice="choice"
           :people="people"
           :time="visit.chosen.value"
           :times="visit.list.value"
           :is-asked="!!query"
           :missing="missing"
+          :is-searching="visit.reading.value"
           @time="visit.choose($event)"
         />
         <div class="grid grid-cols-2 gap-2">

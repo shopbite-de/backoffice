@@ -20,14 +20,7 @@ const canReserve = computed(() => props.table.active && props.day.views.some((v)
         }}{{ table.active ? "" : " · nimmt nichts Neues an" }}
       </p>
       <ul v-if="visits.length" class="space-y-2">
-        <VisitItem
-          v-for="r in visits"
-          :key="r.id"
-          :reservation="{ ...r, steps: [] }"
-          blocked
-          :note="null"
-          @open="emit('open', r)"
-        />
+        <VisitItem v-for="r in visits" :key="r.id" :reservation="{ ...r, steps: [] }" blocked @open="emit('open', r)" />
       </ul>
       <Button v-if="canReserve" size="touch" class="w-full" @click="emit('reserve')">Reservieren</Button>
       <Button v-if="table.now?.use === 'free'" variant="go" size="touch" class="w-full" @click="emit('seat')"

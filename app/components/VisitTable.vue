@@ -25,6 +25,8 @@ const props = defineProps<{
   /** what the tables are asked about, null = not enough is known */
   isAsked: boolean;
   missing: string;
+  /** the times are being read, so it is not known yet which are free */
+  isSearching?: boolean;
   /** guests who sit there already: only the table is asked */
   isPicking?: boolean;
 }>();
@@ -61,6 +63,11 @@ const nearest = computed(() => {
   return [props.times.findLast((t) => isFree(t) && t.at < at), props.times.find((t) => isFree(t) && t.at > at)].filter(
     (t) => !!t,
   );
+});
+const others = computed(() => {
+  if (nearest.value.length) return "Frei wäre:";
+  if (props.times.every((t) => t.free !== null)) return "An diesem Tag ist auch sonst nichts frei.";
+  return props.isSearching ? "Andere freie Zeiten werden gesucht…" : "";
 });
 const heading = useTemplateRef<HTMLElement>("heading");
 async function open() {
@@ -141,7 +148,7 @@ const when = computed(() =>
           type="button"
           class="chip min-h-14 flex-col px-1.5 py-1 leading-tight"
           :aria-pressed="selected.includes(t.id)"
-          :aria-label="`${tableTitle(t)}, ${t.room}, für ${seatsLabel(t)} Personen${t.stillSeated ? ', Gäste sitzen noch' : ''}`"
+          :aria-label="`${tableTitle(t)} für ${seatsLabel(t)} Personen${t.stillSeated ? ', noch besetzt' : ''}, ${t.room}`"
           @click="pick(t.id)"
         >
           <span class="max-w-full text-base font-semibold wrap-anywhere">{{ t.name }}</span>
@@ -178,10 +185,7 @@ const when = computed(() =>
       <p ref="heading" tabindex="-1" class="text-lg leading-tight font-semibold">
         {{ time ? `${time.label} Uhr` : "Diese Zeit" }} ist voll für {{ personsLabel(people ?? 0) }}
       </p>
-      <p class="text-sm">
-        {{ missed && tables.length ? `${missed}. ` : ""
-        }}{{ nearest.length ? "Frei wäre:" : "An diesem Tag ist auch sonst nichts frei." }}
-      </p>
+      <p class="text-sm">{{ missed && tables.length ? `${missed}. ` : "" }}{{ others }}</p>
       <div class="flex flex-wrap gap-1.5">
         <Button
           v-for="t in nearest"
