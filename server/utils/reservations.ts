@@ -78,9 +78,9 @@ const STILL_SEATED = 3 * 60 * MINUTE;
  *
  * | state     | and                                     | `hold`                              | `answer`                         |
  * | --------- | --------------------------------------- | ----------------------------------- | -------------------------------- |
- * | requested | half an hour or more is left            | "bis 18:50", "bis morgen 17:30",    |                                  |
- * |           |                                         | "bis Fr. 17:30"                     |                                  |
- * | requested | less                                    | "bis 18:50", urgent                 |                                  |
+ * | requested | half an hour or more is left            | "Antwort bis 18:50", "… bis morgen  |                                  |
+ * |           |                                         | 17:30", "… bis Fr. 17:30"           |                                  |
+ * | requested | less                                    | "Antwort bis 18:50", urgent         |                                  |
  * | expired   |                                         | "Zeit vorbei", urgent               |                                  |
  * | confirmed |                                         |                                     | "Zugesagt" (theke, 18:31)        |
  * | declined  |                                         |                                     | "Abgelehnt" (…)                  |
@@ -134,12 +134,14 @@ export interface ReservationRow {
   request?: {
     holdUntil: string | null;
     cancelledBy: string | null;
-    /** how many other unanswered requests have the same telephone number; missing = the plugin does not say */
-    sameNumber?: number;
+    /** how many other unanswered requests have the same telephone number; null once it was answered */
+    sameNumber?: number | null;
   };
 }
-/** `GET /requests`: requested, and expired while the visit has not begun. The least urgent comes first (`byUrgency`). */
+/** `GET /requests`: requested, and expired while the visit has not begun. */
 export interface RequestsAnswer {
+  /** there are more expired ones than it names; missing = the plugin does not say */
+  truncated?: boolean;
   reservations: ReservationRow[];
 }
 export interface DayRow {
@@ -223,12 +225,13 @@ function dayName(at: number, now: number, timeZone: string): string {
   const [day, today] = [dateOf(dayOf(at, timeZone)), dateOf(dayOf(now, timeZone))];
   return day === today ? "Heute" : day === addDays(today, 1) ? "Morgen" : shortDay(day, now);
 }
-/** "bis 18:50", "bis morgen 17:30", "bis Fr. 17:30" */
-function holdUntil({ request }: ReservationRow, now: number, timeZone: string): string {
+/** "bis 18:50", "bis morgen 17:30", "bis Fr. 17:30"; "bis heute 18:50" when the visit is on another day */
+function holdUntil({ request, day: visit }: ReservationRow, now: number, timeZone: string): string {
   if (!request?.holdUntil) return "";
   const at = Date.parse(request.holdUntil);
-  const day = dayName(at, now, timeZone).replace("Morgen", "morgen");
-  return ["bis", day !== "Heute" && day, timeLabel(at, timeZone)].filter(Boolean).join(" ");
+  const day = dayName(at, now, timeZone).replace("Morgen", "morgen").replace("Heute", "heute");
+  const isSameDay = day === "heute" && dayName(Date.parse(`${visit}T12:00:00Z`), now, timeZone) === "Heute";
+  return ["bis", !isSameDay && day, timeLabel(at, timeZone)].filter(Boolean).join(" ");
 }
 function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, timeZone: string): RequestState | null {
   if (!row.request) return null;
@@ -256,7 +259,8 @@ function requestOf(row: ReservationRow, phase: ReservationPhase, now: number, ti
   return {
     // 00:30 in Friday's service is Friday's
     day: dayName(Date.parse(`${row.day}T12:00:00Z`), now, timeZone),
-    hold: phase === "asked" ? holdUntil(row, now, timeZone) : phase === "unanswered" ? "Zeit vorbei" : null,
+    hold:
+      phase === "asked" ? `Antwort ${holdUntil(row, now, timeZone)}` : phase === "unanswered" ? "Zeit vorbei" : null,
     isUrgent,
     sameNumber: ["requested", "expired"].includes(row.state) ? (row.request.sameNumber ?? 0) : 0,
     answer: answer(),
@@ -540,7 +544,11 @@ export function toReservationDay(
   plan: RoomPlan,
   now: number,
   timeZone: string,
-  { requests, answered }: { requests: ReservationRow[] | null; answered: ReservationRow[] } = {
+  {
+    requests,
+    answered,
+    state = "known",
+  }: { requests: ReservationRow[] | null; answered: ReservationRow[]; state?: ReservationDay["requestsAre"] } = {
     requests: null,
     answered: [],
   },
@@ -592,6 +600,7 @@ export function toReservationDay(
     view: isToday && next >= 0 ? next : Math.max(0, views.length - 1),
     now: isToday ? { at: planMinute(now), label: timeLabel(now, timeZone) } : null,
     requests: requests && requests.map((r) => toReservation(r, now, timeZone)),
+    requestsAre: state,
     answered: answered.map((r) => toReservation(r, now, timeZone)),
   };
 }
@@ -983,9 +992,9 @@ const MISSING_FOR = 5 * MINUTE;
 export async function loadRequests(event: H3Event, channel: SalesChannel, now: number) {
   if ((withoutRequests.get(channel.id) ?? 0) > now) return null;
   try {
-    const { reservations } = await reservationApi<RequestsAnswer>(event, channel, "/requests");
+    const answer = await reservationApi<RequestsAnswer>(event, channel, "/requests");
     withoutRequests.delete(channel.id);
-    return reservations;
+    return answer;
   } catch (error) {
     if ((error as { data?: ReservationRefusal }).data?.reason !== "missing") throw error;
     withoutRequests.set(channel.id, now + MISSING_FOR);
