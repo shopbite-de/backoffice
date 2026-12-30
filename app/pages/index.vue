@@ -218,6 +218,7 @@ const grouped = computed(() =>
 const active = computed(() => grouped.value.filter((g) => g.status === "neu" || g.status === "in_arbeit"));
 const done = computed(() => grouped.value.filter((g) => g.status === "fertig" || g.status === "storniert"));
 
+const maySetPreorders = computed(() => session.value?.loggedIn && session.value.capabilities.includes("hours"));
 const multiChannel = computed(() => session.value?.loggedIn && session.value.channels.length > 1);
 const revenue = computed(() =>
   today.value.filter((o) => o.status !== "storniert").reduce((sum, o) => sum + o.total, 0),
@@ -337,6 +338,11 @@ const revenue = computed(() =>
           </div>
           <p v-if="anyEditable" class="text-sm text-muted-foreground pointer-coarse:text-base">
             Die Zeit gehört zur Versandart und gilt in jeder Filiale, die sie anbietet.
+          </p>
+          <!-- who sets it finds it under "Öffnungszeiten" -->
+          <p v-if="settings?.preorders && !maySetPreorders" class="flex flex-wrap items-center gap-x-2 font-medium">
+            <CalendarDays class="size-4" aria-hidden="true" />Vorbestellungen
+            <span class="font-normal text-muted-foreground">{{ settings.preorders }}</span>
           </p>
           <SaveStatus :state="saveState" />
         </CardContent>

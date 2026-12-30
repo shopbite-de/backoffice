@@ -72,7 +72,7 @@ export async function endSession() {
   useAuthState().value = { loggedIn: false };
   useEndedSessions().value++;
   // a save still on its way reports to the old state, which nobody shows any more
-  clearNuxtState("ordering-saves");
+  clearNuxtState(["ordering-saves", "preorder-saves"]);
   useStorefrontStale().value = false;
   const { picked, elsewhere, error } = useBranch();
   picked.value = null;
