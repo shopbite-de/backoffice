@@ -128,7 +128,7 @@ Entscheidungen: Ton nur auf dem Gerät mit offener "Heute"-Seite, abschaltbar. U
 - Restaurant-Kontaktdaten. Feiertage/Betriebsferien kommen mit backoffice#32.
 
 ### Phase 4: Lieferung (M–L)
-- Liefergebiete als PLZ-Liste mit Mindestbestellwert und Gebühr pro Zone; das Plugin übersetzt in Versandart-Preise/Regeln oder prüft selbst im Checkout. Ersetzt den Rule Builder und behebt das "Valide Lieferung"-Problem.
+- Liefergebiete als PLZ-Liste mit Mindestbestellwert und Gebühr pro Zone; das Plugin übersetzt in Versandart-Preise/Regeln oder prüft selbst im Checkout. Ersetzt den Rule Builder.
 
 ### Phase 5: Wachstum
 - Gutscheine, Auswertungen (Umsatz, Top-Gerichte), Demo-Shops mit Demo-Zugang für interessierte Restaurants.

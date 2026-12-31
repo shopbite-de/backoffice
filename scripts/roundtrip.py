@@ -36,6 +36,7 @@ menu=call(B+"/api/menu"); dishes=[d for s in menu for d in s["dishes"] + [x for 
 bad=0
 for d in dishes:
     a=snap(d["id"]); dd=call(B+f"/api/dishes/{d['id']}")
+    if not a: print("NICHT IN DIESER SHOPWARE", d["number"], d["name"], SW); bad+=1; continue
     if "error" in dd: print("LADEN", d["number"], d["name"], dd); bad+=1; continue
     body={k:v for k,v in dd.items() if k not in ("id","number","taxRate")}
     r=call(B+f"/api/dishes/{d['id']}", body, "PUT", BRANCH)
@@ -47,5 +48,6 @@ for d in dishes:
             if x!=y: print("   ", x["productNumber"], {k:(x[k],y[k]) for k in x if x[k]!=y[k]})
         if len(a)!=len(b): print("    Anzahl", len(a), len(b))
         if r!=dd: print("    Editor:", [k for k in dd if dd[k]!=r.get(k)])
+if not dishes: bad+=1; print("KEINE GERICHTE")
 print(f"{len(dishes)} Gerichte geprüft, {bad} mit Problemen")
 sys.exit(1 if bad else 0)
