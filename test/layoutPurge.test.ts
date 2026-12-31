@@ -24,6 +24,7 @@ vi.stubGlobal("loadSchedule", async () => ({ hours: [], holidays: [], timeZone: 
 vi.stubGlobal("endOfTonight", () => new Date("2026-11-16T21:00:00Z"));
 vi.stubGlobal("currentSalesChannel", async () => channel);
 vi.stubGlobal("loadBusinessHours", async () => ({ channel, hours: [] }));
+vi.stubGlobal("toInterval", (await import("../server/utils/businessHours")).toInterval);
 vi.stubGlobal("loadHolidays", async () => ({ channel, holidays: [holiday] }));
 vi.stubGlobal("toStored", (day: string) => `${day}T12:00:00.000Z`);
 vi.stubGlobal("MAX_PREORDER_DAYS", 14);
@@ -47,7 +48,7 @@ const writes: [string, Handler, unknown][] = [
   [
     "hours",
     await load("../server/api/hours/index.put"),
-    { intervals: [{ dayOfWeek: 1, openingTime: "11:00", closingTime: "22:00" }] },
+    { was: [], intervals: [{ dayOfWeek: 1, openingTime: "11:00", closingTime: "22:00" }] },
   ],
   ["new holiday", await load("../server/api/holidays/index.post"), { start: "2026-12-24", end: "2026-12-26" }],
   ["deleted holiday", await load("../server/api/holidays/[id].delete"), undefined],

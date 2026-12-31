@@ -1,45 +1,52 @@
 import { z } from "zod";
+import { changedDays, isSameWeek, problemsOf, rowsWithout, weekInWords } from "#shared/utils/openingWeek";
 
-const Time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const Time = z.string().max(5);
+// as many as loadBusinessHours reads
+const Week = z
+  .array(z.object({ dayOfWeek: z.number().int().min(1).max(7), openingTime: Time, closingTime: Time }))
+  .max(100);
 const Body = z.object({
-  intervals: z
-    .array(
-      z
-        .object({
-          dayOfWeek: z.number().int().min(1).max(7),
-          openingTime: Time,
-          closingTime: Time,
-        })
-        .refine((i) => i.openingTime < i.closingTime, {
-          message: "Schließt vor dem Öffnen",
-        }),
-    )
-    .max(50),
+  // a page from before this field was there
+  was: z.array(z.unknown(), { error: "Diese Seite ist nicht mehr aktuell. Bitte neu laden." }).pipe(Week),
+  intervals: Week,
 });
 
 /**
- * Replaces the whole week in one sync request: Shopware runs it in a single
- * transaction, so the storefront never sees a half-saved week.
+ * Replaces the week the page has shown (the tables in shared/utils/openingWeek.ts), in one sync request: Shopware runs
+ * it in a single transaction, so the storefront never sees a half-saved week. Rows that stay are not written.
  */
 export default defineEventHandler(async (event) => {
-  const { intervals } = await readValidBody(event, Body);
+  const { was, intervals } = await readValidBody(event, Body);
   const { channel, hours } = await loadBusinessHours(event);
+  const stored = hours.map((h) => ({ id: h.id, ...toInterval(h) }));
+  if (isSameWeek(stored, intervals)) return { ok: true };
+  if (!isSameWeek(stored, was))
+    throw createError({
+      statusCode: 409,
+      statusMessage: `Nicht gespeichert, die Zeiten wurden inzwischen geändert. Jetzt gilt: ${weekInWords(stored, changedDays(stored, was))}. Bitte prüfen und noch einmal speichern.`,
+      data: { current: hours.map(toInterval) },
+    });
+  const problem = problemsOf(intervals, stored).find(({ refused }) => refused);
+  if (problem) throw createError({ statusCode: 400, statusMessage: problem.text });
 
+  const removed = rowsWithout(stored, intervals);
+  const added = rowsWithout(intervals, stored);
   const operations = [];
-  if (hours.length) {
+  if (removed.length) {
     operations.push({
       key: "delete-hours",
       action: "delete",
       entity: "shopbite_business_hour",
-      payload: hours.map((h) => ({ id: h.id })),
+      payload: removed.map(({ id }) => ({ id })),
     });
   }
-  if (intervals.length) {
+  if (added.length) {
     operations.push({
       key: "write-hours",
       action: "upsert",
       entity: "shopbite_business_hour",
-      payload: intervals.map((i) => ({
+      payload: added.map((i) => ({
         id: crypto.randomUUID().replaceAll("-", ""),
         salesChannelId: channel.id,
         dayOfWeek: i.dayOfWeek,

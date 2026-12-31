@@ -1,4 +1,5 @@
 import type { H3Event } from "h3";
+import type { OpeningInterval } from "#shared/types/backoffice";
 
 interface BusinessHour {
   id: string;
@@ -7,7 +8,16 @@ interface BusinessHour {
   closingTime: string;
 }
 
-/** Opening hours of the backoffice's sales channel (ShopBite plugin entity). */
+export const toInterval = ({ dayOfWeek, openingTime, closingTime }: BusinessHour): OpeningInterval => ({
+  dayOfWeek,
+  openingTime,
+  closingTime,
+});
+
+/**
+ * Opening hours of the backoffice's sales channel (ShopBite plugin entity). A row of no day of the week, which only the
+ * API can write, is none: no page shows it, so nothing here may delete it.
+ */
 export async function loadBusinessHours(event: H3Event) {
   const channel = await currentSalesChannel(event);
   const result = await adminSearch<BusinessHour>(event, "shopbite-business-hour", {
@@ -18,5 +28,5 @@ export async function loadBusinessHours(event: H3Event) {
       { field: "openingTime", order: "ASC" },
     ],
   });
-  return { channel, hours: result.data };
+  return { channel, hours: result.data.filter(({ dayOfWeek }) => dayOfWeek >= 1 && dayOfWeek <= 7) };
 }
