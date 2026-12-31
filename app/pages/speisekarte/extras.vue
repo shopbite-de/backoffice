@@ -45,8 +45,7 @@ function toggle(list: string[], value: string, on: boolean) {
 
 async function run(key: string, action: () => Promise<string>) {
   busy.value = key;
-  let done = "Gespeichert";
-  await saves.run(key, async () => (done = await action()), done);
+  await saves.run(key, action, (message) => message);
   busy.value = null;
 }
 
@@ -67,20 +66,36 @@ const save = (group: ExtraGroup) =>
       timeout: TIMEOUT,
     });
     saved(group.id, sent);
+    if (fresh.value?.id === group.id) fresh.value = null;
     show({ groups });
     return `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`;
   });
 
+// a deleted group keeps its place in the list until its message is gone
+const gone = shallowRef<{ group: ExtraGroup; at: number } | null>(null);
+const shown = computed(() => {
+  const groups = [...(data.value?.groups ?? [])];
+  if (gone.value && saves.state(gone.value.group.id)) groups.splice(gone.value.at, 0, gone.value.group);
+  return groups;
+});
 const remove = (group: ExtraGroup) =>
   run(group.id, async () => {
+    const at = data.value!.groups.findIndex(({ id }) => id === group.id);
     const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE", timeout: TIMEOUT });
+    gone.value = { group, at };
     show({ groups });
+    // screen readers announce a change in a status region, not one that comes with its text
+    await nextTick();
     return `${group.name} gelöscht`;
   });
 
 const newName = ref("");
+// The group just created says what to do next at its name, where the focus goes: the create form is out of sight then.
+// It says so until the group is saved, so that the extras do not move while they are ticked.
+const fresh = ref<{ id: string; message: string } | null>(null);
 const create = () =>
   run("neu", async () => {
+    fresh.value = null;
     const name = newName.value.trim();
     const { id, groups } = await api<{ id: string; groups: ExtraGroup[] }>("/api/extra-groups", {
       method: "POST",
@@ -94,9 +109,11 @@ const create = () =>
     show({ groups });
     newName.value = "";
     open.value.add(id);
+    fresh.value = { id, message: "" };
     await nextTick();
     document.getElementById(`name-${id}`)?.focus();
-    return `${name} angelegt. Haken Sie jetzt die Extras an und speichern Sie.`;
+    fresh.value.message = `${name} angelegt. Haken Sie jetzt die Extras an und speichern Sie.`;
+    return fresh.value.message;
   });
 
 const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
@@ -119,8 +136,11 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
       Noch keine Extras-Gruppen. Legen Sie unten die erste an, z. B. „Pizza Extras“, und haken Sie die Extras an.
     </p>
 
-    <Card v-for="group in data?.groups" :key="group.id">
-      <CardContent class="space-y-4">
+    <Card v-for="group in shown" :key="group.id">
+      <CardContent v-if="group.id === gone?.group.id">
+        <SaveStatus :state="saves.state(group.id)" />
+      </CardContent>
+      <CardContent v-else class="space-y-4">
         <button
           type="button"
           class="flex min-h-8 w-full items-center gap-3 rounded-md text-left focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none pointer-coarse:min-h-11"
@@ -148,6 +168,9 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
                 <Label :for="`name-${group.id}`">Name der Gruppe</Label>
                 <Input :id="`name-${group.id}`" v-model="drafts[group.id]!.name" required />
               </div>
+            </div>
+            <div v-if="fresh?.id === group.id">
+              <SaveStatus :state="fresh.message ? { kind: 'saved', message: fresh.message } : null" />
             </div>
             <fieldset>
               <legend class="mb-2 text-sm font-medium">
@@ -196,7 +219,7 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
             <Input id="neu" v-model="newName" required placeholder="z. B. Nudel Extras" />
           </div>
           <Button type="submit" :disabled="!!busy">Anlegen</Button>
-          <SaveStatus class="basis-full" :state="saves.state('neu')" />
+          <SaveStatus class="basis-full" :state="fresh ? null : saves.state('neu')" />
         </form>
       </CardContent>
     </Card>

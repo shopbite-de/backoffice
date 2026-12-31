@@ -87,8 +87,8 @@ beforeEach(async () => {
   };
   server.data[PATH] = (branch) => {
     if (server.calls.at(-1)!.startsWith("GET")) return { groups: stored[branch], candidates };
-    stored.nord = [...stored.nord!, group("neu", (server.sent.at(-1)!.body as { name: string }).name)];
-    return { id: "neu", groups: stored.nord };
+    stored.nord = [...stored.nord!, group("neu1", (server.sent.at(-1)!.body as { name: string }).name)];
+    return { id: "neu1", groups: stored.nord };
   };
   for (const id of ["a", "b", "c"]) {
     server.data[`${PATH}/${id}`] = () => {
@@ -131,8 +131,8 @@ describe("what is typed in another group stays", () => {
     await editB();
     await create("Nudel Extras");
     expectB();
-    expect(name("neu")).toBe("Nudel Extras");
-    expect(unsaved("neu")).toBe(false);
+    expect(name("neu1")).toBe("Nudel Extras");
+    expect(unsaved("neu1")).toBe(false);
   });
 
   it("after a group is deleted", async () => {
@@ -343,6 +343,106 @@ describe("a write that gets no answer", () => {
     expect(createButton().attributes("disabled")).toBeUndefined();
     expect(name("b")).toBe("Salat groß");
     expect(unsaved("b")).toBe(true);
+  });
+});
+
+describe("what the page says after a write", () => {
+  const status = () =>
+    app
+      .findAll("main [role=status]")
+      .map((s) => s.text())
+      .filter(Boolean);
+  const alerts = () => app.findAll("main [role=alert]").map((s) => s.text());
+  const texts = {
+    created: "Nudel Extras angelegt. Haken Sie jetzt die Extras an und speichern Sie.",
+    saved: "Gespeichert, gilt sofort an 2 Gerichten",
+    deleted: "Leer gelöscht",
+  };
+  const saveA = async () => (await type("a", "Pizza groß"), await tap("a", "Speichern"));
+  const writes: [string, string, () => Promise<unknown>, string][] = [
+    ["creating a group", PATH, () => create("Nudel Extras"), texts.created],
+    ["saving a group", `${PATH}/a`, saveA, texts.saved],
+    ["deleting a group", `${PATH}/c`, () => tap("c", "Gruppe löschen"), texts.deleted],
+  ];
+  beforeEach(async () => {
+    change("a", { dishCount: 2 });
+    await refreshNuxtData();
+    await settle();
+  });
+
+  it.each(writes)("%s: the text written for it, also when the answer is late", async (_, path, write, text) => {
+    const answer = late(path);
+    await write();
+    expect(status()).toEqual(["Speichert…"]);
+    await answer();
+    await settle();
+    expect(status()).toEqual([text]);
+    expect(alerts()).toEqual([]);
+  });
+
+  it("a new group says what to do next at its own name until it is saved, not at the form", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await create("Nudel Extras");
+      await settle();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(card("neu1")!.text()).toContain(texts.created);
+      expect(document.activeElement!.id).toBe("name-neu1");
+      server.data[`${PATH}/neu1`] = refuse;
+      await tick("neu1", "Mais");
+      await tap("neu1", "Speichern");
+      expect(card("neu1")!.text()).toContain(texts.created);
+      server.data[`${PATH}/neu1`] = () => change("neu1", { productIds: ["Mais"] });
+      await tap("neu1", "Speichern");
+      expect(status()).toEqual(["Gespeichert, gilt sofort an 0 Gerichten"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a deleted group leaves its message at its place, and goes with it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      drop("b");
+      stored.nord!.push(group("d", "Weitere"));
+      await refreshNuxtData();
+      await settle();
+      const cards = () => app.findAll("main [data-slot=card]").map((c) => c.text());
+      await tap("c", "Gruppe löschen");
+      await settle();
+      expect(cards()[1]).toBe(texts.deleted);
+      expect(cards()[2]).toContain("Weitere");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(cards()[1]).toContain("Weitere");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // guard
+  it.each(writes)("%s: only the reason when it is refused", async (_, path, write) => {
+    const read = server.data[path]!;
+    server.data[path] = (branch) => (server.calls.at(-1)!.startsWith("GET") ? read(branch) : refuse());
+    await write();
+    await settle();
+    expect(status()).toEqual([]);
+    expect(alerts()).toEqual(["Geht nicht"]);
+  });
+
+  // guard
+  it.each(writes)("%s: only an error when no answer comes", async (_, path, write) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      server.hold.set(path, new Promise(() => {}));
+      await write();
+      setTimeout(() => server.hold.delete(path), 29_999);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(status()).toEqual([]);
+    expect(alerts()).toHaveLength(1);
   });
 });
 

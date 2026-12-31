@@ -14,8 +14,8 @@ defineProps<{ state: SaveState | null }>();
       class="inline-flex items-center gap-1.5 text-sm font-medium pointer-coarse:text-base"
       :class="state.kind === 'saved' ? 'text-success' : 'text-muted-foreground'"
     >
-      <LoaderCircle v-if="state.kind === 'saving'" class="size-4 animate-spin" aria-hidden="true" />
-      <Check v-else class="size-4" aria-hidden="true" />{{ state.message }}
+      <LoaderCircle v-if="state.kind === 'saving'" class="size-4 shrink-0 animate-spin" aria-hidden="true" />
+      <Check v-else class="size-4 shrink-0" aria-hidden="true" />{{ state.message }}
     </span>
   </span>
   <span
