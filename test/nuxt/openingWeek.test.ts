@@ -55,7 +55,7 @@ describe("a closing time after midnight", () => {
     await field("zu", SO).setValue("01:30");
     expect(said(SA)).toContain("bis 02:00 am nächsten Tag (Sonntag)");
     expect(said(SO)).toContain("bis 01:30 am nächsten Tag (Montag)");
-    expect(page.text()).not.toContain("Stimmt das?");
+    expect(page.text()).not.toContain("stimmt das?");
     await save();
     expect(sent()[0]!.intervals).toEqual([row(SA, "18:00", "02:00"), row(SO, "18:00", "01:30")]);
     expect(page.text()).toContain("Öffnungszeiten gespeichert");
@@ -64,15 +64,33 @@ describe("a closing time after midnight", () => {
   it("that looks like a typing mistake is asked about, but not when it is stored already", async () => {
     await open(row(MO, "18:00", "22:00"), row(SA, "18:00", "10:00"));
     await field("zu", MO).setValue("10:00");
-    expect(said(MO)).toContain("bis 10:00 am nächsten Tag (Dienstag). Stimmt das?");
+    expect(said(MO)).toContain("bis 10:00 am nächsten Tag, stimmt das?");
     expect(said(SA)).toContain("bis 10:00 am nächsten Tag (Sonntag)");
-    expect(said(SA)).not.toContain("Stimmt das?");
+    expect(said(SA)).not.toContain("stimmt das?");
   });
 
   it("belongs to its field for a screen reader", async () => {
     await open(row(SA, "18:00", "02:00"));
     const id = field("zu", SA).attributes("aria-describedby");
     expect(squash(page.get(`#${id}`).text())).toContain("am nächsten Tag");
+  });
+
+  it("has its line from the start, and a screen reader hears it once, after the typing", async () => {
+    await open(row(MO, "11:00", "22:00"));
+    const line = () => page.find("#nacht-0-0");
+    const heard = () => page.find("form > [role=status]").text();
+    expect(line().exists()).toBe(true);
+    await field("zu", MO).setValue("02:00"); // on the way to 23:00
+    expect(line().text()).toContain("bis 02:00");
+    expect(field("zu", MO).attributes("aria-describedby")).toBeUndefined();
+    expect(heard()).toBe("");
+    await field("zu", MO).setValue("23:00");
+    await field("zu", MO).trigger("focusout");
+    expect([line().text(), heard()]).toEqual(["", ""]);
+    await field("zu", MO).setValue("01:00");
+    await field("zu", MO).trigger("focusout");
+    expect(heard()).toBe("Montag bis 01:00 am nächsten Tag (Dienstag)");
+    expect(field("zu", MO).attributes("aria-describedby")).toBe("nacht-0-0");
   });
 
   it("the second time of such a day starts empty instead of running for another day", async () => {
@@ -104,6 +122,14 @@ describe("a stored 24:00", () => {
     expect(said(MO)).toContain("24 Stunden geöffnet");
     await save();
     expect(sent()[0]!.intervals).toEqual([row(MO, "00:00", "24:00")]);
+  });
+
+  it("from 00:00 on is 24 hours on the days it is copied to as well", async () => {
+    await open(row(MO, "00:00", "24:00"), row(DI, "11:00", "22:00"));
+    await button(MO, "Für alle Tage").trigger("click");
+    expect(said(DI)).toContain("24 Stunden geöffnet");
+    await save();
+    expect(sent()[0]!.intervals).toEqual([row(MO, "00:00", "24:00"), row(DI, "00:00", "24:00")]);
   });
 });
 
@@ -153,6 +179,20 @@ describe("rows as they are stored", () => {
     await save();
     expect(sent()[1]!.intervals).toEqual([row(MO, "11:00", "22:00")]);
   });
+});
+
+it("removing such a row leaves the focus on the next one of the day, then on its switch", async () => {
+  await open(row(SA, "9:00", "12:00"), row(SA, "7:00", "8:00"), row(SO, "9:00", "12:00"));
+  const remove = async () => {
+    const used = button(SA, "Entfernen");
+    (used.element as HTMLElement).focus();
+    await used.trigger("click");
+    await settle();
+  };
+  await remove();
+  expect(squash(document.activeElement!.textContent)).toBe("Entfernen (Samstag 7:00)");
+  await remove();
+  expect(document.activeElement!.id).toBe("offen-5");
 });
 
 describe("somebody else has saved meanwhile", () => {

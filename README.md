@@ -166,7 +166,7 @@ Geprüft mit eingeschränkten Benutzern (Rechte in `docs/notes/management-privil
 | Store API zeigt alles sofort (6 Varianten, Badges, Upselling, Meta-Titel, Extras) | ✔ |
 | Entfernen: Variantengruppe, Extras-Liste, Tags, Diät, Zutaten verschwinden; bestehende Varianten behalten ID und Nummer | ✔ |
 | Abschnitt anlegen (Shopware erzeugt die SEO-URL), verschieben, ausblenden, umbenennen, eigener SEO-Pfad; alter Pfad leitet in der Storefront mit 301 weiter; Pfad einer anderen Seite wird abgelehnt | ✔ |
-| Öffnungszeiten als ganze Woche ersetzen (eine Transaktion) | ✔ |
+| Öffnungszeiten der Woche in einer Transaktion speichern, nur geänderte Zeiten | ✔ |
 | Personal: nur Heute; Speisekarte, Öffnungszeiten und Gericht-Änderung 403; Bestellannahme und Lieferzeit der eigenen Filiale speicherbar | ✔ |
 | Filialbindung: Personal sieht nur Bestellungen der eigenen Filiale, fremde Bestellung stornieren 404, Wechsel in fremde Filiale 404, ohne Zuordnung kein Login | ✔ |
 | Passwortänderung in Shopware beendet die Backoffice-Sitzung beim nächsten Refresh | ✔ |

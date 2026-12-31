@@ -9,7 +9,8 @@ import type { OpeningInterval } from "../types/backoffice";
  * | ------------------------------------- | -------------------------------------------------- | ----------------------------- |
  * | after the opening                     | nothing, as ever                                   | stored                        |
  * | before the opening, 06:00 at the most | until then on the next day, with its name          | stored as one row             |
- * | before the opening, later than 06:00  | the same, and asks whether that is right           | stored as one row             |
+ * | before the opening, later than 06:00  | until then on the next day, and asks whether that  | stored as one row             |
+ * |                                       | is right                                           |                               |
  * | 00:00 (24:00 cannot be typed)         | until midnight                                     | stored as 00:00               |
  * | equal to the opening, 00:00 too       | nothing before the save                            | refused; around the clock is  |
  * |                                       |                                                    | entered as 00:00 to 23:59     |
@@ -27,6 +28,8 @@ import type { OpeningInterval } from "../types/backoffice";
  * | that nobody has changed                             | shows it                         | does not write it            |
  * | to 24:00                                            | shows 00:00, "bis Mitternacht"   | the same; 00:00 once changed |
  * | 00:00 to 24:00, or closes when it opens             | says that it is 24 hours         | the same                     |
+ * | 00:00 to 24:00, copied to other days                | says it there too                | stored there as 00:00 to     |
+ * |                                                     |                                  | 24:00                        |
  * | overlaps with another stored one                    | names both at once               | goes through for other rows  |
  * | with a time that the fields cannot show             | names it, with "Entfernen"       | stays until it is removed    |
  * | of no day of the week                               | does not know it                 | stays                        |
@@ -35,7 +38,8 @@ import type { OpeningInterval } from "../types/backoffice";
  *
  * | what is stored when it arrives         | what happens                                                                |
  * | -------------------------------------- | --------------------------------------------------------------------------- |
- * | the wanted week already                | nothing is written, it is saved (the answer to the first try was lost)      |
+ * | the wanted week already                | nothing is written, it is saved, and the storefronts are emptied again: the |
+ * |                                        | answer to the first try was lost, or a storefront did not answer it         |
  * | what the page has shown                | only the rows that differ are written                                       |
  * | anything else: somebody else has saved | 409 with what is stored now. The page shows it on the days the person has   |
  * |                                        | not changed, keeps the entry on the others, and the next save starts there  |
@@ -75,18 +79,19 @@ export function rowsWithout<T extends OpeningInterval>(rows: T[], others: Openin
 export const isSameWeek = (a: OpeningInterval[], b: OpeningInterval[]) =>
   a.length === b.length && !rowsWithout(a, b).length;
 
-/** What stands beside the times, null = nothing to say. */
+/** What stands below the times, null = nothing to say. One line on a phone (390 px): its place is reserved. */
 export function closingHint(row: OpeningInterval, isStored: boolean): string | null {
   const opens = minutesOf(row.openingTime);
   const closes = minutesOf(row.closingTime);
   if (opens === null || closes === null) return null;
   const isMidnight = closes % DAY === 0;
-  if (opens === 0 && isMidnight) return isStored ? "24 Stunden geöffnet" : null;
+  // 24:00 cannot be typed, so it was stored, here or on the day it was copied from
+  if (opens === 0 && isMidnight) return isStored || closes === DAY ? "24 Stunden geöffnet" : null;
   if (isMidnight) return "bis Mitternacht";
   if (closes > opens) return null;
-  const until = `bis ${row.closingTime} am nächsten Tag (${dayName(row.dayOfWeek + 1)})`;
-  if (closes === opens) return isStored ? `24 Stunden geöffnet, ${until}` : null;
-  return isUnusual(row, isStored) ? `${until}. Stimmt das?` : until;
+  const until = `bis ${row.closingTime} am nächsten Tag`;
+  if (closes === opens) return isStored ? `24 Stunden, ${until}` : null;
+  return isUnusual(row, isStored) ? `${until}, stimmt das?` : `${until} (${dayName(row.dayOfWeek + 1)})`;
 }
 /** Probably a typing mistake: 18:00 to 10:00. */
 export function isUnusual({ openingTime, closingTime }: OpeningInterval, isStored: boolean): boolean {

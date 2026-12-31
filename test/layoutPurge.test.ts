@@ -74,3 +74,10 @@ describe.each(writes)("%s", (_name, handler, requestBody) => {
     expect(purges).toEqual([]);
   });
 });
+
+it("a week that is stored already empties them again: the first try may have failed", async () => {
+  body = { was: [{ dayOfWeek: 1, openingTime: "11:00", closingTime: "22:00" }], intervals: [] };
+  failWrite = true; // nothing is written
+  await writes.find(([name]) => name === "hours")![1](event);
+  expect(purges).toEqual([{ layout: true }]);
+});

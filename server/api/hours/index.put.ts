@@ -8,7 +8,9 @@ const Week = z
   .max(100);
 const Body = z.object({
   // a page from before this field was there
-  was: z.array(z.unknown(), { error: "Diese Seite ist nicht mehr aktuell. Bitte neu laden." }).pipe(Week),
+  was: z
+    .array(z.unknown(), { error: "Nicht gespeichert, das Backoffice wurde aktualisiert. Bitte die Seite neu laden." })
+    .pipe(Week),
   intervals: Week,
 });
 
@@ -20,7 +22,11 @@ export default defineEventHandler(async (event) => {
   const { was, intervals } = await readValidBody(event, Body);
   const { channel, hours } = await loadBusinessHours(event);
   const stored = hours.map((h) => ({ id: h.id, ...toInterval(h) }));
-  if (isSameWeek(stored, intervals)) return { ok: true };
+  if (isSameWeek(stored, intervals)) {
+    // the save that wrote it may not have reached the storefronts
+    await purgeStorefronts(event, { layout: true });
+    return { ok: true };
+  }
   if (!isSameWeek(stored, was))
     throw createError({
       statusCode: 409,
