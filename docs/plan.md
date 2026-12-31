@@ -4,7 +4,7 @@ Stand 2026-10-10. Grundlage: ADR 0001 (Option C) und der PoC in diesem Repo.
 
 Entschieden (Lirim, 2026-10-10 und 2026-10-11):
 
-- **Pro Restaurant:** Jedes Restaurant hat seine eigene Installation aus Shopware, einer oder mehreren Storefronts (eine pro Filiale) und Bon-Drucker, so wie Pizzeria La Fattoria. Das Backoffice wird Teil dieser Installation. Ziel: dem Personal von La Fattoria eine einfachere Oberfläche als die Shopware Administration geben.
+- **Pro Restaurant:** Jedes Restaurant hat seine eigene Installation aus Shopware, einer oder mehreren Storefronts (eine pro Filiale) und Bon-Drucker. Das Backoffice wird Teil dieser Installation. Ziel: dem Personal eine einfachere Oberfläche als die Shopware Administration geben.
 - **Heute ausverkauft:** das Gericht bleibt sichtbar, ausgegraut und nicht bestellbar.
 - **Katalog beim Restaurant:** Preise, Abschnitte, Eigenschaften, Beschreibungen, Schlagwörter, Maße, Custom Fields (Upselling), Varianten, SEO, Cross-Selling.
 - **Rollen:** mehrere Rollen, Start mit **Management** (alles) und **Personal** (Bestellungen, Bestellannahme, Lieferzeit).
@@ -17,7 +17,7 @@ Entschieden (Lirim, 2026-10-10 und 2026-10-11):
 
 Das Personal erledigt alles im Backoffice, am Handy, Tablet oder PC. Die Shopware Administration öffnet niemand im Restaurant. ShopBite nutzt sie weiter für Einrichtung und Sonderfälle.
 
-**Messbar:** La Fattoria arbeitet vier Wochen ohne Shopware-Admin-Zugang; jede Rückfrage "wo stelle ich X ein" wird ein Ticket.
+**Messbar:** Ein Restaurant arbeitet vier Wochen ohne Shopware-Admin-Zugang; jede Rückfrage "wo stelle ich X ein" wird ein Ticket.
 
 ## Nicht-Ziele (v1)
 
@@ -26,7 +26,7 @@ Erlebniswelten, Themes, Steuern, Zahlungsarten einrichten, Mail-Vorlagen, Rule B
 ## Architektur (im PoC bestätigt)
 
 ```
-Installation Pizzeria La Fattoria (ein Dokploy-Stack)
+Installation eines Restaurants (ein Dokploy-Stack)
 ┌────────────────────────────────────────────────────────────────┐
 │  Browser (SPA) ── backoffice.mein-restaurant.de                 │
 │     │  Session-Cookie, nur /api/* des Backoffice                │
@@ -97,11 +97,11 @@ Sammel-Issue: [shopbite-de/backoffice#10](https://github.com/shopbite-de/backoff
 | Login-Rate-Limit | backoffice#5 |
 | Backoffice im Quickstart | shopbite#2 |
 | `/admin` und Admin API von außen nur für ShopBite | shopware#13 |
-| Rollout Pizzeria La Fattoria (Zugänge, Allergene der Karte erfassen, vier Wochen ohne Shopware-Admin) | shopware#14 |
+| Rollout im ersten Restaurant (Zugänge, Allergene der Karte erfassen, vier Wochen ohne Shopware-Admin) | shopware#14 |
 
 ### UX-Runde Handy und Tablet (2026-10-13)
 
-Nach dem Rollout bei La Fattoria: Analyse aller Seiten bei 390, 820 und 1180 px mit echter Karte. Zielgruppe sind Gastronomen ohne Technikbezug. Leitlinien: Rückmeldung immer dort, wo getippt wurde; nichts geht aus Versehen kaputt (Rückfrage, Warnung bei ungespeicherten Änderungen); nur zeigen, was jeden Tag gebraucht wird; Touch mindestens 44 px und 16 px Schrift; Alltagssprache.
+Nach dem ersten Rollout: Analyse aller Seiten bei 390, 820 und 1180 px mit echter Karte. Zielgruppe sind Gastronomen ohne Technikbezug. Leitlinien: Rückmeldung immer dort, wo getippt wurde; nichts geht aus Versehen kaputt (Rückfrage, Warnung bei ungespeicherten Änderungen); nur zeigen, was jeden Tag gebraucht wird; Touch mindestens 44 px und 16 px Schrift; Alltagssprache.
 
 | Paket | Issue |
 |---|---|
@@ -116,7 +116,7 @@ Nach dem Rollout bei La Fattoria: Analyse aller Seiten bei 390, 820 und 1180 px 
 
 Entscheidungen: Ton nur auf dem Gerät mit offener "Heute"-Seite, abschaltbar. Untere Navigationsleiste auf dem Handy.
 
-### Phase 2: Katalog komplett (M), Ziel: La Fattoria pflegt die Karte selbst
+### Phase 2: Katalog komplett (M), Ziel: Das Restaurant pflegt die Karte selbst
 1. Gericht anlegen, duplizieren, löschen; Fotos hochladen und sortieren.
 2. Heute ausverkauft: Custom Field `shopbite_sold_out_until` (Datum, damit kein nächtlicher Job nötig ist), Plugin lehnt es im Warenkorb ab, Storefront graut die Karte aus. Schalter direkt in der Speisekarten-Liste.
 3. Extras-Gerichte (ohne Abschnitt) eigens verwalten.
@@ -128,7 +128,7 @@ Entscheidungen: Ton nur auf dem Gerät mit offener "Heute"-Seite, abschaltbar. U
 - Restaurant-Kontaktdaten. Feiertage/Betriebsferien kommen mit backoffice#32.
 
 ### Phase 4: Lieferung (M–L)
-- Liefergebiete als PLZ-Liste mit Mindestbestellwert und Gebühr pro Zone; das Plugin übersetzt in Versandart-Preise/Regeln oder prüft selbst im Checkout. Ersetzt den Rule Builder und behebt das "Valide Lieferung"-Problem von La Fattoria.
+- Liefergebiete als PLZ-Liste mit Mindestbestellwert und Gebühr pro Zone; das Plugin übersetzt in Versandart-Preise/Regeln oder prüft selbst im Checkout. Ersetzt den Rule Builder und behebt das "Valide Lieferung"-Problem.
 
 ### Phase 5: Wachstum
 - Gutscheine, Auswertungen (Umsatz, Top-Gerichte), Demo-Shops mit Demo-Zugang für interessierte Restaurants.

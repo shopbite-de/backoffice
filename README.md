@@ -1,6 +1,6 @@
 # ShopBite Backoffice (PoC)
 
-Einfache Verwaltung für das Personal eines Restaurants: Bestellungen von heute, Bestellannahme, Speisekarte mit vollständigem Gericht-Editor, Abschnitte, Öffnungszeiten. Ersetzt im Restaurant die Shopware Administration; Shopware bleibt der Commerce-Kern. Jede Restaurant-Installation (Shopware, Storefront pro Filiale, Order Printer) bekommt ihr eigenes Backoffice, erstes Ziel ist Pizzeria La Fattoria. Entscheidung: `docs/adr/0001-eigenes-backoffice-statt-shopware-admin.md`, Fahrplan: `docs/plan.md`.
+Einfache Verwaltung für das Personal eines Restaurants: Bestellungen von heute, Bestellannahme, Speisekarte mit vollständigem Gericht-Editor, Abschnitte, Öffnungszeiten. Ersetzt im Restaurant die Shopware Administration; Shopware bleibt der Commerce-Kern. Jede Restaurant-Installation (Shopware, Storefront pro Filiale, Order Printer) bekommt ihr eigenes Backoffice. Entscheidung: `docs/adr/0001-eigenes-backoffice-statt-shopware-admin.md`, Fahrplan: `docs/plan.md`.
 
 - **Ausprobieren:** Der [Quickstart](https://github.com/shopbite-de/shopbite) startet mit `docker compose up -d` das ganze ShopBite auf dem eigenen Rechner, auch dieses Backoffice, auf http://localhost:3010 mit den Beispielkonten `chef` (Management) und `theke` (Personal), Passwort `shopbite`.
 - **Dokumentation:** [Was ShopBite ist und wie die Teile zusammenspielen](https://shopbite.de/docs/intro), [Konten im Backoffice](https://shopbite.de/docs/shopware/plugin-installation#konten-im-backoffice) und [Backoffice betreiben](https://shopbite.de/docs/shopware/plugin-installation#backoffice-betreiben).
@@ -24,33 +24,33 @@ bun run dev                                                   # http://localhost
 |---|---|---|---|---|
 | `chef` | `shopbite` | Management | alle | Heute, Reservierungen mit Räumen, Tischen und Einstellungen, Speisekarte, Öffnungszeiten |
 | `theke` | `shopbite` | Personal | ShopBite | Heute (Bestellungen, Bestellannahme, Liefer- und Abholzeit), Reservierungen |
-| `abholung` | `abholung-poc-1234` | Personal | ShopBite Abholung | Heute |
+| `abholung` | `shopbite` | Personal | ShopBite Abholung | Heute |
 | `admin` | `shopbite` | Shopware-Admin | alle | alles (nur zum Vergleich) |
 
-Die Filiale steht im Custom Field `shopbite_sales_channel_ids` des Shopware-Benutzers. Personal ohne Filiale kommt nicht hinein. `chef` und `theke` legt der Quickstart an; das Skript meldet deshalb für beide `USER__USERNAME_NOT_UNIQUE` und lässt sie, wie sie sind.
+Die Filiale steht im Custom Field `shopbite_sales_channel_ids` des Shopware-Benutzers. Personal ohne Filiale kommt nicht hinein. `chef` und `theke` legt der Quickstart an; das Skript lässt beide, wie sie sind.
 
 Testbestellung: `SW_ACCESS_KEY=… scripts/place-test-order.sh SB-3` (Access Key aus `/config/storefront.env` des Stacks).
 
-## Mit echten Daten testen (Pizzeria La Fattoria)
+## Mit echten Daten testen
 
-Eine zweite lokale Shopware auf Port 8100 mit der echten Karte von La Fattoria (nur der öffentliche Katalog aus der Store API, keine Kunden, keine Bestellungen):
+Eine zweite lokale Shopware auf Port 8100 mit der echten Karte eines ShopBite-Shops (nur der öffentliche Katalog aus der Store API, keine Kunden, keine Bestellungen):
 
 ```bash
 cd ../shopbite
-docker compose -p sb-lafattoria -f compose.yaml -f ../backoffice/scripts/compose.lafattoria.yaml up -d
+docker compose -p sb-real-menu -f compose.yaml -f ../backoffice/scripts/compose.real-menu.yaml up -d
 cd ../backoffice
 # Shopware-URL, Access Key (steht im HTML der Storefront) und Menü-Kategorie des Shops
 python3 -I scripts/import-from-shop.py --source https://… --key SWSC… --source-menu <id>   # Abschnitte, Gerichte, Varianten, Extras, Eigenschaften
 python3 -I scripts/add-poc-channel.py http://localhost:8100    # zweite Filiale
 python3 -I scripts/create-poc-users.py http://localhost:8100   # abholung; chef und theke gibt es schon
-# .env: NUXT_SHOPWARE_URL=http://localhost:8100, NUXT_RESTAURANT_NAME=Pizzeria La Fattoria
+# .env: NUXT_SHOPWARE_URL=http://localhost:8100, NUXT_RESTAURANT_NAME=Mein Restaurant
 ```
 
 Auch hier gehört `--scale backoffice=0` an das `up -d`, sonst belegt das Backoffice des Quickstarts Port 3010.
 
-Rundlauf-Test über die ganze Karte (lädt jedes Gericht und speichert es unverändert, Shopware muss danach identisch sein): `bun run roundtrip --password shopbite`.
+Rundlauf-Test über die ganze Karte (lädt jedes Gericht und speichert es unverändert, Shopware muss danach identisch sein): `bun run roundtrip --shopware http://localhost:8100`; ohne die Option prüft er den Quickstart auf Port 8000.
 
-Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, es liest nur den öffentlichen Katalog. Extras, die im Shop als Product Stream gepflegt sind, kommen als feste Liste an (backoffice#11). Entfernen: `docker compose -p sb-lafattoria down -v`.
+Erneut ausführen aktualisiert die Daten. Funktioniert mit jedem ShopBite-Shop, es liest nur den öffentlichen Katalog. Extras, die im Shop als Product Stream gepflegt sind, kommen als feste Liste an (backoffice#11). Entfernen: `docker compose -p sb-real-menu down -v`.
 
 ## Reservierungen
 
@@ -73,8 +73,8 @@ Eine neue Anfrage klingelt auf „Heute“ und auf der Seite „Reservierungen�
 Unter „Mein Zugang“ richtet jede Person ihr Gerät einmal ein, danach meldet sie sich ohne Passwort an (Passkey, WebAuthn). Die Prüfung macht das ShopBite-Plugin (shopware-plugin#38), das Backoffice reicht nur durch. Vor dem Einrichten fragt das Backoffice noch einmal nach dem Passwort: das Plugin verlangt dafür eine frische Passwortprüfung (Token mit Scope `user-verified`), die nur für diese eine Einrichtung gilt. Ändert sich das Passwort oder wird der Zugang gesperrt, entfernt das Plugin alle Passkeys der Person. Voraussetzung in der Plugin-Konfiguration der Shopware: Host des Backoffice als Relying-Party-ID und seine URL als Origin, lokal:
 
 ```bash
-docker exec -w /var/www/html sb-lafattoria-shopware-1 php bin/console system:config:set ShopBitePlugin.config.passkeyRpId localhost
-docker exec -w /var/www/html sb-lafattoria-shopware-1 php bin/console system:config:set ShopBitePlugin.config.passkeyOrigins http://localhost:3010
+docker exec -w /var/www/html sb-real-menu-shopware-1 php bin/console system:config:set ShopBitePlugin.config.passkeyRpId localhost
+docker exec -w /var/www/html sb-real-menu-shopware-1 php bin/console system:config:set ShopBitePlugin.config.passkeyOrigins http://localhost:3010
 ```
 
 Getestet mit einem virtuellen Authenticator in Chromium (Einrichten, Anmelden, Entfernen, Wiederverwendung der Signatur, gesperrter Benutzer).
@@ -169,7 +169,7 @@ Geprüft mit eingeschränkten Benutzern (Rechte in `docs/notes/management-privil
 | Personal: nur Heute; Speisekarte, Öffnungszeiten und Gericht-Änderung 403; Bestellannahme und Lieferzeit der eigenen Filiale speicherbar | ✔ |
 | Filialbindung: Personal sieht nur Bestellungen der eigenen Filiale, fremde Bestellung stornieren 404, Wechsel in fremde Filiale 404, ohne Zuordnung kein Login | ✔ |
 | Passwortänderung in Shopware beendet die Backoffice-Sitzung beim nächsten Refresh | ✔ |
-| Echte Karte von La Fattoria (22 Abschnitte inkl. Unterabschnitte, 174 Gerichte, 216 Varianten, 38 Extras-Listen): alle 140 Gerichte der Karte laden und unverändert speichern, Shopware danach identisch | ✔ |
+| Echte Karte eines Restaurants (22 Abschnitte inkl. Unterabschnitte, 174 Gerichte, 216 Varianten, 38 Extras-Listen): alle 140 Gerichte der Karte laden und unverändert speichern, Shopware danach identisch | ✔ |
 | Varianten ohne Konfigurator-Einstellungen (in der Administration bearbeitet): Editor zeigt sie, Speichern behält alle Kinder und ergänzt die Einstellungen | ✔ |
 | Allergene (Weizen, Milch, Sellerie) und Zusatzstoff speichern: Store API zeigt sie mit Kürzel und Reihenfolge, "Angaben geprüft" erscheint in der Speisekarte; Zurücksetzen ergibt das Original | ✔ |
 | Direktzugriff mit dem Gastro-Token auf `user`, `customer`, `integration`, `plugin`, `promotion` | 403 ✔ |

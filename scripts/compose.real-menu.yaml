@@ -1,14 +1,14 @@
-# Local Shopware with the catalogue of Pizzeria La Fattoria, for testing the backoffice
+# Local Shopware with the public menu of a real shop, for testing the backoffice
 # against real data. Second project next to the quickstart demo (which stays on :8000):
 #
 #   cd ../shopbite
-#   docker compose -p sb-lafattoria -f compose.yaml -f ../backoffice/scripts/compose.lafattoria.yaml up -d
+#   docker compose -p sb-real-menu -f compose.yaml -f ../backoffice/scripts/compose.real-menu.yaml up -d
 #   cd ../backoffice && python3 -I scripts/import-from-shop.py   # see README
 #
 #   Shopware  http://localhost:8100/admin  (admin / shopbite)
 #
 # No demo menu, no storefront and no mailpit port (the quickstart owns 3000 and 8025).
-# Remove with: docker compose -p sb-lafattoria down -v
+# Remove with: docker compose -p sb-real-menu down -v
 services:
   shopware:
     environment:
@@ -23,7 +23,7 @@ services:
       - ./setup:/setup:ro
       - storefront-config:/config
       # keeps setup from overwriting the quickstart's storefront/.env
-      - ../backoffice/.data/sb-lafattoria-storefront:/storefront
+      - ../backoffice/.data/sb-real-menu-storefront:/storefront
   storefront:
     profiles: ["storefront"]
   mailpit:

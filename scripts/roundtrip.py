@@ -1,17 +1,18 @@
 # Round trip over the whole menu: every dish is loaded in the backoffice and saved unchanged;
 # the Shopware state before and after must be identical (product and variants with prices, texts,
 # custom fields, properties, sections, tags, extras, configurator). Needs a running backoffice and
-# its Shopware, ideally the real menu (README, "Mit echten Daten testen"). Writes to that Shopware!
+# its Shopware; the defaults are those of the quickstart. Ideally with a real menu (README, "Mit echten
+# Daten testen": --shopware http://localhost:8100). Writes to that Shopware!
 #
-#   python3 -I scripts/roundtrip.py [--backoffice http://localhost:3010] [--shopware http://localhost:8100]
-#                                   [--user chef --password chef-poc-1234] [--admin admin --admin-password shopbite]
+#   python3 -I scripts/roundtrip.py [--backoffice http://localhost:3010] [--shopware http://localhost:8000]
+#                                   [--user chef --password shopbite] [--admin admin --admin-password shopbite]
 import argparse
 import json, urllib.request, http.cookiejar, sys
 p = argparse.ArgumentParser()
 p.add_argument("--backoffice", default="http://localhost:3010")
-p.add_argument("--shopware", default="http://localhost:8100")
+p.add_argument("--shopware", default="http://localhost:8000")
 p.add_argument("--user", default="chef")
-p.add_argument("--password", default="chef-poc-1234")
+p.add_argument("--password", default="shopbite")
 p.add_argument("--admin", default="admin")
 p.add_argument("--admin-password", default="shopbite")
 args = p.parse_args()

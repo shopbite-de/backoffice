@@ -1,11 +1,11 @@
 # ADR 0001: Eigenes Backoffice statt Shopware Administration für das Restaurant-Personal
 
 - Status: vorgeschlagen (2026-10-10), Entscheidung bei Lirim
-- Kontext: Storefront ist seit 2.0 komplett eigenständig (Nuxt, eigene Komponenten). Die Shopware Administration ist für das Personal eines Restaurants überladen. Erstes Ziel: Pizzeria La Fattoria.
+- Kontext: Storefront ist seit 2.0 komplett eigenständig (Nuxt, eigene Komponenten). Die Shopware Administration ist für das Personal eines Restaurants überladen.
 
 ## Problem
 
-Jedes Restaurant hat seine eigene Installation: eine Shopware-Instanz, eine Storefront (oder mehrere, eine pro Filiale) und einen Bon-Drucker (Order Printer). So läuft Pizzeria La Fattoria heute.
+Jedes Restaurant hat seine eigene Installation: eine Shopware-Instanz, eine Storefront (oder mehrere, eine pro Filiale) und einen Bon-Drucker (Order Printer).
 
 Das Personal pflegt den Shop selbst: Bestellungen, Bestellannahme, Öffnungszeiten, aber auch den ganzen Katalog (Abschnitte, Gerichte, Beschreibungen, Zutaten und andere Eigenschaften, Varianten, Extras, Schlagwörter, Maße, Upselling, SEO). In der Shopware Administration liegen diese Dinge zwischen Erlebniswelten, Themes, Regel-Baukasten, Vertriebskanälen und hunderten Einstellungen. Die Einstellungen, auf die es ankommt, stecken in der Plugin-Konfiguration. Wie Zutaten, Diät, Extras und Größen angelegt werden müssen, damit die Storefront sie richtig zeigt, steht nur in `storefront/CLAUDE.md`.
 
@@ -25,7 +25,7 @@ Das Personal pflegt den Shop selbst: Bestellungen, Bestellannahme, Öffnungszeit
 **Option C, als Teil jeder Restaurant-Installation.** Shopware bleibt der Commerce-Kern (Katalog, Preise, Steuern, Warenkorb, Checkout, Bestellungen, Zahlungen, Mails). Zu jeder Installation gehört ein Backoffice, so wie Storefront und Order Printer:
 
 ```
-Installation Pizzeria La Fattoria (ein Dokploy-Stack)
+Installation eines Restaurants (ein Dokploy-Stack)
 ├── Shopware          Commerce-Kern, Admin nur noch für ShopBite
 ├── Storefront(s)     eine pro Filiale, je ein Sales Channel
 ├── Order Printer     Bon-Drucker
@@ -49,7 +49,7 @@ Leitplanken:
 - Der PoC zeigt alle Kernabläufe mit einem eingeschränkten Gastro-Benutzer, inklusive vollständigem Gericht-Editor (Varianten, Eigenschaften, Extras, SEO), Abschnitten mit SEO-Pfaden und zwei Filialen (README, Abschnitt PoC-Ergebnis).
 - Option A und B lösen das Kernproblem nicht; das Personal bräuchte weiter das Shopware-Datenmodell im Kopf.
 - Option D tauscht das funktionierende Fundament aus, ohne die Bedienung zu lösen (Root-ADR `docs/adr/0001-shopware-einziges-backend.md`).
-- Ein Backoffice pro Installation passt zum bestehenden Betrieb (ein Stack pro Restaurant wie bei La Fattoria): kein zentraler Dienst, der Zugang zu allen Instanzen hält, kein Mandanten-Register, Ausfall oder Update betrifft nur ein Restaurant, und die Admin API muss nicht öffentlich erreichbar sein.
+- Ein Backoffice pro Installation passt zum bestehenden Betrieb (ein Stack pro Restaurant): kein zentraler Dienst, der Zugang zu allen Instanzen hält, kein Mandanten-Register, Ausfall oder Update betrifft nur ein Restaurant, und die Admin API muss nicht öffentlich erreichbar sein.
 
 ## Konsequenzen
 

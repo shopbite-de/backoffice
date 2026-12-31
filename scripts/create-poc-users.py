@@ -1,7 +1,8 @@
-# Creates the two backoffice roles and three test users on a local quickstart Shopware:
-#   chef / chef-poc-1234          Management, all branches
-#   theke / theke-poc-1234        Personal, branch "ShopBite"
-#   abholung / abholung-poc-1234  Personal, branch "ShopBite Abholung" (scripts/add-poc-channel.py)
+# Creates the two backoffice roles and three test users on a local quickstart Shopware, all with the password "shopbite":
+#   chef      Management, all branches
+#   theke     Personal, branch "ShopBite"
+#   abholung  Personal, branch "ShopBite Abholung" (scripts/add-poc-channel.py)
+# The quickstart has its own chef and theke: they stay as they are.
 # usage: python3 -I scripts/create-poc-users.py [http://localhost:8000]
 # Roles and users need a token with the "user-verified" scope (OAuth parameter "scope", not "scopes").
 # Later the plugin does this (role installer + CLI), see docs/plan.md phase 1.
@@ -43,9 +44,14 @@ USERS = [
     ("0190000000007000800000000000a004", "theke", "Tom", "Theke", PERSONAL, ["bfc388d793ea531389938731b8ca21da"]),
     ("0190000000007000800000000000a005", "abholung", "Alex", "Abholung", PERSONAL, ["0190000000007000800000000000b001"]),
 ]
+_, found = call("/api/search/user", {"filter": [{"type": "equalsAny", "field": "username", "value": [u[1] for u in USERS]}]}, tok=tok)
+existing = {u["username"]: u["id"] for u in found["data"]}
 for uid, username, first, last, role, branches in USERS:
+    if existing.get(username, uid) != uid:
+        print("user", username, "exists already, left as it is")
+        continue
     upsert("user", {
-        "id": uid, "localeId": locale, "username": username, "password": f"{username}-poc-1234",
+        "id": uid, "localeId": locale, "username": username, "password": "shopbite",
         "firstName": first, "lastName": last, "email": f"{username}@example.com",
         "aclRoles": [{"id": role}],
         "customFields": {BRANCH_FIELD: branches} if branches else None,
