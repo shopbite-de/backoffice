@@ -91,6 +91,7 @@ const dayOf = (reservations: Reservation[], change: Partial<ReservationDay> = {}
         const label = new Date((minute + 60) * 60_000).toISOString().slice(11, 16);
         return { at: minute, startsAt: new Date(minute * 60_000).toISOString(), label, clock: label };
       }),
+      closed: [],
     },
   ],
   view: 0,
@@ -399,6 +400,92 @@ describe("the plan", () => {
     await open(Tag);
     expect(plan()).toBeNull();
     expect(seen()).toContain("Feiertag oder Urlaub, geschlossen");
+    server.data[DAY] = () => dayOf([], { views: [], view: 0, hours: "" });
+    await poll();
+    expect(seen()).toContain("Ruhetag, geschlossen");
+    // the plugin did not say
+    server.data[DAY] = () => dayOf([], { views: [], view: 0, hours: null });
+    await poll();
+    expect(seen()).toContain("Die Öffnungszeiten dieses Tages sind gerade nicht bekannt");
+    expect(seen().toLowerCase()).not.toContain("geschlossen");
+  });
+
+  describe("times when the restaurant is closed", () => {
+    /** an evening with a time before the opening at 18:00 and after the closing at 22:00 */
+    const CLOSED = [
+      { from: at(17), to: at(18), label: "bis 18:00" },
+      { from: at(22), to: at(23), label: "ab 22:00" },
+    ];
+    const withClosed = (closed: typeof CLOSED, list = [reservation()], change: Partial<ReservationDay> = {}) => {
+      const day = dayOf(list, change);
+      const isOpen = (minute: number) => !closed.some((c) => c.from <= minute && minute < c.to);
+      const views = day.views.map((v) => ({ ...v, closed, slots: v.slots.filter((s) => isOpen(s.at)) }));
+      server.data[DAY] = () => ({ ...day, views });
+    };
+    const marks = () =>
+      [...plan().querySelectorAll<HTMLElement>("ul[aria-labelledby] > [data-closed]")].map(
+        ({ style }) => `${Math.round(parseFloat(style.left))}+${Math.round(parseFloat(style.width))}`,
+      );
+    const colours = () => label(plan().querySelector("[aria-label=Farben]")!);
+    const words = (element: Element) => element.querySelector(".sr-only")!.textContent.trim();
+
+    it("are marked at every table, named above the hours and in the legend, and said before the tables", async () => {
+      withClosed(CLOSED);
+      await open(Tag);
+      expect(marks()).toEqual(["0+17", "83+17", "0+17", "83+17"]);
+      expect(colours()).toContain("geschlossen");
+      expect(plan().querySelector("p.sr-only")!.textContent.trim()).toBe("Geschlossen bis 18:00 und ab 22:00 Uhr");
+    });
+
+    it("leave no word and no mark while the restaurant is open, or when nobody knows", async () => {
+      for (const hours of ["17:00 bis 23:00", null]) {
+        server.data[DAY] = () => dayOf([reservation()], { hours });
+        await open(Tag);
+        expect(marks()).toEqual([]);
+        expect(plan().textContent.toLowerCase()).not.toContain("geschlossen");
+        expect(seen()).not.toContain("An diesem Tag ist geschlossen");
+        page!.unmount();
+      }
+    });
+
+    it("are said at the bars and gaps in them, which can be used as before", async () => {
+      const inside = reservation({ id: "a".repeat(32), name: "Früh", from: at(17), to: at(18), phase: "expected" });
+      const into = reservation({ id: "b".repeat(32), name: "Spät", from: at(21), to: at(23), phase: "expected" });
+      withClosed(CLOSED, [inside, into]);
+      await open(Tag);
+      const [first, gap, last] = places("T2");
+      expect(words(first!)).toContain("außerhalb der Öffnungszeiten");
+      expect(words(gap!)).toBe("Frei ab 18:00, neue Reservierung um 18:00 Uhr");
+      expect(words(last!)).toContain("geschlossen ab 22:00 Uhr");
+      expect(words(places("T3")[0]!)).toBe(
+        "Frei ab 18:00, geschlossen bis 18:00 und ab 22:00 Uhr, neue Reservierung um 18:00 Uhr",
+      );
+      await press(first);
+      expect(label(panel())).toContain("Früh");
+    });
+
+    it.each([
+      ["a holiday", { holiday: true, hours: "" }, "Feiertag oder Urlaub"],
+      ["a closing day", { hours: "" }, "Ruhetag"],
+    ])("%s with reservations is closed from end to end and says why", async (_name, change, why) => {
+      withClosed([{ from: at(17), to: at(23), label: "den ganzen Tag" }], [reservation()], change);
+      await open(Tag);
+      expect(marks()).toEqual(["0+100", "0+100"]);
+      expect(plan().querySelector("p.sr-only")!.textContent.trim()).toBe(`Geschlossen: ${why}`);
+      expect(plan().querySelector("div[aria-hidden=true]")!.textContent).toContain(`Geschlossen: ${why}`);
+      expect(words(places("T2")[0]!)).toContain("Anna Muster");
+    });
+
+    it("follow the hours that a colleague has changed", async () => {
+      await open(Tag);
+      expect(marks()).toEqual([]);
+      withClosed(CLOSED);
+      await poll();
+      expect(marks()).toHaveLength(4);
+      server.data[DAY] = () => dayOf([reservation()]);
+      await poll();
+      expect(marks()).toEqual([]);
+    });
   });
 });
 
@@ -2175,7 +2262,7 @@ describe("in a hurry", () => {
 
     it("noon and evening can be looked at; the time that is chosen next leads again, and stays after saving", async () => {
       const [evening] = dayOf([]).views;
-      const noon = { ...evening!, label: "Mittag", from: at(11), to: at(15), ticks: [], slots: [] };
+      const noon = { ...evening!, label: "Mittag", from: at(11), to: at(15), ticks: [], slots: [], closed: [] };
       server.data[DAY] = () => dayOf([], { views: [noon, evening!], view: 1 });
       const times = () => {
         const answer = timesOf(TODAY, [12, 13, 19]);

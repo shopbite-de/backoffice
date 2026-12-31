@@ -286,6 +286,127 @@ describe("the plan of a day", () => {
       at(now),
       BERLIN,
     );
+  describe("marks when the restaurant is closed", () => {
+    const [FRI, SAT, SUN] = ["2027-01-01", "2027-01-02", "2027-01-03"];
+    const open = (from: string, to: string, day = SAT, until = day) =>
+      service(`${day}T${from}:00+01:00`, `${until}T${to}:00+01:00`);
+    const days = (...[before = [], own = [], after = []]: Day["services"][][]): Day[] => [
+      { day: FRI!, holiday: false, services: before },
+      { day: SAT!, holiday: false, services: own },
+      { day: SUN!, holiday: false, services: after },
+    ];
+    const holiday = (list: Day[], day: number) => list.map((d, i) => ({ ...d, holiday: i === day }));
+    const visit = (startsAt: string, endsAt: string, day = SAT) => {
+      const [from, to] = [startsAt, endsAt].map((time) => (time.includes("T") ? time : `${day}T${time}`));
+      return row({ startsAt: `${from}:00+01:00`, endsAt: `${to}:00+01:00` });
+    };
+    const shown = (list: Day[], visits: Row[] = [], now = "10:00", day = SAT!) =>
+      toReservationDay({ days: list, reservations: visits }, day, SAT!, plan, at(now), BERLIN);
+    /** "Mittag 14:30-17:00 von 14:30 bis 17:00" */
+    const closed = (...args: Parameters<typeof shown>) =>
+      shown(...args).views.flatMap((v) =>
+        v.closed.map((c) => `${v.label} ${timeOf(c.from)}-${timeOf(c.to)} ${c.label}`),
+      );
+    const TWO = days([], [open("11:30", "14:30"), open("17:00", "23:00")]);
+
+    it.each<[string, Day[], Row[], string[]]>([
+      ["nothing while a view is within the hours", TWO, [], []],
+      ["the break, for guests of noon", TWO, [visit("14:00", "16:10")], ["Mittag 14:30-16:30 von 14:30 bis 17:00"]],
+      [
+        "the break, for guests before the evening",
+        TWO,
+        [visit("16:10", "18:00")],
+        ["Abend 16:00-17:00 von 14:30 bis 17:00"],
+      ],
+      ["a visit that lies in the break", TWO, [visit("15:00", "16:00")], ["Mittag 14:30-16:00 von 14:30 bis 17:00"]],
+      ["after the closing", TWO, [visit("22:00", `${SUN}T00:10`)], ["Abend 23:00-00:30 ab 23:00"]],
+      [
+        "hours that are not on a half hour",
+        days([], [open("17:20", "21:40")]),
+        [],
+        ["Abend 17:00-17:20 bis 17:20", "Abend 21:40-22:00 ab 21:40"],
+      ],
+      ["not after midnight while that is open", days([], [open("18:00", "02:00", SAT, SUN)]), [], []],
+      [
+        "after a night, from its end",
+        days([], [open("18:00", "02:00", SAT, SUN)]),
+        [visit(`${SUN}T01:00`, `${SUN}T03:00`)],
+        ["Abend 02:00-03:00 ab 02:00"],
+      ],
+      [
+        "a night in two rows as a plugin before 1.20.2 names it",
+        days([], [open("18:00", "00:00", SAT, SUN)], [open("00:00", "02:00", SUN)]),
+        [visit("23:00", `${SUN}T03:00`)],
+        ["Abend 02:00-03:00 ab 02:00"],
+      ],
+      [
+        "nothing when it is open around the clock, also at midnight",
+        days(
+          [open("00:00", "00:00", FRI, SAT)],
+          [open("00:00", "00:00", SAT, SUN)],
+          [open("00:00", "00:00", SUN, "2027-01-04")],
+        ),
+        [visit("23:00", `${SUN}T01:00`)],
+        [],
+      ],
+      [
+        "nor when the end of the day was entered as 23:59",
+        days([open("00:00", "23:59", FRI)], [open("00:00", "23:59")], [open("00:00", "23:59", SUN)]),
+        [visit("23:00", `${SUN}T01:00`)],
+        [],
+      ],
+      ["a closing day with a visit", days(), [visit("19:00", "21:00")], ["Tag 19:00-21:00 den ganzen Tag"]],
+      [
+        "a holiday, although it has hours",
+        holiday(TWO, 1),
+        [],
+        ["Mittag 11:30-14:30", "Abend 17:00-23:00"].map((v) => `${v} den ganzen Tag`),
+      ],
+      [
+        "the night of the evening before is open on a closing day",
+        days([open("18:00", "02:00", FRI, SAT)]),
+        [visit("01:00", "03:00")],
+        ["Tag 02:00-03:00 ab 02:00"],
+      ],
+      [
+        "but not when that evening was a holiday",
+        holiday(days([open("18:00", "02:00", FRI, SAT)]), 0),
+        [visit("01:00", "03:00")],
+        ["Tag 01:00-03:00 den ganzen Tag"],
+      ],
+    ])("%s", (_name, list, visits, expected) => {
+      expect(closed(list, visits)).toEqual(expected);
+    });
+
+    it("on the day of a clock change by the real time", () => {
+      const change = (day: string, before: string, after: string, end: string, visitEnd: string) => {
+        const next = new Date(Date.parse(day) + 86_400_000).toISOString().slice(0, 10);
+        const services = [service(`${day}T18:00:00${before}`, `${next}T${end}:00${after}`)];
+        const late = row({ day, startsAt: `${day}T23:00:00${before}`, endsAt: `${next}T${visitEnd}:00${after}` });
+        const now = Date.parse(`${day}T12:00:00Z`);
+        const answer = { days: [{ day, holiday: false, services }], reservations: [late] };
+        const [view] = toReservationDay(answer, day, day, plan, now, BERLIN).views;
+        return view!.closed.map((c) => [c.label, c.from - view!.from, c.to - c.from]);
+      };
+      // from 18:00 to 02:30 it is nine and a half hours in autumn, and to 03:30 eight and a half in spring
+      expect(change("2027-10-30", "+02:00", "+01:00", "02:30", "03:30")).toEqual([["ab 02:30", 570, 60]]);
+      expect(change("2027-03-27", "+01:00", "+02:00", "03:30", "04:30")).toEqual([["ab 03:30", 510, 60]]);
+    });
+
+    it("says nothing about a day that the plugin does not name", () => {
+      const day = shown([], [visit("19:00", "21:00")]);
+      expect([day.hours, day.views[0]!.closed]).toEqual([null, []]);
+      expect(shown(days()).hours).toBe("");
+    });
+
+    it("the guests of tomorrow, read with its hours, say nothing about a table of today", () => {
+      const tomorrow = row({ day: SUN, startsAt: `${SUN}T18:00:00+01:00`, endsAt: `${SUN}T20:00:00+01:00` });
+      const day = shown(TWO, [tomorrow], "18:00");
+      expect(day.rooms[0]!.tables[1]!.now!.said).toBe("frei");
+      expect(day.reservations).toEqual([]);
+    });
+  });
+
   it("begins with the part that runs or comes next", () => {
     expect(["10:00", "14:29", "14:30", "23:30"].map((time) => today(time).view)).toEqual([0, 0, 1, 1]);
   });
@@ -532,6 +653,19 @@ describe("the routes", () => {
       },
     });
     expect(json.statusMessage).toBe("Dieser Tisch ist zu dieser Zeit schon vergeben.");
+  });
+
+  it.each([
+    ["2027-01-05", "?day=2027-01-04&until=2027-01-06"],
+    ["2000-01-01", "?day=2000-01-01&until=2000-01-02"],
+    ["2999-12-31", "?day=2999-12-30&until=2999-12-31"],
+  ])("another day (%s) is read with the hours of its neighbours", async (day, search) => {
+    const asked: string[] = [];
+    shopware.answers[`${PLUGIN}/requests`] = () => ({ reservations: [] });
+    shopware.answers[`${PLUGIN}/tables`] = () => plan;
+    shopware.answers[PLUGIN] = () => (asked.push(shopware.search), { days: [], reservations: [] });
+    expect((await call("GET", `/api/reservations/day?day=${day}`, { branch: NORD })).status).toBe(200);
+    expect(asked).toContain(search);
   });
 
   it("shows the present reservation when somebody else was faster", async () => {

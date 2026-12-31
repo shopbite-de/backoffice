@@ -10,11 +10,11 @@ export default defineEventHandler(async (event): Promise<ReservationDay> => {
   // without them the day is still of use, and the page says what is missing
   const found = await loadRequests(event, channel, now).catch(() => "failed" as const);
   const [{ answer, today }, plan] = await Promise.all([
-    loadToday(event, channel, now),
+    loadToday(event, channel, now, 1),
     reservationApi<RoomPlan>(event, channel, "/tables"),
   ]);
   const day = picked ?? today;
-  const shown = day === today ? answer : await loadDays(event, channel, day);
+  const shown = day === today ? answer : await loadAround(event, channel, day);
   const known = [...answer.reservations, ...shown.reservations];
   const isRead = found && found !== "failed";
   const requests = stillWaiting(isRead ? found.reservations : null, known);

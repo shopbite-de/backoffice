@@ -56,6 +56,8 @@
   --late: #fde4e2;
   --late-line: #c8322b;
   --late-foreground: #9f1f19;
+  /* the hatching of closed times in the plan of a day */
+  --closed-line: #e2e2e2;
 }
 
 /*
@@ -98,6 +100,7 @@
   --late: #4a1d1c;
   --late-line: #e8645c;
   --late-foreground: #ffa49d;
+  --closed-line: #383838;
   color-scheme: dark;
 }
 
@@ -200,6 +203,10 @@
     var(--border) var(--first-hour) calc(var(--first-hour) + 1px),
     transparent calc(var(--first-hour) + 1px) calc(var(--first-hour) + var(--hour))
   );
+}
+/* closed: no ground of its own, which is the past, no frame, which is a visit; leaning the other way than .plan-longer */
+.plan-closed {
+  background-image: repeating-linear-gradient(45deg, var(--closed-line) 0 3px, transparent 3px 8px);
 }
 /* one fact after the other on a bar, with a dot between them */
 .plan-facts > * {

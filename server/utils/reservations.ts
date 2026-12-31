@@ -1,6 +1,7 @@
 import type { H3Event } from "h3";
 import { z } from "zod";
 import type {
+  ClosedTime,
   FreeTables,
   PlanView,
   Reservation,
@@ -479,14 +480,70 @@ function quartersOf({ opens, closes }: Pick<Part, "opens" | "closes">): number[]
 }
 
 /**
+ * When the restaurant is closed between two moments. The plugin's `services` alone decide it: whatever is in none of
+ * them is closed.
+ *
+ * | what                                                 | is                                                            |
+ * | ---------------------------------------------------- | ------------------------------------------------------------- |
+ * | a service of the day before that ends after midnight | open: it is in the rows that are asked for                    |
+ * | a service of the next day, for a visit that goes on  | open, so a restaurant that is open around the clock has       |
+ * | into it                                              | nothing closed at midnight                                    |
+ * | the services of a holiday                            | closed: the plugin names them, but takes no entry             |
+ * | a minute between two services                        | open: midnight is often entered as 23:59                      |
+ *
+ * `label` names the ends that belong to the day, and those that are in view.
+ */
+export function closedTimes(
+  around: DayRow[],
+  day: string,
+  { from, to }: { from: number; to: number },
+  timeZone: string,
+): ClosedTime[] {
+  if (!around.length) return [];
+  const open = around
+    .filter((row) => !row.holiday)
+    .flatMap((row) => servicesOf(row).map((service) => ({ ...service, isOwn: row.day === day })))
+    .sort((a, b) => a.opens - b.opens);
+  const closed: ClosedTime[] = [];
+  let last: (typeof open)[number] | null = null;
+  for (const next of [...open, null]) {
+    const start = Math.max(last?.closes ?? from, from);
+    const end = Math.min(next?.opens ?? to, to);
+    if (end - start > MINUTE) {
+      const since = last && (last.isOwn || last.closes > from) && timeLabel(last.closes, timeZone);
+      const until = next && (next.isOwn || next.opens < to) && timeLabel(next.opens, timeZone);
+      const label =
+        since && until
+          ? `von ${since} bis ${until}`
+          : since
+            ? `ab ${since}`
+            : until
+              ? `bis ${until}`
+              : "den ganzen Tag";
+      closed.push({ from: planMinute(start), to: planMinute(end), label });
+    }
+    if (next && (!last || next.closes > last.closes)) last = next;
+  }
+  return closed;
+}
+
+/**
  * What the plan shows at once: the parts of the day, on half hours, and as much more as its visits need:
  *
  * | a visit                                                         | the plan                                      |
  * | --------------------------------------------------------------- | --------------------------------------------- |
  * | is in a part, and ends after the closing or begins before it    | reaches to its end, not into the next part    |
  * | is in none (the hours were changed, or the day is closed)       | the nearest part becomes longer               |
+ *
+ * `around`: this day and its neighbours, for the times that are closed (`closedTimes`).
  */
-export function viewsOf(row: DayRow, visits: { from: number; to: number }[], now: number, timeZone: string) {
+export function viewsOf(
+  row: DayRow,
+  visits: { from: number; to: number }[],
+  now: number,
+  timeZone: string,
+  around: DayRow[] = [row],
+) {
   const parts = partsOf(row, timeZone);
   const spans = parts.map((p) => ({ label: p.label, from: down(p.opens, HALF_HOUR), to: up(p.closes, HALF_HOUR) }));
   for (const { from, to } of visits) {
@@ -520,6 +577,7 @@ export function viewsOf(row: DayRow, visits: { from: number; to: number }[], now
         const { time, clock } = clockOf(at, row.day, timeZone);
         return { at: planMinute(at), startsAt: new Date(at).toISOString(), label: time, clock };
       }),
+      closed: closedTimes(around, row.day, { from, to }, timeZone),
     };
   });
 }
@@ -563,8 +621,12 @@ export function toReservationDay(
   },
 ): ReservationDay {
   const isToday = day === today;
-  const row = answer.days.find((d) => d.day === day) ?? { day, holiday: false, services: [] };
-  const all = answer.reservations.map((r) => toReservation(r, now, timeZone, today));
+  const found = answer.days.find((d) => d.day === day);
+  const row = found ?? { day, holiday: false, services: [] };
+  // tomorrow is read for its opening hours only: its guests say nothing about the tables of today
+  const calendarDay = dateOf(dayOf(now, timeZone));
+  const rows = isToday ? answer.reservations.filter((r) => r.day <= calendarDay) : answer.reservations;
+  const all = rows.map((r) => toReservation(r, now, timeZone, today));
   const reservations = all
     .filter((r) => r.day === day || (isToday && r.fromYesterday))
     .map((r) => (isToday ? { ...r, blockedBy: blockedBy(r, all, now) } : r));
@@ -572,9 +634,9 @@ export function toReservationDay(
   const bars = reservations.filter(isOnPlan);
   // guests of yesterday are at the beginning of the plan, not a reason to show the night
   const own = bars.filter((r) => !r.fromYesterday).map((r) => ({ from: r.from * MINUTE, to: r.to * MINUTE }));
-  const views = viewsOf(row, own, now, timeZone);
+  const views = viewsOf(row, own, now, timeZone, found ? answer.days : []);
   const next = views.findIndex((v) => v.to > planMinute(now));
-  const states = new Map(isToday ? tablesNow(plan, answer.reservations, now, timeZone).map((t) => [t.id, t]) : []);
+  const states = new Map(isToday ? tablesNow(plan, rows, now, timeZone).map((t) => [t.id, t]) : []);
   const isUsed = (id: string) => bars.some((r) => r.tables.some((t) => t.id === id));
   return {
     day,
@@ -584,7 +646,9 @@ export function toReservationDay(
     previous: addDays(day, -1),
     next: addDays(day, 1),
     holiday: row.holiday,
-    hours: hours.map((s) => `${timeLabel(s.opens, timeZone)} bis ${timeLabel(s.closes, timeZone)}`).join(" und "),
+    hours: found
+      ? hours.map((s) => `${timeLabel(s.opens, timeZone)} bis ${timeLabel(s.closes, timeZone)}`).join(" und ")
+      : null,
     reservations,
     rooms: plan.rooms
       .map((room) => ({
@@ -986,6 +1050,12 @@ export async function loadReservationSettings(event: H3Event, channel: SalesChan
 /** The days, both included. The plugin has at most 62 in one answer. */
 export const loadDays = (event: H3Event, channel: SalesChannel, from: string, until = from) =>
   reservationApi<DaysAnswer>(event, channel, `?day=${from}&until=${until}`);
+
+/** A day with its neighbours, whose opening hours can reach into its plan; the plugin knows the years 2000 to 2999. */
+export function loadAround(event: H3Event, channel: SalesChannel, day: string) {
+  const [before, after] = [addDays(day, -1), addDays(day, 1)];
+  return loadDays(event, channel, before < "2000" ? day : before, after > "3" ? day : after);
+}
 
 /** Yesterday, which may still run, and today by the calendar; with some days ahead. */
 export async function loadToday(event: H3Event, channel: SalesChannel, now: number, ahead = 0) {

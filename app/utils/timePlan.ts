@@ -1,4 +1,4 @@
-import type { DayTable, PlanMinute, PlanView, Reservation } from "#shared/types/backoffice";
+import type { ClosedTime, DayTable, PlanMinute, PlanView, Reservation } from "#shared/types/backoffice";
 
 /*
  * Where things are on the plan of a day. Everything is counted in minutes of its axis (`PlanMinute`) and drawn in per
@@ -102,6 +102,34 @@ export function slotAt({ slots }: Pick<Gap, "slots">, at: PlanMinute): PlanSlot 
 /** The half hours of a gap, for the keyboard, with its first time. */
 export const stopsOf = ({ slots }: Pick<Gap, "slots">) =>
   slots.filter((s, i) => i === 0 || (s.at - slots[0]!.at >= HALF_HOUR / 2 && /:[03]0$/.test(s.label)));
+
+type Span = Pick<ClosedTime, "from" | "to">;
+/** "geschlossen von 14:30 bis 17:00 und ab 23:00 Uhr" */
+export const closedLabel = (closed: ClosedTime[]) => `geschlossen ${closed.map((c) => c.label).join(" und ")} Uhr`;
+/**
+ * What the hatching under a bar or a gap says, in words.
+ *
+ * | it is                              | says                             |
+ * | ---------------------------------- | -------------------------------- |
+ * | in the opening hours               | nothing                          |
+ * | in a closed time from end to end   | "außerhalb der Öffnungszeiten"   |
+ * | partly in one or more              | "geschlossen ab 23:00 Uhr"       |
+ */
+export function closedWords({ from, to }: Span, closed: ClosedTime[]): string {
+  const under = closed.filter((c) => c.from < to && c.to > from);
+  if (!under.length) return "";
+  return under.some((c) => c.from <= from && c.to >= to) ? "außerhalb der Öffnungszeiten" : closedLabel(under);
+}
+/** Where the word stands in a closed time: beside the label of now, on the side with more room; null = nowhere. */
+export function signIn({ from, to }: Span, now: PlanMinute | null, room: number): Span | null {
+  if (now === null || now + room <= from || now - room >= to) return { from, to };
+  const [before, after] = [
+    { from, to: now - room },
+    { from: now + room, to },
+  ];
+  const longer = before.to - before.from > after.to - after.from ? before : after;
+  return longer.to > longer.from ? longer : null;
+}
 
 /** How a reservation looks: never the colour alone, `said` or an icon says the same. */
 export type Look = "asked" | "booked" | "seated" | "late" | "past";

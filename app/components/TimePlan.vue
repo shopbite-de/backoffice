@@ -17,6 +17,9 @@ import type { Bar, Gap, PlanSlot, RowItem, VisitPreview } from "~/utils/timePlan
  * The plan of a day: a row per table, the time runs to the right. A tap on a bar opens it, a tap on a free place starts
  * a new entry there. For screen readers it is a list per table, whose entries say everything the bars show.
  *
+ * Times in which the restaurant is closed are hatched in every row, below everything else, and named above the hours.
+ * They change nothing that can be tapped. In words they stand before the tables, and at each bar and gap in one.
+ *
  * | key                | what happens                                                                          |
  * | ------------------ | ------------------------------------------------------------------------------------- |
  * | Tab                | into the plan and out of it: one place of it is in the order                          |
@@ -82,6 +85,14 @@ const isCutOff = (at: number) => {
   const place = EDGE + (x(at) / 100) * line - left;
   return place < HALF_LABEL || place > seen - HALF_LABEL;
 };
+
+/** pixels; half of the label of now, and some space */
+const HALF_NOW = 28;
+const why = computed(() => closedAllDay(props.day));
+const signs = computed(() => {
+  const room = scrolled.value.line ? (HALF_NOW / scrolled.value.line) * span.value : 0;
+  return props.view.closed.flatMap((c) => signIn(c, showsNow.value ? now.value : null, room) ?? []);
+});
 
 // the place that the keyboard is on
 const active = ref<string | null>(null);
@@ -177,23 +188,37 @@ const needsRoom = ({ phase }: Reservation) => phase === "late" || phase === "ove
 const meanings = computed(() => {
   const asked = all.value.some((i) => i.kind === "bar" && i.reservation.phase === "asked");
   const longer = all.value.some((i) => i.kind === "bar" && i.reservation.stays);
+  const isClosed = props.view.closed.length > 0;
+  // more than four have room beside the name of the room only in short words
+  const count = 3 + [asked, longer, isClosed].filter(Boolean).length;
   return [
     ["reserviert", LOOKS.booked],
     ...(asked ? [["Anfrage", LOOKS.asked]] : []),
-    // all five have room beside the name of the room only like this
-    [asked && longer ? "sind da" : "Gäste sind da", LOOKS.seated],
-    ...(longer ? [["bleiben länger", "plan-longer border-seated-line"]] : []),
+    [count > 4 ? "sind da" : "Gäste sind da", LOOKS.seated],
+    ...(longer ? [[isClosed ? "länger" : "bleiben länger", "plan-longer border-seated-line"]] : []),
     ["überfällig", LOOKS.late],
+    ...(isClosed ? [[count > 5 ? "zu" : "geschlossen", "plan-closed border-input"]] : []),
   ];
 });
-const spoken = (r: Reservation, table: DayTable) =>
-  [
+const spoken = (bar: Bar, table: DayTable) => {
+  const r = bar.reservation;
+  return [
     `${guestName(r)}, ${r.people} Pers., ${r.time} bis ${r.until}`,
     r.timeNote,
+    closedWords(bar, props.view.closed),
     partners(r, table).length && `zusammen mit ${partners(r, table).join(", ")}`,
     r.said || WORDS[lookOf(r)],
     r.blockedBy?.said,
     r.note,
+  ]
+    .filter(Boolean)
+    .join(", ");
+};
+const spokenGap = (gap: Gap) =>
+  [
+    `Frei ab ${gap.slots[0]!.label}`,
+    closedWords(gap, props.view.closed),
+    `neue Reservierung um ${slotOf(gap).label} Uhr`,
   ]
     .filter(Boolean)
     .join(", ");
@@ -239,6 +264,9 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
     class="flex min-h-0 flex-col overflow-hidden rounded-2xl border bg-card"
     :style="{ maxHeight: `${rows.length * 72 + rooms.length * 28 + 47}px` }"
   >
+    <p v-if="view.closed.length" class="sr-only">
+      {{ why ? `Geschlossen: ${why}` : closedLabel(view.closed).replace("g", "G") }}
+    </p>
     <div
       ref="scroller"
       class="flex min-h-0 flex-1 scroll-pt-10 scroll-pl-24 overflow-auto overscroll-contain lg:scroll-pl-28"
@@ -271,6 +299,28 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
               :style="{ left: `${x(t.at)}%` }"
               >{{ t.label }}</span
             >
+            <span
+              v-for="c in view.closed"
+              :key="c.from"
+              class="absolute top-0.5 h-5 rounded-md bg-muted"
+              :style="box(c.from, c.to)"
+            />
+            <span
+              v-for="s in signs"
+              :key="s.from"
+              class="@container absolute top-0.5 h-5 text-center text-[0.8125rem] leading-5 whitespace-nowrap"
+              :style="box(s.from, s.to)"
+            >
+              <!-- as many words as there is room for -->
+              <span class="sticky right-1 left-25 hidden px-1 @min-[1.5rem]:inline-block lg:left-29">
+                <template v-if="why"
+                  ><span class="hidden @min-[14.5rem]:inline">Geschlossen: </span
+                  ><span class="hidden @min-[9.5rem]:inline">{{ why }}</span></template
+                >
+                <span class="hidden @min-[5.25rem]:inline" :class="why && '@min-[9.5rem]:hidden'">geschlossen</span>
+                <span class="@min-[5.25rem]:hidden">zu</span>
+              </span>
+            </span>
             <span
               v-if="showsNow"
               class="absolute top-0.5 -translate-x-1/2 rounded-md bg-late-line px-1.5 text-[0.8125rem] leading-5 font-semibold text-card"
@@ -329,6 +379,14 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                 :style="{ width: `${past}%` }"
               />
               <li
+                v-for="c in view.closed"
+                :key="c.from"
+                data-closed
+                aria-hidden="true"
+                class="plan-closed absolute inset-y-0"
+                :style="box(c.from, c.to)"
+              />
+              <li
                 v-if="showsNow"
                 aria-hidden="true"
                 class="pointer-events-none absolute inset-y-0 -ml-px w-0.5 bg-late-line"
@@ -350,9 +408,7 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                     @pointermove="hover($event, item)"
                     @click="create($event, table, item)"
                   >
-                    <span class="sr-only"
-                      >Frei ab {{ item.slots[0]!.label }}, neue Reservierung um {{ slotOf(item).label }} Uhr</span
-                    >
+                    <span class="sr-only">{{ spokenGap(item) }}</span>
                     <span
                       aria-hidden="true"
                       class="absolute inset-y-0.5 hidden min-w-fit items-center justify-center rounded-lg border-2 border-dashed border-primary bg-accent px-1.5 text-sm font-semibold whitespace-nowrap text-accent-foreground group-focus-visible:flex group-focus-visible:border-solid [@media(hover:hover)]:group-hover:flex"
@@ -368,11 +424,7 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                     class="plan-longer absolute inset-y-0.5 rounded-r-lg border border-l-0 border-seated-line"
                     :style="box(Math.max(item.to, view.from), Math.min(item.reservation.stays, view.to))"
                   />
-                  <li
-                    class="absolute inset-y-0.5"
-                    :style="box(item.from, item.to)"
-                    :title="spoken(item.reservation, table)"
-                  >
+                  <li class="absolute inset-y-0.5" :style="box(item.from, item.to)" :title="spoken(item, table)">
                     <button
                       type="button"
                       class="relative block size-full min-w-6 cursor-pointer rounded-lg border text-left focus-visible:z-10"
@@ -390,7 +442,7 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                       @keydown="onKey($event, table, item)"
                       @click="emit('open', item.reservation)"
                     >
-                      <span class="sr-only">{{ spoken(item.reservation, table) }}</span>
+                      <span class="sr-only">{{ spoken(item, table) }}</span>
                       <!-- the text of a short visit goes on beside its bar, as far as the table is free -->
                       <span
                         aria-hidden="true"

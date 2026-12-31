@@ -28,7 +28,7 @@ const count = computed(() => {
 const hours = computed(() => {
   if (!props.day) return "";
   if (props.day.holiday) return "Feiertag oder Urlaub";
-  return props.day.hours || "Geschlossen";
+  return props.day.hours === "" ? "Geschlossen" : (props.day.hours ?? "");
 });
 function openPicker(event: Event) {
   try {
