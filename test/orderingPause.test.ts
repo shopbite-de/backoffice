@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { endOfTonight, pauseEndLabel, shopTimeZone } from "../server/utils/orderingPause";
+import { endOfTonight, hasServiceLeft, pauseEndLabel, shopTimeZone } from "../server/utils/orderingPause";
 
 /*
  * "Bis heute Abend": the end is computed from the opening hours in the shop's time zone, with the
- * plugin's reading of intervals (OrderingWindow). 2026-11-16 is a Monday.
+ * plugin's reading of intervals (OpeningHours). 2026-11-16 is a Monday.
  */
 const BERLIN = "Europe/Berlin";
 const MON = 1;
@@ -61,6 +61,18 @@ describe("endOfTonight", () => {
     expect(end(hours, "2026-11-17T02:00:00+01:00")).toBe("2026-11-18T02:00:00.000Z");
   });
 
+  it("runs past midnight in two rows as in one", () => {
+    const hours = [open(MON, "18:00", "24:00"), open(TUE, "00:00", "02:00"), open(TUE, "18:00", "22:00")];
+    expect(end(hours, "2026-11-16T20:00:00+01:00")).toBe("2026-11-17T01:00:00.000Z");
+    expect(end(hours, "2026-11-17T00:30:00+01:00")).toBe("2026-11-17T01:00:00.000Z");
+    // Monday is a holiday: the night is closed, and Tuesday's evening is the next to wait for
+    const holidays = [{ start: "2026-11-16", end: "2026-11-16" }];
+    const onTuesday = endOfTonight({ hours, holidays, timeZone: BERLIN }, new Date("2026-11-17T00:30:00+01:00"));
+    expect(onTuesday.toISOString()).toBe("2026-11-17T21:00:00.000Z");
+    const nightOnly = { hours: hours.slice(0, 2), holidays, timeZone: BERLIN };
+    expect(hasServiceLeft(nightOnly, new Date("2026-11-17T00:30:00+01:00"))).toBe(false);
+  });
+
   it("carries Sunday's interval into Monday", () => {
     expect(end([open(SUN, "18:00", "01:00")], "2026-11-16T00:10:00+01:00")).toBe("2026-11-16T00:00:00.000Z");
   });
@@ -99,8 +111,8 @@ describe("endOfTonight", () => {
     expect(end(hours, "2026-10-25T00:30:00+02:00")).toBe("2026-10-25T21:00:00.000Z");
     expect(end([], "2026-10-25T00:30:00+02:00")).toBe("2026-10-25T23:00:00.000Z");
     expect(end([open(SAT, "18:00", "04:00")], "2026-10-24T20:00:00+02:00")).toBe("2026-10-25T03:00:00.000Z");
-    // 02:30 occurs twice, like in PHP it is the first one
-    expect(end([open(SAT, "18:00", "02:30")], "2026-10-24T20:00:00+02:00")).toBe("2026-10-25T00:30:00.000Z");
+    // 02:30 occurs twice, as a closing time it is the second one
+    expect(end([open(SAT, "18:00", "02:30")], "2026-10-24T20:00:00+02:00")).toBe("2026-10-25T01:30:00.000Z");
   });
 
   it("skips times the plugin cannot read either", () => {

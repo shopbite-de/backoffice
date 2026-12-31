@@ -25,8 +25,10 @@ import type { SalesChannel } from "./salesChannel";
  * | -------------------------------------------- | ---------------------------------------------- |
  * | ended by midnight                            | `FINISHING` after midnight                     |
  * | ends after midnight                          | `FINISHING` after its end, noon at the latest  |
- * | goes on in a row of the next day (Friday to  | the same: to 23:59 or 24:00, then from 00:00,  |
- * | 24:00, Saturday 00:00 to 03:00)              | unless that row lasts beyond noon              |
+ * | the same in two rows (Friday to 24:00,       | the same, also when the next day is a holiday  |
+ * | Saturday 00:00 to 03:00)                     |                                                |
+ * | to 23:59, and a row of the next day begins   | the same after that row, unless it lasts       |
+ * | at 00:00: two services, but one night        | beyond noon or that day is a holiday           |
  * | there was none: closing day, holiday         | `FINISHING` after midnight                     |
  * | nobody knows: the hours could not be read,   | `UNKNOWN`                                      |
  * | or a row of them says no day or time         |                                                |
@@ -53,6 +55,7 @@ export function limitOf(day: number, schedule: Schedule | null, timeZone: string
   if (!schedule) return instantOf(day + DAY + UNKNOWN, timeZone);
   const noon = instantOf(day + DAY + LATEST, timeZone);
   const services = servicesFrom(schedule, day);
+  // to 24:00 it is one service already
   if (services.some(({ end }) => end >= midnight - MINUTE)) {
     services.push(...servicesFrom(schedule, day + DAY).filter(({ start, end }) => start === midnight && end <= noon));
   }

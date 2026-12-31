@@ -20,10 +20,15 @@ import type { SalesChannel } from "./salesChannel";
  * An order has to be ready by the last time the storefront offers in a service: they are 5 minutes apart and never
  * 24:00, so 23:55 for a service until 23:59 or midnight.
  *
- * A late evening entered as two rows (Saturday to 24:00, Sunday 00:00 to 01:30) counts as two services, like in the
- * plugin; the storefront joins them. So before midnight it takes orders on while the card says it is too late (for the
- * shortest lead time and 5 minutes), and with a holiday on the Saturday it stays closed after midnight and names a later
- * next opening, before and during the holiday too.
+ * A late evening entered as two rows (Saturday to 24:00, Sunday 00:00 to 01:30) is one service of the Saturday, like one
+ * row to 01:30 (first table in orderingPause.ts), as in the plugin from 1.20.2 and in the storefront:
+ *
+ * | such a night                    | the card                                                                     |
+ * | ------------------------------- | ---------------------------------------------------------------------------- |
+ * | before midnight                 | takes orders on, the last one is that before 01:30                           |
+ * | after midnight                  | open, also when nothing else begins on the Sunday                            |
+ * | the Saturday is a holiday       | closed to the end of the night, and 00:00 is never the next opening          |
+ * | the Sunday is a holiday         | open and taking orders until midnight, then closed                           |
  *
  * | reading                                       | what the browser gets                                        |
  * | --------------------------------------------- | ------------------------------------------------------------ |

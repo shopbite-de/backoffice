@@ -2,7 +2,7 @@ import type { H3Event } from "h3";
 import type { PreorderSettings } from "#shared/types/backoffice";
 import { ordersBeyond } from "#shared/utils/preorderDays";
 import { loadSchedule } from "./openingStatus";
-import { DAY, dayOf, instantOf, isHoliday, MINUTE, servicesFrom, type Schedule, type Service } from "./orderingPause";
+import { DAY, dayOf, instantOf, isHoliday, MINUTE, openingsOf, type Schedule } from "./orderingPause";
 import { dayLabel } from "./preorders";
 import type { SalesChannel } from "./salesChannel";
 import type { PluginSettings } from "./settings";
@@ -49,23 +49,6 @@ const DEFAULT_LEAD_MINUTES = 30;
 /** null = a plugin that does not know it, or an answer that is none */
 export const preorderDaysOf = ({ preorderDays }: PluginSettings): number | null =>
   Number.isInteger(preorderDays) && preorderDays! >= 0 && preorderDays! <= MAX_PREORDER_DAYS ? preorderDays! : null;
-
-/** The openings that begin on a day by the clock of the restaurant, holiday or not, each to its end after midnight. */
-function openingsOf(schedule: Schedule, day: number): Service[] {
-  const always = { ...schedule, holidays: [] };
-  const midnight = (of: number) => instantOf(of, schedule.timeZone);
-  /** up to 24:00, and not around the clock: goes on in one that opens at 00:00 and closes before the next midnight */
-  const goesOn = (of: number) => (s: Service) => s.end === midnight(of + DAY) && s.start > midnight(of);
-  const continues = (of: number) => (s: Service) => s.start === midnight(of) && s.end < midnight(of + DAY);
-  const isContinued = servicesFrom(always, day - DAY).some(goesOn(day - DAY));
-  return servicesFrom(always, day)
-    .filter((service) => !isContinued || !continues(day)(service))
-    .map((service) => {
-      if (!goesOn(day)(service)) return service;
-      const next = servicesFrom(always, day + DAY).filter(continues(day + DAY));
-      return { ...service, end: Math.max(service.end, ...next.map(({ end }) => end)) };
-    });
-}
 
 /** Whether a guest finds a time on that later day. */
 function takesOrdersFor(schedule: Schedule, day: number, leadMinutes: number): boolean {
