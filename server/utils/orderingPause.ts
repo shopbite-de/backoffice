@@ -20,6 +20,8 @@
  *
  * A row with no time left in it on that day (02:00 to 03:00 when that hour is skipped) is left out.
  */
+import { minutesOf } from "#shared/utils/openingWeek";
+
 export const DEFAULT_TIME_ZONE = "Europe/Berlin";
 
 export interface Interval {
@@ -94,14 +96,6 @@ export function instantOf(wall: number, timeZone: string): number {
   const after = wall - offsetAround(wall + DAY);
   if (wallClock(before, timeZone) === wall || wallClock(after, timeZone) !== wall) return before;
   return after;
-}
-
-/** Minutes since midnight of "HH:MM" ("24:00" included), null for anything else. */
-function minutesOf(time: string): number | null {
-  const match = /^(\d{2}):(\d{2})$/.exec(time);
-  if (!match) return null;
-  const minutes = Number(match[1]) * 60 + Number(match[2]);
-  return Number(match[2]) > 59 || minutes > 24 * 60 ? null : minutes;
 }
 
 /** A row that `servicesFrom` would leave out in silence says neither open nor closed. */

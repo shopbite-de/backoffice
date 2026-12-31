@@ -7,6 +7,16 @@ import type {
   OpeningInterval,
   PreorderSettings,
 } from "#shared/types/backoffice";
+import { FetchError } from "ofetch";
+import {
+  changedDays,
+  closingHint,
+  isEditable,
+  isSameRow,
+  isUnusual,
+  problemsOf,
+  WEEKDAYS,
+} from "#shared/utils/openingWeek";
 
 definePageMeta({ capability: "hours" });
 useHead({ title: "Öffnungszeiten" });
@@ -14,7 +24,13 @@ const api = useBranchApi();
 const saves = useSaveState();
 const saving = ref(false);
 
-type Times = { open: string; close: string };
+/** What can be entered and what a save does with it: the tables in shared/utils/openingWeek.ts. */
+type Times = {
+  open: string;
+  close: string;
+  /** the row it was read from, for a closing time that the field cannot show (24:00) */
+  read?: OpeningInterval;
+};
 const DEFAULT: Times = { open: "11:00", close: "22:00" };
 
 // asked beside the others, so that the page does not wait longer
@@ -23,11 +39,56 @@ const { data } = await useBranchData<OpeningInterval[]>("hours", "/api/hours");
 const week = ref<Times[][]>([]);
 // what a day had before it became a closed day, so switching it back on brings the times back
 const remembered = new Map<number, Times[]>();
-watchEffect(() => {
-  week.value = WEEKDAYS.map((_, i) =>
-    (data.value ?? []).filter((h) => h.dayOfWeek === i + 1).map((h) => ({ open: h.openingTime, close: h.closingTime })),
-  );
+/** rows with a time that the fields cannot show: they stay until somebody removes them */
+const unreadable = ref<OpeningInterval[]>([]);
+/** a save was refused: from then on the days say why, until it is put right */
+const isRefused = ref(false);
+
+const timesOf = (rows: OpeningInterval[], day: number): Times[] =>
+  rows
+    .filter((h) => h.dayOfWeek === day + 1 && isEditable(h))
+    .map((h) => ({ open: h.openingTime, close: h.closingTime === "24:00" ? "00:00" : h.closingTime, read: h }));
+function toRow(day: number, { open, close, read }: Times): OpeningInterval {
+  const isUnchanged = open === read?.openingTime && close === "00:00" && read.closingTime === "24:00";
+  return { dayOfWeek: day + 1, openingTime: open, closingTime: isUnchanged ? "24:00" : close };
+}
+/** the week as it would be saved */
+const rows = computed(() => [
+  ...week.value.flatMap((times, day) => times.map((t) => toRow(day, t))),
+  ...unreadable.value,
+]);
+const stored = computed(() => data.value ?? []);
+
+/** What is stored now, on all days or on some; the others keep what the person has entered. */
+function show(now: OpeningInterval[], keep: number[] = []) {
+  week.value = WEEKDAYS.map((_, day) => (keep.includes(day + 1) ? week.value[day]! : timesOf(now, day)));
+  unreadable.value = [
+    ...now.filter((h) => !isEditable(h) && !keep.includes(h.dayOfWeek)),
+    ...unreadable.value.filter((h) => keep.includes(h.dayOfWeek)),
+  ];
+}
+/** set by a save, whose week is on the page already */
+let known: OpeningInterval[] | null = null;
+watch(data, (now) => now !== known && show(now ?? []), { immediate: true, flush: "sync" });
+
+const problems = computed(() => problemsOf(rows.value, stored.value));
+const problemsAt = (day: number) =>
+  problems.value.filter((p) => p.days.includes(day + 1) && (isRefused.value || !p.refused));
+/** Beside the button stands the first mistake that is left, and nothing once the last one is gone. */
+watch(problems, (now) => {
+  if (!isRefused.value) return;
+  const problem = now.find((p) => p.refused);
+  isRefused.value = !!problem;
+  saves.set("week", problem ? notSaved(problem.text) : null);
 });
+const notSaved = (reason: string) => ({ kind: "error" as const, message: `Nicht gespeichert. ${reason}` });
+
+const isStored = (row: OpeningInterval) => stored.value.some((h) => isSameRow(h, row));
+function hintAt(day: number, times: Times) {
+  const row = toRow(day, times);
+  const text = closingHint(row, isStored(row));
+  return text ? { text, isUnusual: isUnusual(row, isStored(row)) } : null;
+}
 
 const isOpen = (day: number) => week.value[day]!.length > 0;
 function setOpen(day: number, open: boolean) {
@@ -40,7 +101,9 @@ function setOpen(day: number, open: boolean) {
 }
 function add(day: number) {
   const last = week.value[day]!.at(-1);
-  week.value[day]!.push(last ? { open: last.close, close: "23:00" } : { ...DEFAULT });
+  // after a night, or shortly before 23:00, nobody can guess the second time
+  const goesOn = last && last.open < last.close && last.close < "23:00";
+  week.value[day]!.push(goesOn ? { open: last.close, close: "23:00" } : { open: "", close: "" });
 }
 function remove(day: number, index: number) {
   week.value[day]!.splice(index, 1);
@@ -53,13 +116,27 @@ function copyToWeek(day: number) {
 }
 
 async function save() {
+  const problem = problems.value.find((p) => p.refused);
+  isRefused.value = !!problem;
+  if (problem) return saves.set("week", notSaved(problem.text));
   saving.value = true;
-  const intervals = week.value.flatMap((day, i) =>
-    day.map((h) => ({ dayOfWeek: i + 1, openingTime: h.open, closingTime: h.close })),
-  );
+  const intervals = rows.value;
   const ok = await saves.run(
     "week",
-    () => api("/api/hours", { method: "PUT", body: { intervals } }),
+    async () => {
+      try {
+        await api("/api/hours", { method: "PUT", body: { was: stored.value, intervals } });
+        data.value = known = intervals;
+      } catch (cause) {
+        const current: unknown = cause instanceof FetchError && cause.statusCode === 409 && cause.data?.data?.current;
+        if (Array.isArray(current)) {
+          // what is typed by now counts, not what was sent
+          show(current, changedDays(rows.value, stored.value));
+          data.value = known = current;
+        }
+        throw cause;
+      }
+    },
     "Öffnungszeiten gespeichert",
   );
   saving.value = false;
@@ -167,10 +244,29 @@ await preorders;
                 <Input :id="`auf-${d}-${i}`" v-model="h.open" type="time" required class="w-28 tabular-nums" />
                 <span aria-hidden="true">bis</span>
                 <Label :for="`zu-${d}-${i}`" class="sr-only">{{ WEEKDAYS[d] }} schließt</Label>
-                <Input :id="`zu-${d}-${i}`" v-model="h.close" type="time" required class="w-28 tabular-nums" />
+                <Input
+                  :id="`zu-${d}-${i}`"
+                  v-model="h.close"
+                  type="time"
+                  required
+                  class="w-28 tabular-nums"
+                  :aria-describedby="hintAt(d, h) ? `nacht-${d}-${i}` : undefined"
+                />
                 <Button v-if="times.length > 1" type="button" variant="ghost" size="icon" @click="remove(d, i)">
                   <X aria-hidden="true" /><span class="sr-only">{{ WEEKDAYS[d] }} {{ h.open }} entfernen</span>
                 </Button>
+                <p
+                  v-if="hintAt(d, h)"
+                  :id="`nacht-${d}-${i}`"
+                  class="basis-full text-sm pointer-coarse:text-base"
+                  :class="
+                    hintAt(d, h)!.isUnusual
+                      ? 'rounded-lg border border-warning-border bg-warning px-3 py-2 font-medium text-warning-foreground'
+                      : 'text-muted-foreground'
+                  "
+                >
+                  {{ hintAt(d, h)!.text }}
+                </p>
               </div>
               <div class="flex flex-wrap gap-2">
                 <Button type="button" variant="outline" size="sm" @click="add(d)">
@@ -181,6 +277,24 @@ await preorders;
                 </Button>
               </div>
             </template>
+            <template v-for="(h, i) in unreadable" :key="`fremd-${i}`">
+              <div v-if="h.dayOfWeek === d + 1" class="flex items-center justify-between gap-3">
+                <p class="text-sm pointer-coarse:text-base">
+                  Gespeichert ist auch „{{ h.openingTime }} bis {{ h.closingTime }}“. Diese Zeit lässt sich hier nicht
+                  bearbeiten.
+                </p>
+                <Button type="button" variant="outline" size="sm" @click="unreadable.splice(i, 1)"
+                  >Entfernen<span class="sr-only"> ({{ WEEKDAYS[d] }} {{ h.openingTime }})</span></Button
+                >
+              </div>
+            </template>
+            <p
+              v-for="problem in problemsAt(d)"
+              :key="problem.text"
+              class="text-sm font-medium text-destructive pointer-coarse:text-base"
+            >
+              {{ problem.text }}
+            </p>
           </li>
         </ul>
       </Card>
