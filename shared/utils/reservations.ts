@@ -1,4 +1,4 @@
-import type { RequestState, Reservation, ReservationPhase, ReservationStep } from "../types/backoffice";
+import type { RequestState, Reservation, ReservationDay, ReservationPhase, ReservationStep } from "../types/backoffice";
 
 /** The words of a step, by where the reservation stands. */
 export function stepLabel(step: ReservationStep, phase: ReservationPhase): string {
@@ -32,6 +32,10 @@ export const UNDO: Partial<Record<ReservationStep, ReservationStep>> = {
   free: "resume",
   cancel: "restore",
 };
+
+/** Why nobody can come on this day at all; null = they can, or nobody knows. */
+export const closedAllDay = ({ holiday, hours }: Pick<ReservationDay, "holiday" | "hours">) =>
+  holiday ? "Feiertag oder Urlaub" : hours === "" ? "Ruhetag" : null;
 
 /** Guests who came without a reservation gave no name. */
 export const guestName = ({ name }: Pick<Reservation, "name">) => name || "Ohne Reservierung";

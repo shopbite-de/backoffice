@@ -741,7 +741,7 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
       </div>
 
       <p
-        v-if="data && (data.holiday || !data.hours) && !data.isPast && data.reservations.some((r) => !isFinished(r))"
+        v-if="data && closedAllDay(data) && !data.isPast && data.reservations.some((r) => !isFinished(r))"
         class="flex items-start gap-2 rounded-xl border border-warning-border bg-warning px-3.5 py-2.5 text-base font-medium text-warning-foreground"
       >
         <CalendarOff class="mt-0.5 size-5 shrink-0" aria-hidden="true" />An diesem Tag ist geschlossen, es gibt aber
@@ -834,7 +834,11 @@ const isForm = computed(() => !!panel.value && !["detail", "tableCard"].includes
           <div class="space-y-1">
             <CalendarOff class="mx-auto mb-2 size-8 text-muted-foreground" aria-hidden="true" />
             <p class="text-lg font-semibold">
-              {{ data.holiday ? "Feiertag oder Urlaub, geschlossen" : "An diesem Tag ist geschlossen" }}
+              {{
+                closedAllDay(data)
+                  ? `${closedAllDay(data)}, geschlossen`
+                  : "Die Öffnungszeiten dieses Tages sind gerade nicht bekannt"
+              }}
             </p>
           </div>
         </div>

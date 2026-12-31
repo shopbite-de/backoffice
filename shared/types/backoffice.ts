@@ -286,6 +286,13 @@ export interface PlanView {
   ticks: { at: PlanMinute; label: string }[];
   /** when a new visit can begin: every quarter of an hour that is ahead and within the opening hours */
   slots: { at: PlanMinute; startsAt: string; label: string; clock: string }[];
+  /** when the restaurant is closed, in order: "ab 23:00", "von 14:30 bis 17:00"; none also when nobody knows */
+  closed: ClosedTime[];
+}
+export interface ClosedTime {
+  from: PlanMinute;
+  to: PlanMinute;
+  label: string;
 }
 
 /** The book of one day. All times are ready to show, in the restaurant's time zone. */
@@ -304,12 +311,12 @@ export interface ReservationDay {
   previous: string;
   next: string;
   holiday: boolean;
-  /** "17:00 bis 22:00", empty = closed */
-  hours: string;
+  /** "17:00 bis 22:00", empty = closed all day, null = the plugin does not say */
+  hours: string | null;
   reservations: Reservation[];
   /** the tables of the plan in the restaurant's order; one that is switched off only while it has reservations */
   rooms: { id: string; name: string; tables: DayTable[] }[];
-  /** none = closed and nothing entered */
+  /** none = no opening hours and nothing entered */
   views: PlanView[];
   /** which one matters at this moment, on another day the last */
   view: number;

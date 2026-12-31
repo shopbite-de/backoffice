@@ -100,7 +100,7 @@ const dayNow = (): ReservationDay => ({
       tables: [{ id: "t2", name: "T2", minPeople: 2, maxPeople: 4, active: true, now: null }],
     },
   ],
-  views: [{ label: "Abend", from: at(17), to: at(23), ticks: [], slots: [] }],
+  views: [{ label: "Abend", from: at(17), to: at(23), ticks: [], slots: [], closed: [] }],
   view: 0,
   now: { at: at(17), label: "17:00" },
   requests: requestsAre === "failed" ? null : requests,
