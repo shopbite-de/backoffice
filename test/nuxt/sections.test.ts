@@ -367,6 +367,7 @@ describe("the place of a section", () => {
     expect([selected("c1"), said()]).toEqual(["c", "Geht nicht"]);
   });
 
+  // guard
   it("is where somebody else has put it meanwhile", async () => {
     answers("b", () => (change("b", { parentId: "a" }), refuse()));
     await place("b", "c");
@@ -375,6 +376,7 @@ describe("the place of a section", () => {
 
   it.each([
     ["not stored", ""],
+    // guard
     ["stored all the same", "c"],
   ])("is the real one after a move without an answer: %s", async (_, real) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -419,6 +421,7 @@ describe("the keyboard focus after a move", () => {
 
   it.each<[string, () => Promise<unknown>, string]>([
     ["up", arrow("Penne nach oben"), "Penne nach unten"],
+    // guard
     ["down", arrow("Pizza nach unten"), "Pizza nach unten"],
     ["up to the first place, where that arrow is disabled", arrow("Salat nach oben"), "Salat nach unten"],
     ["down to the last place, where that arrow is disabled", arrow("Salat nach unten"), "Salat nach oben"],
@@ -433,6 +436,7 @@ describe("the keyboard focus after a move", () => {
   });
 
   it.each<[string, () => Promise<unknown>, string]>([
+    // guard
     ["by an arrow", arrow("Salat nach oben"), "Salat nach oben"],
     ["to another section", choose("b", "c"), "ort-b"],
   ])("stays after a refusal: %s", async (_, move, control) => {

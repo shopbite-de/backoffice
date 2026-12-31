@@ -68,7 +68,9 @@ const save = (group: ExtraGroup) =>
     saved(group.id, sent);
     if (fresh.value?.id === group.id) fresh.value = null;
     show({ groups });
-    return `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`;
+    return group.dishCount
+      ? `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`
+      : "Gespeichert. Die Gruppe gilt, sobald ein Gericht sie nutzt.";
   });
 
 // a deleted group keeps its place in the list until its message is gone
@@ -93,8 +95,8 @@ const newName = ref("");
 // The group just created says what to do next at its name, where the focus goes: the create form is out of sight then.
 // It says so until the group is saved, so that the extras do not move while they are ticked.
 const fresh = ref<{ id: string; message: string } | null>(null);
-const create = () =>
-  run("neu", async () => {
+const create = async () => {
+  await run("neu", async () => {
     fresh.value = null;
     const name = newName.value.trim();
     const { id, groups } = await api<{ id: string; groups: ExtraGroup[] }>("/api/extra-groups", {
@@ -115,6 +117,9 @@ const create = () =>
     fresh.value.message = `${name} angelegt. Haken Sie jetzt die Extras an und speichern Sie.`;
     return fresh.value.message;
   });
+  // said at the group: the form must not say it again when the group stops doing so
+  if (fresh.value) saves.set("neu", null);
+};
 
 const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
 </script>

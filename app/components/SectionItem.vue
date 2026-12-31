@@ -56,9 +56,9 @@ const id = (part: string) => `${part}-${props.section.id}`;
     <div class="flex flex-wrap items-center gap-3">
       <div class="flex gap-1">
         <Button
+          :id="id('hoch')"
           variant="outline"
           size="icon"
-          :id="id('hoch')"
           :disabled="first"
           :aria-disabled="busy"
           @click="emit('patch', { move: 'up' }, `${section.name} nach oben verschoben`)"
@@ -66,9 +66,9 @@ const id = (part: string) => `${part}-${props.section.id}`;
           <ArrowUp aria-hidden="true" /><span class="sr-only">{{ section.name }} nach oben</span>
         </Button>
         <Button
+          :id="id('runter')"
           variant="outline"
           size="icon"
-          :id="id('runter')"
           :disabled="last"
           :aria-disabled="busy"
           @click="emit('patch', { move: 'down' }, `${section.name} nach unten verschoben`)"
