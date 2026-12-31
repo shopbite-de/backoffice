@@ -20,16 +20,29 @@ const { drafts, toSend, saved } = useDrafts<SectionDraft>(() =>
 // forms that are open stay so when their section moves to another place
 const open = ref<Record<string, boolean>>({});
 
-// Only one write at a time, and no answer after the page was left: see useDrafts. The buttons are aria-disabled
+// Only one write at a time, and no answer after the page was left: see useDrafts. The controls are aria-disabled
 // meanwhile, never disabled, so that the used one does not lose the keyboard focus.
 const busy = ref(false);
 // a write without an answer must not block the buttons for good
 const TIMEOUT = 30_000;
 let left = false;
 onUnmounted(() => (left = true));
-const show = (list: MenuSectionDetail[]) => {
-  if (!left) sections.value = list;
-};
+/**
+ * Shows the new tree. A section that stands elsewhere now is moved or mounted anew, which drops the keyboard focus: it
+ * goes back to the same control, or to the next one there when that is disabled (first or last) or gone.
+ */
+async function show(list: MenuSectionDetail[]) {
+  if (left) return;
+  const used = document.activeElement?.id ?? "";
+  sections.value = list;
+  await nextTick();
+  const id = used.slice(used.indexOf("-") + 1);
+  const isFree = (element: HTMLElement | null) => !!element && !element.matches(":disabled");
+  [used, `hoch-${id}`, `runter-${id}`, `mehr-${id}`]
+    .map((control) => document.getElementById(control))
+    .find(isFree)
+    ?.focus();
+}
 
 async function write(key: string, url: string, method: string, body: object, message: string, stored = () => {}) {
   if (busy.value) return false;
@@ -43,7 +56,7 @@ async function write(key: string, url: string, method: string, body: object, mes
         throw error;
       });
       stored();
-      show(list);
+      await show(list);
     },
     message,
   );

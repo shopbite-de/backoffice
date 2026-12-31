@@ -27,7 +27,23 @@ const isSub = computed(() => props.section.parentId !== null);
 // a section with sub-sections stays a section (two levels, like the storefront)
 const canMove = computed(() => isSub.value || props.section.children.length === 0);
 
-function moveTo(value: unknown) {
+// What the select shows: the place the section has, or the one asked for while that write runs. A place of its own, so
+// that it goes back after a refusal and the same choice is a change again.
+const here = computed(() => props.section.parentId ?? "");
+const place = ref(here.value);
+watch([here, () => props.busy], () => {
+  if (!props.busy) place.value = here.value;
+});
+
+async function moveTo(value: unknown) {
+  const before = place.value;
+  place.value = String(value);
+  if (props.busy) {
+    // not taken: the select has to see the choice before it can go back
+    await nextTick();
+    place.value = props.busy ? before : here.value;
+    return;
+  }
   const parentId = value === "" ? null : String(value);
   const target = parentId ? props.parents.find((p) => p.id === parentId)?.name : "die Karte";
   emit("patch", { parentId }, `${props.section.name} nach ${target} verschoben`);
@@ -42,6 +58,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
         <Button
           variant="outline"
           size="icon"
+          :id="id('hoch')"
           :disabled="first"
           :aria-disabled="busy"
           @click="emit('patch', { move: 'up' }, `${section.name} nach oben verschoben`)"
@@ -51,6 +68,7 @@ const id = (part: string) => `${part}-${props.section.id}`;
         <Button
           variant="outline"
           size="icon"
+          :id="id('runter')"
           :disabled="last"
           :aria-disabled="busy"
           @click="emit('patch', { move: 'down' }, `${section.name} nach unten verschoben`)"
@@ -85,7 +103,10 @@ const id = (part: string) => `${part}-${props.section.id}`;
     </div>
     <SaveStatus :state="status" />
     <details :open="open" @toggle="open = ($event.target as HTMLDetailsElement).open">
-      <summary class="min-h-8 pointer-coarse:min-h-11 cursor-pointer py-2 text-sm text-muted-foreground">
+      <summary
+        :id="id('mehr')"
+        class="min-h-8 pointer-coarse:min-h-11 cursor-pointer py-2 text-sm text-muted-foreground"
+      >
         Bearbeiten<span class="sr-only"> ({{ section.name }}: Name, Ort, Google)</span>
       </summary>
       <form class="mt-2 grid gap-4" @submit.prevent="emit('save')">
@@ -97,9 +118,9 @@ const id = (part: string) => `${part}-${props.section.id}`;
           <Label :for="id('ort')">Gehört zu</Label>
           <NativeSelect
             :id="id('ort')"
-            class="w-full"
-            :disabled="busy"
-            :model-value="section.parentId ?? ''"
+            class="w-full has-[select[aria-disabled=true]]:pointer-events-none has-[select[aria-disabled=true]]:opacity-50"
+            :aria-disabled="busy"
+            :model-value="place"
             @update:model-value="moveTo"
           >
             <option value="">Karte (eigener Abschnitt)</option>

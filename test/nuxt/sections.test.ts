@@ -77,6 +77,8 @@ async function tap(label: string) {
 }
 const hide = async (id: string) => (await app.get(`#sichtbar-${id}`).trigger("click"), settle());
 const place = async (id: string, parent: string) => (await app.get(`#ort-${id}`).setValue(parent), settle());
+const selected = (id: string) => app.get<HTMLSelectElement>(`#ort-${id}`).element.value;
+const said = () => app.find("main [role=alert]").exists() && app.get("main [role=alert]").text();
 const writes = () => server.sent.map(({ path, body }) => [path.replace(`${PATH}/`, ""), body]);
 const refuse = () =>
   new Response(JSON.stringify({ statusMessage: "Geht nicht" }), {
@@ -325,13 +327,139 @@ it("one write at a time, so that no late answer brings an old tree, and the focu
   await hide("b");
   await app.get("#neu").setValue("Mittagstisch");
   await tap("Anlegen");
-  expect(app.get("#ort-b").attributes("disabled")).toBeDefined();
+  await place("b", "c");
+  expect(selected("b")).toBe("");
   expect(writes()).toEqual([["c", { move: "up" }]]);
   expect(document.activeElement!.textContent).toBe("Nudeln nach oben");
   await answer();
   expect(app.get<HTMLInputElement>("#neu").element.value).toBe("Mittagstisch");
   await tap("Speichern Salat");
   expect(names()).toEqual(["Pizza", "Nudeln", "Spaghetti", "Penne", "Salat groß"]);
+});
+
+describe("the place of a section", () => {
+  const parentOf = (id: string) => stored.find((r) => r.id === id)!.parentId;
+  /** The server does nothing and gives this answer. */
+  const answers = (id: string, answer: () => unknown) => (server.data[`${PATH}/${id}`] = answer);
+  const works = (id: string) => answers(id, () => (patch(id, server.sent.at(-1)!.body as Patch), tree()));
+
+  it.each<[string, () => unknown, string]>([
+    ["is refused", refuse, "Geht nicht"],
+    ["fails on the way", () => new TypeError("Failed to fetch"), ""],
+  ])("shows where it really is after a move that %s, and the same choice can be made again", async (_, no, reason) => {
+    answers("b", no);
+    await place("b", "c");
+    expect(selected("b")).toBe("");
+    expect(said()).toContain(reason);
+    works("b");
+    await place("b", "c");
+    expect(writes()).toEqual([
+      ["b", { parentId: "c" }],
+      ["b", { parentId: "c" }],
+    ]);
+    expect([parentOf("b"), selected("b"), said()]).toEqual(["c", "c", false]);
+  });
+
+  it("goes back for a sub-section too, also when the sections cannot be read again", async () => {
+    answers("c1", refuse);
+    server.data[PATH] = refuse;
+    await place("c1", "");
+    expect([selected("c1"), said()]).toEqual(["c", "Geht nicht"]);
+  });
+
+  it("is where somebody else has put it meanwhile", async () => {
+    answers("b", () => (change("b", { parentId: "a" }), refuse()));
+    await place("b", "c");
+    expect([selected("b"), said()]).toEqual(["a", "Geht nicht"]);
+  });
+
+  it.each([
+    ["not stored", ""],
+    ["stored all the same", "c"],
+  ])("is the real one after a move without an answer: %s", async (_, real) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      if (!real) answers("b", tree);
+      server.hold.set(`${PATH}/b`, new Promise(() => {}));
+      await place("b", "c");
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+    server.hold.clear();
+    expect(selected("b")).toBe(real);
+    expect(said()).toBeTruthy();
+    works("b");
+    await place("b", real ? "" : "c");
+    expect(parentOf("b")).toBe(real ? null : "c");
+  });
+
+  it("is the chosen one while a late answer is on its way, and another choice does not count until then", async () => {
+    answers("b", refuse);
+    const answer = late(`${PATH}/b`);
+    await place("b", "c");
+    await place("b", "a");
+    await place("c1", "a");
+    expect([selected("b"), selected("c1")]).toEqual(["c", "c"]);
+    expect(writes()).toEqual([["b", { parentId: "c" }]]);
+    await answer();
+    expect([selected("b"), selected("c1"), said()]).toEqual(["", "c", "Geht nicht"]);
+  });
+});
+
+describe("the keyboard focus after a move", () => {
+  const focused = () => document.activeElement!.id || document.activeElement!.textContent;
+  const focus = (id: string) => app.get<HTMLElement>(`#${id}`).element.focus();
+  const arrow = (label: string) => async () => {
+    (button(label).element as HTMLElement).focus();
+    await tap(label);
+  };
+  const choose = (id: string, parent: string) => async () => (focus(`ort-${id}`), await place(id, parent));
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    ["up", arrow("Penne nach oben"), "Penne nach unten"],
+    ["down", arrow("Pizza nach unten"), "Pizza nach unten"],
+    ["up to the first place, where that arrow is disabled", arrow("Salat nach oben"), "Salat nach unten"],
+    ["down to the last place, where that arrow is disabled", arrow("Salat nach unten"), "Salat nach oben"],
+    ["into another section", choose("b", "c"), "ort-b"],
+    ["out of its section", choose("c1", ""), "ort-c1"],
+  ])("stays: %s", async (_, move, control) => {
+    await move();
+    expect(said()).toBe(false);
+    const element = document.activeElement!;
+    expect(element.matches(":disabled")).toBe(false);
+    expect([element.id, element.textContent]).toContain(control);
+  });
+
+  it.each<[string, () => Promise<unknown>, string]>([
+    ["by an arrow", arrow("Salat nach oben"), "Salat nach oben"],
+    ["to another section", choose("b", "c"), "ort-b"],
+  ])("stays after a refusal: %s", async (_, move, control) => {
+    server.data[`${PATH}/b`] = refuse;
+    const answer = late(`${PATH}/b`);
+    await move();
+    // a browser takes the focus from a disabled control, jsdom does not
+    expect(document.activeElement!.matches(":disabled")).toBe(false);
+    await answer();
+    expect(said()).toBe("Geht nicht");
+    expect([document.activeElement!.id, document.activeElement!.textContent]).toContain(control);
+  });
+
+  it("is on the arrow back when a refused one got disabled, because the sections were changed elsewhere", async () => {
+    server.data[`${PATH}/b`] = () => (patch("b", { move: "up" }), refuse());
+    await arrow("Salat nach oben")();
+    expect(document.activeElement!.textContent).toBe("Salat nach unten");
+  });
+
+  // guard
+  it("is not taken from where the person has gone meanwhile", async () => {
+    const answer = late(`${PATH}/b`);
+    await choose("b", "c")();
+    focus("neu");
+    await answer();
+    expect(focused()).toBe("neu");
+  });
 });
 
 it("an answer that comes after the page was left and opened again does not bring its old tree", async () => {
