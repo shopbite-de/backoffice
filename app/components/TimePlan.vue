@@ -107,6 +107,8 @@ const slotOf = (gap: Gap): PlanSlot => {
   return at ?? stopsOf(gap)[0]!;
 };
 const plan = useTemplateRef<HTMLElement>("plan");
+/** The gap in which the arrow keys go on from time to time: its closed times were said when it was entered. */
+const stepped = ref<string | null>(null);
 async function go(item: RowItem | undefined, slot?: PlanSlot) {
   if (!item) return;
   active.value = item.key;
@@ -126,7 +128,10 @@ function onKey(event: KeyboardEvent, table: DayTable, item: RowItem) {
     if (item.kind === "gap") {
       const stops = stopsOf(item);
       const next = stops[stops.findIndex((s) => s.at >= at) + step];
-      if (next) return void go(item, next);
+      if (next) {
+        stepped.value = item.key;
+        return void go(item, next);
+      }
     }
     const next = items[i + step];
     const stops = next?.kind === "gap" ? stopsOf(next) : [];
@@ -217,7 +222,7 @@ const spoken = (bar: Bar, table: DayTable) => {
 const spokenGap = (gap: Gap) =>
   [
     `Frei ab ${gap.slots[0]!.label}`,
-    closedWords(gap, props.view.closed),
+    stepped.value !== gap.key && closedWords(gap, props.view.closed),
     `neue Reservierung um ${slotOf(gap).label} Uhr`,
   ]
     .filter(Boolean)
@@ -269,7 +274,7 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
     </p>
     <div
       ref="scroller"
-      class="flex min-h-0 flex-1 scroll-pt-10 scroll-pl-24 overflow-auto overscroll-contain lg:scroll-pl-28"
+      class="@container flex min-h-0 flex-1 scroll-pt-10 scroll-pl-24 overflow-auto overscroll-contain lg:scroll-pl-28"
       :style="style"
       @scroll.passive="readScroll"
     >
@@ -331,20 +336,23 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
         </div>
 
         <template v-for="(room, r) in rooms" :key="room.id">
-          <div class="flex h-7 shrink-0 items-center gap-4 border-b bg-muted text-muted-foreground">
-            <h3 class="sticky left-0 min-w-0 truncate pl-3 text-sm font-semibold" :title="room.name">
-              {{ room.name }}
-            </h3>
-            <ul
-              v-if="legend && r === 0"
-              aria-label="Farben"
-              class="sticky right-0 ml-auto flex pr-3 text-[0.8125rem]"
-              :class="meanings.length > 4 ? 'gap-2.5' : 'gap-3.5'"
-            >
-              <li v-for="[name, look] in meanings" :key="name" class="flex items-center gap-1.5 whitespace-nowrap">
-                <span class="size-3.5 rounded-[3px] border" :class="look" />{{ name }}
-              </li>
-            </ul>
+          <div class="h-7 shrink-0 border-b bg-muted text-muted-foreground">
+            <!-- as wide as what is seen of the plan: a long name is cut, it never makes the plan wider -->
+            <div class="sticky left-0 flex h-full w-[100cqw] items-center gap-4 px-3">
+              <h3 class="min-w-0 truncate text-sm font-semibold" :title="room.name">
+                {{ room.name }}
+              </h3>
+              <ul
+                v-if="legend && r === 0"
+                aria-label="Farben"
+                class="ml-auto flex shrink-0 text-[0.8125rem]"
+                :class="meanings.length > 4 ? 'gap-2.5' : 'gap-3.5'"
+              >
+                <li v-for="[name, look] in meanings" :key="name" class="flex items-center gap-1.5 whitespace-nowrap">
+                  <span class="size-3.5 rounded-[3px] border" :class="look" />{{ name }}
+                </li>
+              </ul>
+            </div>
           </div>
           <div
             v-for="{ table, items } in room.rows"
@@ -404,6 +412,7 @@ watch([() => props.preview?.tableIds.join(), () => props.preview?.from, () => pr
                     :data-key="item.key"
                     :tabindex="item.key === activeKey ? 0 : -1"
                     @focus="active = item.key"
+                    @blur="stepped = null"
                     @keydown="onKey($event, table, item)"
                     @pointermove="hover($event, item)"
                     @click="create($event, table, item)"

@@ -15,6 +15,7 @@ import type {
   RoomPlan,
   WalkInTables,
 } from "../../shared/types/backoffice";
+import { signIn } from "../../app/utils/timePlan";
 import { flush, loggedIn, server } from "./server";
 
 /* The reservation book as the staff uses it: late and lost answers, two people at once, and what is typed meanwhile. */
@@ -474,6 +475,72 @@ describe("the plan", () => {
       expect(plan().querySelector("p.sr-only")!.textContent.trim()).toBe(`Geschlossen: ${why}`);
       expect(plan().querySelector("div[aria-hidden=true]")!.textContent).toContain(`Geschlossen: ${why}`);
       expect(words(places("T2")[0]!)).toContain("Anna Muster");
+    });
+
+    it("are said when the arrow keys enter a gap, not at every step in it", async () => {
+      withClosed(CLOSED, [reservation({ from: at(19), to: at(20) })]);
+      await open(Tag);
+      places("T2")[2]!.focus();
+      await settle();
+      const entered = "Frei ab 20:00, geschlossen ab 22:00 Uhr, neue Reservierung um 20:00 Uhr";
+      const now = () => words(document.activeElement!);
+      expect(now()).toBe(entered);
+      await key("ArrowRight");
+      expect(now()).toBe("Frei ab 20:00, neue Reservierung um 20:30 Uhr");
+      await key("ArrowLeft");
+      expect(now()).toBe("Frei ab 20:00, neue Reservierung um 20:00 Uhr");
+      await key("ArrowLeft");
+      expect(now()).toContain("Anna Muster");
+      await key("ArrowRight");
+      expect(now()).toBe(entered);
+    });
+
+    it.each<[string, Partial<Reservation>[], boolean, string]>([
+      ["three", [{}], false, "reserviert Gäste sind da überfällig"],
+      ["four", [{}], true, "reserviert Gäste sind da überfällig geschlossen"],
+      ["with a request", [{ phase: "asked" }], true, "reserviert Anfrage sind da überfällig geschlossen"],
+      [
+        "with guests who stay longer",
+        [{ phase: "over", stays: at(22) }],
+        true,
+        "reserviert sind da länger überfällig geschlossen",
+      ],
+      [
+        "all six",
+        [{ phase: "asked" }, { phase: "over", stays: at(22), tables: [{ id: "t3", name: "T3", room: "Gastraum" }] }],
+        true,
+        "reserviert Anfrage sind da länger überfällig zu",
+      ],
+      [
+        "five while it is open",
+        [{ phase: "asked" }, { phase: "over", stays: at(22), tables: [{ id: "t3", name: "T3", room: "Gastraum" }] }],
+        false,
+        "reserviert Anfrage sind da bleiben länger überfällig",
+      ],
+    ])("the legend has short words when it is long: %s", async (_name, list, isClosed, expected) => {
+      withClosed(
+        isClosed ? CLOSED : [],
+        list.map((change, i) => reservation({ id: String(i).repeat(32), ...change })),
+      );
+      await open(Tag);
+      const names = [...plan().querySelectorAll("[aria-label=Farben] li")].map((li) => li.textContent.trim());
+      expect(names.join(" ")).toBe(expected);
+    });
+
+    it.each<[string, number | null, [number, number] | null]>([
+      ["without now", null, [100, 200]],
+      ["now is far away", 60, [100, 200]],
+      ["now is just before it", 95, [105, 200]],
+      ["now is early in it", 130, [140, 200]],
+      ["now is late in it", 170, [100, 160]],
+      ["now is just behind it", 205, [100, 195]],
+      ["now is far behind it", 210, [100, 200]],
+    ])("the word stands beside the label of now: %s", (_name, now, expected) => {
+      const sign = signIn({ from: 100, to: 200 }, now, 10);
+      expect(sign && [sign.from, sign.to]).toEqual(expected);
+    });
+    it("the word is left out when the label of now covers the whole time", () => {
+      expect(signIn({ from: 100, to: 115 }, 107, 10)).toBeNull();
     });
 
     it("follow the hours that a colleague has changed", async () => {

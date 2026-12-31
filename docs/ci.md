@@ -35,7 +35,7 @@ Im Backoffice steht das Logo klein über dem Namen des Restaurants: Das Restaura
 | `--seated` / `--seated-line` | `#e2f4e8` / `#2c8a51` | Balken und Karten im Zeitplan: Gäste sind da, dazu immer ein Wort oder Symbol | Text 9,5:1, Rahmen 4,3:1 |
 | `--seated-foreground` | `#166534` | Schrift auf `--seated` („Zusagen“ in der Liste der Anfragen) | 6,2:1 |
 | `--late` / `--late-line` / `--late-foreground` | `#fde4e2` / `#c8322b` / `#9f1f19` | Balken und Karten im Zeitplan: überfällig, dazu immer ein Wort oder Symbol | Text 9,0:1, Rahmen 5,3:1, Schrift 6,5:1 |
-| `--closed-line` | `#e2e2e2` | Streifen im Zeitplan: geschlossen, dazu immer das Wort über den Uhrzeiten und in der Legende | bewusst leise, Text darauf 8,4:1 |
+| `--closed-line` | `#e2e2e2` | Streifen im Zeitplan: geschlossen, dazu das Wort in der Legende (neben einem Formular gibt es keine) und über den Uhrzeiten, wo die Zeit etwa 24 px breit oder breiter ist | bewusst leise, Text darauf 8,4:1 |
 | `--segment` / `--segment-on` / `--chip-line` | `#ececec` / `#ffffff` / `#cfcfcf` | Umschalter und Auswahlknöpfe (`SegmentedChoice`, `chip`) | Text auf Umschalter 5,7:1 |
 
 Grautöne sind neutral (kein Blau- oder Braunstich), wie `neutral` in der Homepage.
