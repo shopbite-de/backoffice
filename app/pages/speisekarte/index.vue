@@ -54,7 +54,7 @@ const allDishes = computed(() =>
 const missing = computed(() => allDishes.value.filter((d) => d.onMenu && !d.allergensChecked).length);
 const dishCount = (s: MenuSection) => s.dishes.length + s.subsections.reduce((n, sub) => n + sub.dishes.length, 0);
 
-// sections fold away so a long menu (La Fattoria: 29 sections, 140 dishes) stays scannable; a search opens all
+// sections fold away so a long menu (e.g. 29 sections, 140 dishes) stays scannable; a search opens all
 const collapsed = ref(new Set<string>());
 const isOpen = (id: string) => filtering.value || !collapsed.value.has(id);
 function toggle(id: string) {

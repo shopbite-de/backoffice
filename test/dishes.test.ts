@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as labels from "../shared/utils/labels";
-import fixture from "./fixtures/lafattoria.json";
+import fixture from "./fixtures/menu.json";
 
 /*
- * The dish translation against real data of Pizzeria La Fattoria
- * (test/fixtures/lafattoria.json, read from a local copy of its public menu).
+ * The dish translation against the data of a real menu
+ * (test/fixtures/menu.json, read from a local copy of a public menu).
  * Nitro auto-imports are stubbed: adminSearch answers from the fixture,
  * adminApi records the sync operations.
  */

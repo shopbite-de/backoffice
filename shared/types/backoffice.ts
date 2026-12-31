@@ -500,7 +500,7 @@ export interface ExtraProduct {
 }
 
 /**
- * One list of extras, kept once and used at many dishes (La Fattoria: "Pizza Extras" at every
+ * One list of extras, kept once and used at many dishes (e.g. "Pizza Extras" at every
  * pizza). In Shopware a product stream, linked to each dish by a "productStream" cross-selling.
  */
 export interface ExtraGroup {

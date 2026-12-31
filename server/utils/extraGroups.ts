@@ -5,7 +5,7 @@ import type { ExtraGroup, ExtraProduct } from "#shared/types/backoffice";
 
 /**
  * Extras groups are Shopware product streams that dishes use as a "productStream" cross-selling
- * (La Fattoria: "Pizza Extras" at every pizza). The backoffice edits streams whose only condition
+ * (e.g. "Pizza Extras" at every pizza). The backoffice edits streams whose only condition
  * is "Produkt ist eins von" (equalsAny on the product id, as the Shopware Administration writes
  * it); other conditions stay read-only. Streams of dynamic categories are not extras.
  */

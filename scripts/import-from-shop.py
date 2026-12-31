@@ -4,7 +4,7 @@
 #
 # --source is the shop's Shopware (Store API), --key the store-api access key from the storefront's
 # HTML, --source-menu its menu category. Target default: the local instance from
-# scripts/compose.lafattoria.yaml on :8100.
+# scripts/compose.real-menu.yaml on :8100.
 #
 # Reads ONLY the public Store API of the source (no credentials, nothing is written there).
 # Copies the sections under the menu category (with sub-sections), dishes, variants, extras
