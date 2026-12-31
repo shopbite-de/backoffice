@@ -298,6 +298,89 @@ it("follows the clock when it is set forward and back", async () => {
   expect(await title("2026-10-24T17:00:00+02:00")).toBe("Geschlossen, öffnet 18:00 Uhr");
 });
 
+const EVERY_DAY = [1, 2, 3, 4, 5, 6, 7];
+describe.each([
+  ["one row", EVERY_DAY.map((dayOfWeek) => ({ dayOfWeek, openingTime: "18:00", closingTime: "02:00" }))],
+  [
+    "two rows",
+    EVERY_DAY.flatMap((dayOfWeek) => [
+      { dayOfWeek, openingTime: "00:00", closingTime: "02:00" },
+      { dayOfWeek, openingTime: "18:00", closingTime: "24:00" },
+    ]),
+  ],
+])("a night from 18:00 to 02:00 in %s", (_name, night) => {
+  beforeEach(() => (hours = night));
+  const OPEN = ["Shop ist offen", "Gäste können online bestellen."];
+  const TOO_LATE = ["Shop ist offen", "Kurz vor Schluss: Gäste können für heute nicht mehr bestellen."];
+  const CLOSED = ["Geschlossen, öffnet 18:00 Uhr", LATER];
+  const SAT = "2026-11-21";
+  const SUN = "2026-11-22";
+
+  // Saturday the 21st to Sunday the 22nd
+  it.each([
+    ["shortly before midnight", `${SAT}T23:50:00+01:00`, null, OPEN],
+    ["after midnight", `${SUN}T00:30:00+01:00`, null, OPEN],
+    ["closing", `${SUN}T02:00:59+01:00`, null, OPEN],
+    ["after closing", `${SUN}T02:01:00+01:00`, null, CLOSED],
+    ["a holiday on the evening before", `${SUN}T00:30:00+01:00`, SAT, CLOSED],
+    ["during that holiday", `${SAT}T20:00:00+01:00`, SAT, [`${HOLIDAY} morgen um 18:00 Uhr`, NO_ORDERS]],
+    ["a holiday on the day itself, before midnight", `${SAT}T23:50:00+01:00`, SUN, OPEN],
+    ["the same after midnight", `${SUN}T00:30:00+01:00`, SUN, [`${HOLIDAY} morgen um 18:00 Uhr`, NO_ORDERS]],
+    // 02:00 is skipped
+    ["the clock is set forward, closing", "2027-03-28T03:00:59+02:00", null, OPEN],
+    ["the clock is set forward, closed", "2027-03-28T03:01:00+02:00", null, CLOSED],
+    ["the night after it, closing", "2027-03-29T02:00:59+02:00", null, OPEN],
+    ["the night after it, closed", "2027-03-29T02:01:00+02:00", null, CLOSED],
+    // 02:00 comes twice, and the second one counts
+    ["the clock is set back, closing", "2027-10-31T02:00:59+01:00", null, OPEN],
+    ["the clock is set back, closed", "2027-10-31T02:01:00+01:00", null, CLOSED],
+    ["the night after that, closed", "2027-11-01T02:01:00+01:00", null, CLOSED],
+  ])("%s", async (_when, time, holiday, [title, hint]) => {
+    holidays = holiday ? closedFor(holiday) : [];
+    expect(await cardAt(time)).toEqual({ title, hint });
+  });
+
+  const isSaturdays = ({ dayOfWeek, openingTime }: (typeof night)[number]) =>
+    dayOfWeek === (openingTime === "00:00" ? SUNDAY : SATURDAY);
+
+  // for a pickup 15 minutes before the end
+  it.each([
+    ["an ordinary night", `${SUN}T01:45:59+01:00`],
+    ["the clock is set forward", "2027-03-28T01:45:59+01:00"],
+    ["the clock is set back", "2027-10-31T02:45:59+02:00"],
+  ])("the last order: %s", async (_when, last) => {
+    hours = night.filter(isSaturdays);
+    expect(await cardAt(last)).toEqual({ title: OPEN[0], hint: OPEN[1] });
+    expect(await cardAt(new Date(Date.parse(last) + 1000).toISOString())).toEqual({
+      title: TOO_LATE[0],
+      hint: TOO_LATE[1],
+    });
+  });
+
+  it("a day with nothing but its end is a closing day", async () => {
+    hours = night.filter(isSaturdays);
+    expect((await cardAt(`${SUN}T00:30:00+01:00`)).title).toBe("Shop ist offen");
+    expect((await cardAt(`${SUN}T12:00:00+01:00`)).title).toBe(
+      "Heute geschlossen (Ruhetag), öffnet Samstag, 28.11. um 18:00 Uhr",
+    );
+  });
+
+  it("a pause that ends at midnight gives way to the rest of it", async () => {
+    Object.assign(plugin, { orderingOpen: false, orderingPausedUntil: `${SUN}T00:00:00+01:00` });
+    expect((await cardAt(`${SAT}T20:00:00+01:00`)).hint).toBe(`${NO_ORDERS} Danach öffnet der Shop von selbst.`);
+    holidays = closedFor(SUN);
+    expect((await cardAt(`${SAT}T20:00:00+01:00`)).hint).toContain("Nächste Öffnung: Montag, 23.11. um 18:00 Uhr.");
+  });
+});
+
+it("leaves out hours that are skipped when the clock is set forward", async () => {
+  hours = [{ dayOfWeek: SUNDAY, openingTime: "02:00", closingTime: "03:00" }];
+  expect((await cardAt("2027-03-28T04:00:00+02:00")).title).toBe(
+    "Heute geschlossen (Ruhetag), öffnet Sonntag, 04.04. um 02:00 Uhr",
+  );
+  expect((await cardAt("2027-04-04T02:30:00+02:00")).title).toBe("Shop ist offen");
+});
+
 it("is never open without any opening hours", async () => {
   hours = [];
   expect(await cardAt("2026-11-20T19:00:00+01:00")).toEqual({

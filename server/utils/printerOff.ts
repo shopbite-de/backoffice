@@ -16,7 +16,8 @@ import type { SalesChannel } from "./salesChannel";
  * | ------------------------------------------------------------- | --------------------------------- |
  * | serves at the print time, also in a service of the day before | when that service began           |
  * | had a service on that day already, a lunch                    | when that one began               |
- * | the same, but from 00:00: the end of the night before         | does not count, the next one does |
+ * | the same, but from 00:00                                      | does not count, the next one does |
+ * | would serve then, in a night that began on a holiday          | does not count, the next one does |
  * | serves later on that day                                      | at the first opening              |
  * | closing day, holiday, or only a night that is over            | not at all: the kitchen counts    |
  *

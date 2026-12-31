@@ -430,6 +430,36 @@ describe("an order that is not finished when the day changes", () => {
       "2027-07-03T05:00:00+02:00",
     ],
     [
+      "enters it as two rows, and the next day is a holiday",
+      [
+        [5, "17:00", "24:00"],
+        [6, "00:00", "03:00"],
+      ],
+      ["2027-07-03"],
+      summer,
+      "2027-07-03T05:00:00+02:00",
+    ],
+    [
+      "enters it as two rows, the second to 15:00",
+      [
+        [5, "17:00", "24:00"],
+        [6, "00:00", "15:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T12:00:00+02:00",
+    ],
+    [
+      "enters it as two rows, the first to 23:59",
+      [
+        [5, "17:00", "23:59"],
+        [6, "00:00", "03:00"],
+      ],
+      [],
+      summer,
+      "2027-07-03T05:00:00+02:00",
+    ],
+    [
       "closes before a night of its own",
       [
         [5, "11:00", "22:00"],
@@ -449,6 +479,8 @@ describe("an order that is not finished when the day changes", () => {
     ["closes at 01:30, summer time begins", daily("17:00", "01:30"), [], "2027-03-27", "2027-03-28T04:30:00+02:00"],
     ["closes at 22:00, winter time begins", daily("17:00", "22:00"), [], "2027-10-30", "2027-10-31T02:00:00+02:00"],
     ["closes at 01:30, winter time begins", daily("17:00", "01:30"), [], "2027-10-30", "2027-10-31T02:30:00+01:00"],
+    // the second 02:30
+    ["closes at 02:30, winter time begins", daily("17:00", "02:30"), [], "2027-10-30", "2027-10-31T04:30:00+01:00"],
     ["does not say its hours, winter time begins", null, [], "2027-10-30", "2027-10-31T06:00:00+01:00"],
   ])("goes at the limit of its service: the shop %s", async (_name, list, holidays, day, limit) => {
     hours(list, holidays);
@@ -786,6 +818,18 @@ describe("a receipt that is due before the printer is switched on", () => {
       EVENING,
       [...daily("17:00", "24:00"), ...daily("00:00", "02:00")],
       [],
+      30,
+      "2027-01-02T17:10:00+01:00",
+    ],
+    [
+      "a night to 08:00 in two rows, closed for the holiday it began on",
+      EVENING,
+      [
+        [5, "22:00", "24:00"],
+        [6, "00:00", "08:00"],
+        [6, "17:00", "22:00"],
+      ],
+      ["2027-01-01"],
       30,
       "2027-01-02T17:10:00+01:00",
     ],

@@ -225,6 +225,14 @@ describe("orders that are placed already", () => {
     expect((await read()).orders).toEqual([{ ahead: 2, day: "Sa., 2. Januar", count: 1 }]);
   });
 
+  it("one in the hour that comes twice belongs to the evening before, both times", async () => {
+    await at("2027-10-27T12:00:00+02:00");
+    hours(daily("18:00", "02:30"));
+    order("2027-10-31T02:15:00+02:00");
+    order("2027-10-31T02:15:00+01:00");
+    expect((await read()).orders).toEqual([{ ahead: 3, day: "So., 31. Oktober", count: 2 }]);
+  });
+
   it("one on a day around the clock belongs to that day, also after an evening up to 24:00", async () => {
     hours([
       [5, "18:00", "24:00"],
