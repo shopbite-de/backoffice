@@ -356,6 +356,7 @@ describe("what the page says after a write", () => {
   const texts = {
     created: "Nudel Extras angelegt. Haken Sie jetzt die Extras an und speichern Sie.",
     saved: "Gespeichert, gilt sofort an 2 Gerichten",
+    unused: "Gespeichert. Die Gruppe gilt, sobald ein Gericht sie nutzt.",
     deleted: "Leer gelöscht",
   };
   const saveA = async () => (await type("a", "Pizza groß"), await tap("a", "Speichern"));
@@ -394,10 +395,27 @@ describe("what the page says after a write", () => {
       expect(card("neu1")!.text()).toContain(texts.created);
       server.data[`${PATH}/neu1`] = () => change("neu1", { productIds: ["Mais"] });
       await tap("neu1", "Speichern");
-      expect(status()).toEqual(["Gespeichert, gilt sofort an 0 Gerichten"]);
+      expect(status()).toEqual([texts.unused]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a new group that is saved at once: what to do next is said nowhere any more", async () => {
+    await create("Nudel Extras");
+    server.data[`${PATH}/neu1`] = () => change("neu1", { productIds: ["Mais"] });
+    await tick("neu1", "Mais");
+    await tap("neu1", "Speichern");
+    await settle();
+    expect(app.get("main").text()).not.toContain("angelegt");
+    expect(status()).toHaveLength(1);
+  });
+
+  it("saving a group that no dish uses: when it will count", async () => {
+    await type("c", "Voll");
+    await tap("c", "Speichern");
+    await settle();
+    expect(status()).toEqual([texts.unused]);
   });
 
   it("a deleted group leaves its message at its place, and goes with it", async () => {
