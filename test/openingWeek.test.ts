@@ -171,6 +171,6 @@ describe("two people", () => {
   it("a page from before the update is asked to load again", async () => {
     const { status, json } = await call("PUT", "/api/hours", { branch: NORD, body: { intervals: [] } });
     expect(status).toBe(400);
-    expect(json.statusMessage).toBe("Diese Seite ist nicht mehr aktuell. Bitte neu laden.");
+    expect(json.statusMessage).toBe("Nicht gespeichert, das Backoffice wurde aktualisiert. Bitte die Seite neu laden.");
   });
 });

@@ -90,6 +90,20 @@ function hintAt(day: number, times: Times) {
   return text ? { text, isUnusual: isUnusual(row, isStored(row)) } : null;
 }
 
+/** The row somebody types in: on the way to 23:00 it closes at 02:00, which a screen reader must not hear. */
+const typing = ref<string | null>(null);
+const heard = ref("");
+function type(day: number, i: number) {
+  typing.value = `${day}-${i}`;
+  heard.value = "";
+}
+function typed(day: number, times: Times) {
+  if (!typing.value) return;
+  typing.value = null;
+  const hint = hintAt(day, times);
+  if (hint) heard.value = `${WEEKDAYS[day]} ${hint.text}`;
+}
+
 const isOpen = (day: number) => week.value[day]!.length > 0;
 function setOpen(day: number, open: boolean) {
   if (open) {
@@ -107,6 +121,13 @@ function add(day: number) {
 }
 function remove(day: number, index: number) {
   week.value[day]!.splice(index, 1);
+}
+async function removeUnreadable(index: number) {
+  const [{ dayOfWeek }] = unreadable.value.splice(index, 1) as [OpeningInterval];
+  await nextTick();
+  // the next one there, else what is left of the day
+  const next = document.querySelector<HTMLElement>(`[data-unreadable="${dayOfWeek - 1}"]`);
+  (next ?? document.getElementById(`offen-${dayOfWeek - 1}`))?.focus();
 }
 // one day typed, the rest of the week copied; closed days stay closed
 function copyToWeek(day: number) {
@@ -239,7 +260,13 @@ await preorders;
               </div>
             </div>
             <template v-if="isOpen(d)">
-              <div v-for="(h, i) in times" :key="i" class="flex flex-wrap items-center gap-2">
+              <div
+                v-for="(h, i) in times"
+                :key="i"
+                class="flex flex-wrap items-center gap-2"
+                @input="type(d, i)"
+                @focusout="typed(d, h)"
+              >
                 <Label :for="`auf-${d}-${i}`" class="sr-only">{{ WEEKDAYS[d] }} öffnet</Label>
                 <Input :id="`auf-${d}-${i}`" v-model="h.open" type="time" required class="w-28 tabular-nums" />
                 <span aria-hidden="true">bis</span>
@@ -250,22 +277,22 @@ await preorders;
                   type="time"
                   required
                   class="w-28 tabular-nums"
-                  :aria-describedby="hintAt(d, h) ? `nacht-${d}-${i}` : undefined"
+                  :aria-describedby="hintAt(d, h) && typing !== `${d}-${i}` ? `nacht-${d}-${i}` : undefined"
                 />
                 <Button v-if="times.length > 1" type="button" variant="ghost" size="icon" @click="remove(d, i)">
                   <X aria-hidden="true" /><span class="sr-only">{{ WEEKDAYS[d] }} {{ h.open }} entfernen</span>
                 </Button>
+                <!-- always there, so that nothing below moves while somebody types -->
                 <p
-                  v-if="hintAt(d, h)"
                   :id="`nacht-${d}-${i}`"
-                  class="basis-full text-sm pointer-coarse:text-base"
+                  class="min-h-lh basis-full text-sm pointer-coarse:text-base"
                   :class="
-                    hintAt(d, h)!.isUnusual
-                      ? 'rounded-lg border border-warning-border bg-warning px-3 py-2 font-medium text-warning-foreground'
+                    hintAt(d, h)?.isUnusual
+                      ? 'rounded bg-warning font-medium text-warning-foreground'
                       : 'text-muted-foreground'
                   "
                 >
-                  {{ hintAt(d, h)!.text }}
+                  {{ hintAt(d, h)?.text }}
                 </p>
               </div>
               <div class="flex flex-wrap gap-2">
@@ -283,7 +310,7 @@ await preorders;
                   Gespeichert ist auch „{{ h.openingTime }} bis {{ h.closingTime }}“. Diese Zeit lässt sich hier nicht
                   bearbeiten.
                 </p>
-                <Button type="button" variant="outline" size="sm" @click="unreadable.splice(i, 1)"
+                <Button type="button" variant="outline" size="sm" :data-unreadable="d" @click="removeUnreadable(i)"
                   >Entfernen<span class="sr-only"> ({{ WEEKDAYS[d] }} {{ h.openingTime }})</span></Button
                 >
               </div>
@@ -298,6 +325,7 @@ await preorders;
           </li>
         </ul>
       </Card>
+      <p role="status" class="sr-only">{{ heard }}</p>
       <div class="flex flex-wrap items-center gap-3">
         <Button type="submit" size="lg" class="w-full sm:w-auto" :disabled="saving || !data"
           >Öffnungszeiten speichern</Button
