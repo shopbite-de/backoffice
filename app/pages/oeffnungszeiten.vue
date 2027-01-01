@@ -136,7 +136,26 @@ function copyToWeek(day: number) {
   saves.set("week", { kind: "saved", message: `Zeiten von ${WEEKDAYS[day]} auf alle offenen Tage übernommen` });
 }
 
+// a save without an answer must not block the button for good
+const TIMEOUT = 30_000;
+let left = false;
+onUnmounted(() => (left = true));
+/**
+ * What a save does with the week is in shared/utils/openingWeek.ts. The button is aria-disabled while a save runs,
+ * never disabled, so that it keeps the keyboard focus: a click and Enter in a field still come here. Without a week
+ * nothing can be saved, that one is disabled.
+ *
+ * event                            | the week                                        | the focus
+ * ---------------------------------|-------------------------------------------------|-------------------------------
+ * a second save while one runs     | nothing is sent                                 | stays
+ * stored                           | stays as typed, also what was typed meanwhile   | stays
+ * 409, somebody else has saved     | their days; the own entry stays                 | stays, or on the button when
+ *                                  |                                                 |   they removed the field
+ * refused, lost, no answer in 30 s | stays as typed and can be saved again           | stays
+ * any, after the page was left     | shows nothing                                   | is not taken
+ */
 async function save() {
+  if (saving.value || !data.value) return;
   const problem = problems.value.find((p) => p.refused);
   isRefused.value = !!problem;
   if (problem) return saves.set("week", notSaved(problem.text));
@@ -146,15 +165,19 @@ async function save() {
     "week",
     async () => {
       try {
-        await api("/api/hours", { method: "PUT", body: { was: stored.value, intervals } });
-        data.value = known = intervals;
+        await api("/api/hours", { method: "PUT", body: { was: stored.value, intervals }, timeout: TIMEOUT });
+        if (!left) data.value = known = intervals;
       } catch (cause) {
         const current: unknown = cause instanceof FetchError && cause.statusCode === 409 && cause.data?.data?.current;
-        if (Array.isArray(current)) {
-          // what is typed by now counts, not what was sent
-          show(current, changedDays(rows.value, stored.value));
-          data.value = known = current;
-        }
+        if (Array.isArray(current) && !left)
+          await keepFocus(
+            () => {
+              // what is typed by now counts, not what was sent
+              show(current, changedDays(rows.value, stored.value));
+              data.value = known = current;
+            },
+            () => document.getElementById("speichern"),
+          );
         throw cause;
       }
     },
@@ -327,7 +350,13 @@ await preorders;
       </Card>
       <p role="status" class="sr-only">{{ heard }}</p>
       <div class="flex flex-wrap items-center gap-3">
-        <Button type="submit" size="lg" class="w-full sm:w-auto" :disabled="saving || !data"
+        <Button
+          id="speichern"
+          type="submit"
+          size="lg"
+          class="w-full sm:w-auto"
+          :disabled="!data"
+          :aria-disabled="saving"
           >Öffnungszeiten speichern</Button
         >
         <SaveStatus :state="saves.state('week')" />

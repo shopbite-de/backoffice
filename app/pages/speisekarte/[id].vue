@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronDown, Plus, X } from "@lucide/vue";
-import { useEventListener } from "@vueuse/core";
+import { until, useEventListener } from "@vueuse/core";
 import type { DishDetail, DishFormOptions, DishInput } from "#shared/types/backoffice";
 
 definePageMeta({ capability: "menu" });
@@ -39,7 +39,9 @@ const toNumber = (s: string) => {
 const loaded = ref("");
 const editState = (f: unknown, price: string, m: unknown, sur: unknown) => JSON.stringify([f, price, m, sur]);
 
-watchEffect(() => {
+/** typed while an own save was on its way: the form stays, it is compared with what was stored */
+let goesOn = false;
+const show = () => {
   if (!dish.value) return;
   const { id: _id, number: _number, taxRate: _tax, ...input } = structuredClone(toRaw(dish.value));
   const price = toMoney(input.price);
@@ -51,14 +53,15 @@ watchEffect(() => {
   };
   const sur = input.variants.map((g) => g.options.map((o) => toMoney(o.surcharge)));
   loaded.value = editState(input, price, m, sur);
+  if (goesOn) return;
   form.value = input;
   priceText.value = price;
   measures.value = m;
   surcharges.value = sur;
-});
-const dirty = computed(
-  () => !!form.value && editState(form.value, priceText.value, measures.value, surcharges.value) !== loaded.value,
-);
+};
+watch(dish, show, { immediate: true, flush: "sync" });
+const typed = () => editState(form.value, priceText.value, measures.value, surcharges.value);
+const dirty = computed(() => !!form.value && typed() !== loaded.value);
 
 // unsaved changes are never lost silently: ask before leaving the page or closing the tab
 const leaveTo = ref<string | null>(null);
@@ -75,7 +78,13 @@ useEventListener(window, "beforeunload", (event) => {
 });
 async function leave(saveFirst: boolean) {
   const to = leaveTo.value;
-  if (!to || (saveFirst && !(await save()))) return;
+  if (!to) return;
+  if (saveFirst) {
+    // one on its way does not hold what was typed since
+    await until(saving).toBe(false);
+    if (dirty.value) await save();
+    if (dirty.value || left) return;
+  }
   leaving = true;
   await navigateTo(to);
 }
@@ -103,13 +112,32 @@ function toggle(list: string[], value: string, on: boolean) {
   if (!on && i >= 0) list.splice(i, 1);
 }
 
-/** true when saved; the result shows in the save bar */
-async function save(): Promise<boolean> {
-  if (!form.value) return false;
+// a save without an answer must not block the button for good
+const TIMEOUT = 30_000;
+let left = false;
+onUnmounted(() => (left = true));
+/**
+ * The result shows in the save bar. The button is aria-disabled while a save runs, never disabled, so that it keeps the
+ * keyboard focus: a click and Enter in a field still come here.
+ *
+ * event                            | the form                                        | the focus
+ * ---------------------------------|-------------------------------------------------|-------------------------------
+ * a second save while one runs     | nothing is sent                                 | stays
+ * stored                           | as stored                                       | stays; a field that came anew or
+ *                                  |                                                 |   went: the one with its id now,
+ *                                  |                                                 |   else the button
+ * stored, something typed meanwhile| stays as typed, unsaved                         | stays
+ * refused, lost, no answer in 30 s | stays as typed, unsaved, and can be saved       | stays
+ * "Speichern" on leaving the page  | waits for the save that runs, then saves what   | on the page that opens
+ *                                  |   is unsaved; leaves only when nothing is       |
+ * any, after the page was left     | shows nothing                                   | is not taken
+ */
+async function save() {
+  if (!form.value || saving.value) return;
   const price = toNumber(priceText.value);
   if (!price || price <= 0) {
     saves.set("dish", { kind: "error", message: "Bitte einen Preis wie 8,50 eingeben." });
-    return false;
+    return;
   }
   const body: DishInput = {
     ...form.value,
@@ -132,11 +160,20 @@ async function save(): Promise<boolean> {
     extras: form.value.extras.filter((e) => e.name.trim()),
   };
   saving.value = true;
-  const ok = await saves.run("dish", async () => {
-    dish.value = await api<DishDetail>(`/api/dishes/${id}`, { method: "PUT", body });
+  const sent = typed();
+  await saves.run("dish", async () => {
+    const stored = await api<DishDetail>(`/api/dishes/${id}`, { method: "PUT", body, timeout: TIMEOUT });
+    if (left) return;
+    await keepFocus(
+      () => {
+        goesOn = typed() !== sent;
+        dish.value = stored;
+        goesOn = false;
+      },
+      () => document.getElementById("speichern"),
+    );
   });
   saving.value = false;
-  return ok;
 }
 
 const variantCount = computed(
@@ -535,7 +572,9 @@ const diet = computed({
       class="fixed inset-x-0 bottom-[var(--nav-bottom)] border-t bg-card/95 px-4 py-3 backdrop-blur md:left-64 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
       <div class="mx-auto flex max-w-4xl flex-wrap items-center gap-x-4 gap-y-2 md:px-4">
-        <Button type="submit" size="lg" class="w-full sm:w-auto" :disabled="saving">Speichern</Button>
+        <Button id="speichern" type="submit" size="lg" class="w-full sm:w-auto" :aria-disabled="saving"
+          >Speichern</Button
+        >
         <p v-if="dirty && saves.state('dish')?.kind !== 'saving'" class="text-sm font-medium pointer-coarse:text-base">
           Ungespeicherte Änderungen
         </p>

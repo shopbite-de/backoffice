@@ -221,9 +221,12 @@ describe("what is typed while the save of the same group is on its way stays", (
     const answer = late(`${PATH}/a`);
     await tap("a", "Speichern");
     for (const other of [button("b", "Speichern"), button("c", "Gruppe löschen")])
-      expect(other.attributes("disabled")).toBeDefined();
+      expect(other.attributes("aria-disabled")).toBe("true");
+    await tap("b", "Speichern");
+    await tap("c", "Gruppe löschen");
+    expect(server.sent).toHaveLength(1);
     await answer();
-    expect(button("b", "Speichern").attributes("disabled")).toBeUndefined();
+    expect(button("b", "Speichern").attributes("aria-disabled")).toBe("false");
     expect(name("b")).toBe("Salat groß");
   });
 });
@@ -302,7 +305,7 @@ describe("a write that gets no answer", () => {
     try {
       server.hold.set(path, new Promise(() => {}));
       await write();
-      expect(createButton().attributes("disabled")).toBeDefined();
+      expect(createButton().attributes("aria-disabled")).toBe("true");
       server.data[PATH] = () => ({ groups: stored.nord, candidates });
       const reads = () => server.calls.filter((c) => c.startsWith(`GET ${PATH}`)).length;
       const before = reads();
@@ -321,16 +324,19 @@ describe("a write that gets no answer", () => {
   it("a save gives the buttons back and keeps every draft", async () => {
     await type("a", "Pizza groß");
     await type("b", "Salat groß");
-    await giveUp(`${PATH}/a`, () => tap("a", "Speichern"));
+    const stores = server.data[`${PATH}/a`]!;
+    server.data[`${PATH}/a`] = () => undefined;
+    expect(await giveUp(`${PATH}/a`, () => tap("a", "Speichern"))).toBe(1);
+    server.data[`${PATH}/a`] = stores;
     expect(app.find("main [role=alert]").exists()).toBe(true);
     for (const id of ["a", "b"]) {
-      expect(button(id, "Speichern").attributes("disabled")).toBeUndefined();
+      expect(button(id, "Speichern").attributes("aria-disabled")).toBe("false");
       expect(unsaved(id)).toBe(true);
     }
     expect([name("a"), name("b")]).toEqual(["Pizza groß", "Salat groß"]);
     await tap("b", "Speichern");
     expect(unsaved("b")).toBe(false);
-    expect(createButton().attributes("disabled")).toBeUndefined();
+    expect(createButton().attributes("aria-disabled")).toBe("false");
   });
 
   it("a create that was stored all the same shows the group, and the typed name and every draft stay", async () => {
@@ -340,7 +346,7 @@ describe("a write that gets no answer", () => {
       expect.stringContaining("Nudel Extras"),
     );
     expect(app.get<HTMLInputElement>("#neu").element.value).toBe("Nudel Extras");
-    expect(createButton().attributes("disabled")).toBeUndefined();
+    expect(createButton().attributes("aria-disabled")).toBe("false");
     expect(name("b")).toBe("Salat groß");
     expect(unsaved("b")).toBe(true);
   });
@@ -452,8 +458,8 @@ describe("what the page says after a write", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       server.hold.set(path, new Promise(() => {}));
-      // a group that was deleted all the same: see "deleting a group"
-      if (path === `${PATH}/c`) server.data[path] = () => undefined;
+      // one that was stored all the same: see "saving a group" and "deleting a group"
+      if (path !== PATH) server.data[path] = () => undefined;
       await write();
       setTimeout(() => server.hold.delete(path), 29_999);
       await vi.advanceTimersByTimeAsync(30_000);
@@ -698,6 +704,225 @@ describe("deleting a group", () => {
     expect(app.get("main").text()).toContain("Leer");
     expect(reads()).toBe(before);
     expect(focused()).toBe(had);
+  });
+});
+
+/*
+ * The tables at "Speichern" and at `create` in extras.vue, with something unsaved in "b" too. A browser takes the focus
+ * from a disabled control, jsdom does not, so that is asked as well. "guard": worked before.
+ */
+describe("the keyboard", () => {
+  const error = (status: number, statusMessage: string, data?: unknown) =>
+    new Response(JSON.stringify({ statusMessage, data }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const lost = () => new TypeError("Failed to fetch");
+  const FAILED = "Das hat nicht geklappt";
+  const SAVED = "Gespeichert. Die Gruppe gilt, sobald ein Gericht sie nutzt.";
+  const saves = (answer: () => unknown) => (server.data[`${PATH}/a`] = answer);
+  const store = () => {
+    const { name, productIds } = server.sent.at(-1)!.body as { name: string; productIds: string[] };
+    return change("a", { name: name.trim(), productIds });
+  };
+  const reads = () => server.calls.filter((c) => c.startsWith(`GET ${PATH}`)).length;
+  const said = () =>
+    app
+      .findAll("main [role=status], main [role=alert]")
+      .map((s) => s.text())
+      .filter(Boolean);
+  const focused = () => {
+    expect(document.activeElement!.matches(":disabled")).toBe(false);
+    return document.activeElement as HTMLElement;
+  };
+  const isUnavailable = (element: HTMLElement) => element.getAttribute("aria-disabled") === "true";
+  /** Enter on a button, or in a field: a browser presses the button of the form then, unless that is disabled. */
+  async function enter(element: HTMLElement) {
+    element.focus();
+    (element.closest("form")!.querySelector("[type=submit]") as HTMLElement).click();
+    await settle();
+  }
+
+  describe("saves a group", () => {
+    const saveA = () => button("a", "Speichern").element as HTMLElement;
+    beforeEach(async () => {
+      await type("a", "Pizza groß");
+      await type("b", "Salat groß");
+    });
+
+    describe.each(["button", "field"])("with Enter on the %s", (place) => {
+      it.each<[string, () => unknown, number, string, boolean]>([
+        ["stored", () => store(), 0, SAVED, false],
+        ["the answer is lost, but it was stored", () => (store(), lost()), 1, SAVED, false],
+        ["the answer is lost and nothing was stored", lost, 1, FAILED, true],
+        ["refused", () => error(422, "Geht nicht"), 1, "Geht nicht", true],
+      ])("%s: the focus stays, a second Enter sends nothing", async (_, answer, again, text, isUnsaved) => {
+        const used = place === "button" ? saveA() : app.get<HTMLElement>("#name-a").element;
+        saves(answer);
+        change("c", { name: "Von woanders" });
+        const before = reads();
+        const release = late(`${PATH}/a`);
+        await enter(used);
+        expect(focused()).toBe(used);
+        expect(isUnavailable(saveA())).toBe(true);
+        await enter(used);
+        expect(server.sent).toHaveLength(1);
+        await release();
+        await settle();
+        expect(focused()).toBe(used);
+        expect(said()).toEqual([text]);
+        expect(reads() - before).toBe(again);
+        expect([name("a"), unsaved("a"), isUnavailable(saveA())]).toEqual(["Pizza groß", isUnsaved, !isUnsaved]);
+        expect([name("b"), unsaved("b")]).toEqual(["Salat groß", true]);
+        expect(name("c")).toBe("Von woanders");
+      });
+    });
+
+    it("the answer is lost and the list cannot be read: both are said", async () => {
+      saves(lost);
+      server.data[PATH] = () => error(422, "Kaputt");
+      await enter(saveA());
+      expect(said()).toEqual([
+        `${FAILED}. Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.`,
+      ]);
+      expect(focused()).toBe(saveA());
+      expect([unsaved("a"), isUnavailable(saveA())]).toEqual([true, false]);
+    });
+
+    it("no answer comes in time: the list is asked, and what was stored is shown as saved", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        saves(() => store());
+        server.hold.set(`${PATH}/a`, new Promise(() => {}));
+        await enter(saveA());
+        await vi.advanceTimersByTimeAsync(30_000);
+        await settle();
+        expect(said()).toEqual([SAVED]);
+        expect(unsaved("a")).toBe(false);
+        expect(focused()).toBe(saveA());
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("the answer is lost, but it was stored: what was typed meanwhile stays, also the old name", async () => {
+      saves(() => (store(), lost()));
+      const release = late(`${PATH}/a`);
+      await enter(saveA());
+      await type("a", "Pizza Extras");
+      await release();
+      await settle();
+      expect(said()).toEqual([SAVED]);
+      expect([name("a"), unsaved("a")]).toEqual(["Pizza Extras", true]);
+    });
+
+    it("the new name has another place in the list: the focus moves along", async () => {
+      saves(() => {
+        const [a, ...others] = store();
+        return (stored.nord = [...others, a!]);
+      });
+      await enter(saveA());
+      expect(app.findAll("main form input[id^=name]").map((i) => i.element.id)).toEqual(["name-b", "name-c", "name-a"]);
+      expect(focused()).toBe(saveA());
+    });
+
+    it("the group is gone by now: said at its place, with the focus", async () => {
+      saves(() => (drop("a"), error(404, "Extras-Gruppe nicht gefunden")));
+      await enter(saveA());
+      const text = "Nicht gespeichert. Die Gruppe Pizza Extras gibt es nicht mehr.";
+      expect(said()).toEqual([text]);
+      expect(focused()).toBe(app.findAll("main [data-slot=card]")[0]!.element);
+      expect(focused().textContent.trim()).toBe(text);
+      app.get<HTMLElement>("#neu").element.focus();
+      await settle();
+      // an error stays
+      expect(said()).toEqual([text]);
+      expect([name("b"), unsaved("b")]).toEqual(["Salat groß", true]);
+    });
+
+    it("the group has rules of its own by now: the focus is on its first button", async () => {
+      saves(() => (change("a", { editable: false }), error(409, "Geht nicht")));
+      await enter(saveA());
+      expect(focused()).toBe(app.findAll("main [data-slot=card]")[0]!.get("button").element);
+    });
+
+    it("nothing is changed: the button can have the focus, says that it is unavailable, and sends nothing", async () => {
+      const save = button("c", "Speichern").element as HTMLElement;
+      expect(isUnavailable(save)).toBe(true);
+      await enter(save);
+      expect(focused()).toBe(save);
+      expect(server.sent).toEqual([]);
+      expect(said()).toEqual([]);
+    });
+
+    // guard
+    it("another branch is active: only that is said, and the list is not asked", async () => {
+      saves(() => error(412, "Andere Filiale aktiv", { branch: { id: "sued", name: "Süd" } }));
+      const before = reads();
+      await enter(saveA());
+      expect(said().at(-1)).toBe("Andere Filiale aktiv");
+      expect(reads()).toBe(before);
+    });
+
+    // guard
+    it("the page was left meanwhile: a lost answer asks and says nothing", async () => {
+      saves(lost);
+      const release = late(`${PATH}/a`);
+      await enter(saveA());
+      await useRouter().push("/speisekarte/abschnitte");
+      await settle();
+      const before = reads();
+      await release();
+      await settle();
+      expect(reads()).toBe(before);
+      expect(said()).toEqual([]);
+    });
+  });
+
+  describe("creates a group", () => {
+    const createButton = () => app.get("#neu").element.closest("form")!.querySelector("button")!;
+    const field = () => app.get<HTMLInputElement>("#neu").element;
+    beforeEach(() => app.get("#neu").setValue("Nudel Extras"));
+
+    it.each<[string, () => unknown, string]>([
+      ["refused", () => error(422, "Geht nicht"), "Geht nicht"],
+      ["the answer is lost", lost, FAILED],
+    ])("%s: the focus stays, a second Enter sends nothing", async (_, answer, text) => {
+      const read = server.data[PATH]!;
+      server.data[PATH] = (branch) => (server.calls.at(-1)!.startsWith("GET") ? read(branch) : answer());
+      const release = late(PATH);
+      await enter(createButton());
+      expect(focused()).toBe(createButton());
+      expect(isUnavailable(createButton())).toBe(true);
+      await enter(createButton());
+      expect(server.sent).toHaveLength(1);
+      await release();
+      await settle();
+      expect(said()).toEqual([text]);
+      expect(focused()).toBe(createButton());
+      expect(field().value).toBe("Nudel Extras");
+    });
+
+    it("the next name that is typed meanwhile stays, and the focus with it", async () => {
+      const release = late(PATH);
+      await enter(field());
+      await app.get("#neu").setValue("Salat Extras 2");
+      await release();
+      await settle();
+      expect(field().value).toBe("Salat Extras 2");
+      expect(focused()).toBe(field());
+      expect(said()).toEqual(["Nudel Extras angelegt. Haken Sie jetzt die Extras an und speichern Sie."]);
+    });
+
+    it("the focus is not taken from where the person has gone meanwhile", async () => {
+      const release = late(PATH);
+      await enter(createButton());
+      app.get<HTMLElement>("#name-b").element.focus();
+      await release();
+      await settle();
+      expect(focused().id).toBe("name-b");
+      expect(field().value).toBe("");
+    });
   });
 });
 
