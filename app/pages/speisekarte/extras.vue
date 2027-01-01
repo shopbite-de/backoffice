@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeft, ChevronDown } from "@lucide/vue";
 import type { ExtraGroup, ExtraGroupList, ExtraProduct } from "#shared/types/backoffice";
+import type { SaveState } from "~/composables/useSaveState";
 
 definePageMeta({ capability: "menu" });
 useHead({ title: "Extras-Gruppen" });
@@ -43,9 +44,9 @@ function toggle(list: string[], value: string, on: boolean) {
   if (!on && i >= 0) list.splice(i, 1);
 }
 
-async function run(key: string, action: () => Promise<string>) {
+async function run(key: string, action: () => Promise<string | SaveState>) {
   busy.value = key;
-  await saves.run(key, action, (message) => message);
+  await saves.run(key, action, (said) => said);
   busy.value = null;
 }
 
@@ -73,23 +74,76 @@ const save = (group: ExtraGroup) =>
       : "Gespeichert. Die Gruppe gilt, sobald ein Gericht sie nutzt.";
   });
 
-// a deleted group keeps its place in the list until its message is gone
-const gone = shallowRef<{ group: ExtraGroup; at: number } | null>(null);
+/**
+ * "Gruppe löschen". What is unsaved in other groups stays in every row (the table at `useDrafts`).
+ *
+ * answer to the delete           | list read again   | the group                 | what is said
+ * -------------------------------|-------------------|---------------------------|---------------------------------
+ * deleted, also late             | -                 | goes, message at its place| "... gelöscht"
+ * failed, lost, or 404 because   | without the group | the same                  | the same
+ *   it is gone already           | with the group    | stays, can be deleted     | why it failed
+ *                                | cannot be read    | stays, can be deleted     | why, and that the list is old
+ * another branch is active       | no                | stays                     | that (useSaveState)
+ * any, after the page was left   | no                | the page shows nothing and takes no focus
+ *
+ * The focus, when it was in the group: on the message while there is one (with the keyboard it stays until the focus
+ * goes on, and 4 s longer), else where it was, or on the group's first button when that control is gone.
+ */
+const gone = shallowRef<{ group: ExtraGroup; at: number; held?: boolean } | null>(null);
+const deleted = (group: ExtraGroup): SaveState => ({ kind: "saved", message: `${group.name} gelöscht` });
 const shown = computed(() => {
   const groups = [...(data.value?.groups ?? [])];
-  if (gone.value && saves.state(gone.value.group.id)) groups.splice(gone.value.at, 0, gone.value.group);
+  if (gone.value && (gone.value.held || saves.state(gone.value.group.id)))
+    groups.splice(gone.value.at, 0, gone.value.group);
   return groups;
 });
-const remove = (group: ExtraGroup) =>
-  run(group.id, async () => {
+async function remove(group: ExtraGroup) {
+  // the button is not disabled during its own delete, so that it keeps the focus
+  if (busy.value) return;
+  await run(group.id, async () => {
     const at = data.value!.groups.findIndex(({ id }) => id === group.id);
-    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE", timeout: TIMEOUT });
-    gone.value = { group, at };
-    show({ groups });
-    // screen readers announce a change in a status region, not one that comes with its text
-    await nextTick();
-    return `${group.name} gelöscht`;
+    let failure: unknown;
+    const list = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE", timeout: TIMEOUT }).then(
+      (groups) => ({ groups }),
+      (error) => {
+        if (left || otherBranch(error) || error instanceof BranchSwitching) throw error;
+        failure = error;
+        return api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).catch(() => null);
+      },
+    );
+    if (!list) {
+      const why = errorMessage(failure).replace(/\.$/, "");
+      return {
+        kind: "error",
+        message: `${why}. Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.`,
+      };
+    }
+    const isGone = !failure || !list.groups.some(({ id }) => id === group.id);
+    if (!left) await showAfterDelete(group, list, isGone ? at : null);
+    if (!isGone) throw failure;
+    return deleted(group);
   });
+}
+/** `at`: the place of the group that is gone. Its message comes after this, as a change that screen readers announce. */
+async function showAfterDelete(group: ExtraGroup, list: Partial<ExtraGroupList>, at: number | null) {
+  const card = document.getElementById(`gruppe-${group.id}`);
+  const used = document.activeElement as HTMLElement | null;
+  const wasHere = card?.contains(used);
+  if (at !== null) gone.value = { group, at };
+  show(list);
+  await nextTick();
+  if (!card || !wasHere) return;
+  if (at === null) return (used!.isConnected ? used : card.querySelector("button"))!.focus();
+  card.focus();
+  // the focus of a mouse or a finger is not shown, it does not keep the message
+  gone.value = { group, at, held: card.matches(":focus-visible") };
+}
+function letGo() {
+  // another window has the focus: it comes back here
+  if (!gone.value?.held || document.activeElement?.id === `gruppe-${gone.value.group.id}`) return;
+  saves.set(gone.value.group.id, deleted(gone.value.group));
+  gone.value = { ...gone.value, held: false };
+}
 
 const newName = ref("");
 // The group just created says what to do next at its name, where the focus goes: the create form is out of sight then.
@@ -141,9 +195,15 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
       Noch keine Extras-Gruppen. Legen Sie unten die erste an, z. B. „Pizza Extras“, und haken Sie die Extras an.
     </p>
 
-    <Card v-for="group in shown" :key="group.id">
+    <Card
+      v-for="group in shown"
+      :id="`gruppe-${group.id}`"
+      :key="group.id"
+      :tabindex="group.id === gone?.group.id ? -1 : undefined"
+      @focusout="letGo"
+    >
       <CardContent v-if="group.id === gone?.group.id">
-        <SaveStatus :state="saves.state(group.id)" />
+        <SaveStatus :state="saves.state(group.id) ?? deleted(group)" />
       </CardContent>
       <CardContent v-else class="space-y-4">
         <button
@@ -198,7 +258,14 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
             </fieldset>
             <div class="flex flex-wrap items-center gap-2">
               <Button type="submit" :disabled="!changed(group) || !!busy">Speichern</Button>
-              <Button v-if="!group.dishCount" type="button" variant="outline" :disabled="!!busy" @click="remove(group)">
+              <Button
+                v-if="!group.dishCount"
+                type="button"
+                variant="outline"
+                :disabled="!!busy && busy !== group.id"
+                :aria-disabled="busy === group.id"
+                @click="remove(group)"
+              >
                 Gruppe löschen
               </Button>
               <span v-if="changed(group)" class="text-sm text-muted-foreground">Nicht gespeichert</span>
