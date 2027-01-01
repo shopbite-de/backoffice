@@ -10,7 +10,7 @@
  *   (order, visibility, place), or was read |                      |
  * own save stored                           | what was stored      | typed since the tap: stays
  * own save failed, or its answer is lost    | stays                | stays
- * own delete failed, or its answer is lost  | the list is read again: one of the rows above and below
+ * own delete (extras groups only)           | the table at `gone` in pages/speisekarte/extras.vue
  * entry gone, or not in `stored` any more   | draft goes           | draft goes, nobody can save it
  * another branch                            | new page (app.vue), no draft moves on
  *
