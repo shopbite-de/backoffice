@@ -452,6 +452,8 @@ describe("what the page says after a write", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       server.hold.set(path, new Promise(() => {}));
+      // a group that was deleted all the same: see "deleting a group"
+      if (path === `${PATH}/c`) server.data[path] = () => undefined;
       await write();
       setTimeout(() => server.hold.delete(path), 29_999);
       await vi.advanceTimersByTimeAsync(30_000);
@@ -461,6 +463,214 @@ describe("what the page says after a write", () => {
     }
     expect(status()).toEqual([]);
     expect(alerts()).toHaveLength(1);
+  });
+});
+
+/*
+ * The table at "Gruppe löschen" in extras.vue, with something unsaved in the groups "a" and "b" and the focus on the
+ * button. "guard": worked before that table was written.
+ */
+describe("deleting a group", () => {
+  const error = (status: number, statusMessage: string, data?: unknown) =>
+    new Response(JSON.stringify({ statusMessage, data }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const notFound = () => error(404, "Extras-Gruppe nicht gefunden");
+  const lost = () => new TypeError("Failed to fetch");
+  const readsAre = (answer: () => unknown) => (server.data[PATH] = answer);
+  const list = () => ({ groups: stored.nord, candidates });
+  const deletes = (answer: () => unknown) => (server.data[`${PATH}/c`] = answer);
+  const reads = () => server.calls.filter((c) => c.startsWith(`GET ${PATH}`)).length;
+  const said = (role: "status" | "alert") =>
+    app
+      .findAll(`main [role=${role}]`)
+      .map((s) => s.text())
+      .filter(Boolean);
+  const focused = () => document.activeElement as HTMLElement;
+  /** Taps "Gruppe löschen" at "c" as the keyboard does. */
+  async function remove() {
+    button("c", "Gruppe löschen").element.focus();
+    await tap("c", "Gruppe löschen");
+    await settle();
+  }
+  const DELETED = "Leer gelöscht";
+  const FAILED = "Das hat nicht geklappt";
+  const OLD = "Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.";
+
+  beforeEach(async () => {
+    stored.nord!.push(group("d", "Weitere"));
+    await refreshNuxtData();
+    await settle();
+    await app.findAll("main button[aria-expanded]").at(-1)!.trigger("click");
+    await type("a", "Pizza groß");
+    await type("b", "Salat groß");
+    await tick("b", "Mais");
+  });
+  const expectDrafts = () => {
+    expect([name("a"), name("b"), ticks("b")]).toEqual(["Pizza groß", "Salat groß", "Käse, Mais"]);
+    expect([unsaved("a"), unsaved("b")]).toEqual([true, true]);
+  };
+
+  it.each<[string, () => unknown, number]>([
+    ["deleted", () => drop("c"), 0],
+    ["the answer is lost, but it was stored", () => (drop("c"), lost()), 1],
+    ["deleted, but the server could not read the list for the answer", () => (drop("c"), error(422, "Kaputt")), 1],
+    ["it was gone already (404)", () => (drop("c"), notFound()), 1],
+  ])("%s: shown as deleted, the focus at its place", async (_, answer, again) => {
+    deletes(answer);
+    const before = reads();
+    // what the focus finds: the message comes after it, so that it is read out once, as a change
+    const found: string[] = [];
+    const note = () => found.push(focused().textContent.trim());
+    document.addEventListener("focusin", note);
+    await remove();
+    document.removeEventListener("focusin", note);
+    expect([said("status"), said("alert")]).toEqual([[DELETED], []]);
+    expect(reads() - before).toBe(again);
+    expect(focused().textContent.trim()).toBe(DELETED);
+    expect(found.at(-1)).toBe("Speichert…");
+    expect(app.findAll("main [data-slot=card]")[2]!.element).toBe(focused());
+    expectDrafts();
+  });
+
+  it.each<[string, () => unknown, string]>([
+    ["the answer is lost and nothing was stored", lost, FAILED],
+    ["refused", () => error(422, "Geht nicht"), "Geht nicht"],
+  ])("%s: the group stays with the error and can be deleted again", async (_, answer, why) => {
+    deletes(answer);
+    const before = reads();
+    change("d", { name: "Von woanders" });
+    await remove();
+    expect([said("status"), said("alert")]).toEqual([[], [why]]);
+    expect(reads() - before).toBe(1);
+    expect(name("d")).toBe("Von woanders");
+    expect(focused()).toBe(button("c", "Gruppe löschen").element);
+    expectDrafts();
+    deletes(() => drop("c"));
+    await remove();
+    expect([said("status"), said("alert")]).toEqual([[DELETED], []]);
+    expectDrafts();
+  });
+
+  it("the answer is lost and the list cannot be read: both are said, and the next try finds the group gone", async () => {
+    deletes(() => (drop("c"), lost()));
+    readsAre(() => error(422, "Kaputt"));
+    await remove();
+    expect([said("status"), said("alert")]).toEqual([[], [`${FAILED}. ${OLD}`]]);
+    expect(focused()).toBe(button("c", "Gruppe löschen").element);
+    expectDrafts();
+    deletes(notFound);
+    readsAre(list);
+    await remove();
+    expect([said("status"), said("alert")]).toEqual([[DELETED], []]);
+    expectDrafts();
+  });
+
+  it("no answer comes in time: the list is asked, and a group that is gone is shown as deleted", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      server.hold.set(`${PATH}/c`, new Promise(() => {}));
+      await remove();
+      expect(said("status")).toEqual(["Speichert…"]);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle();
+      expect([said("status"), said("alert")]).toEqual([[DELETED], []]);
+      expectDrafts();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a dish uses it by now: the error stays and the focus is at the group, whose button is gone", async () => {
+    deletes(() => (change("c", { dishCount: 1 }), error(409, "Die Gruppe ist noch an 1 Gericht")));
+    await remove();
+    expect(said("alert")).toEqual(["Die Gruppe ist noch an 1 Gericht"]);
+    expect(button("c", "Gruppe löschen")).toBeUndefined();
+    expect(focused()).toBe(card("c")!.get("button").element);
+    expectDrafts();
+  });
+
+  it("the focus stays on the button while the answer is late, and a second tap sends nothing", async () => {
+    const answer = late(`${PATH}/c`);
+    await remove();
+    expect(button("c", "Gruppe löschen").attributes("disabled")).toBeUndefined();
+    await tap("c", "Gruppe löschen");
+    expect(server.sent).toHaveLength(1);
+    await answer();
+    await settle();
+    expect(said("status")).toEqual([DELETED]);
+  });
+
+  // guard
+  it("the focus is not taken from where the person has gone meanwhile", async () => {
+    const answer = late(`${PATH}/c`);
+    await remove();
+    app.get<HTMLElement>("#neu").element.focus();
+    await answer();
+    await settle();
+    expect(said("status")).toEqual([DELETED]);
+    expect(focused().id).toBe("neu");
+  });
+
+  it("the message stays while the keyboard is on it, and goes 4 s after that", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await remove();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(focused().textContent.trim()).toBe(DELETED);
+      app.get<HTMLElement>("#neu").element.focus();
+      await vi.advanceTimersByTimeAsync(3_900);
+      expect(said("status")).toEqual([DELETED]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(said("status")).toEqual([]);
+      expect(focused().id).toBe("neu");
+      expectDrafts();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // guard
+  it("another branch is active: only that is said, and the list is not asked", async () => {
+    deletes(() => error(412, "Andere Filiale aktiv", { branch: { id: "sued", name: "Süd" } }));
+    const before = reads();
+    await remove();
+    // after the question of the layout
+    expect(said("alert").at(-1)).toBe("Andere Filiale aktiv");
+    expect(reads()).toBe(before);
+  });
+
+  it.each<[string, () => unknown]>([
+    // guard
+    ["deleted", () => drop("c")],
+    // guard
+    ["lost", lost],
+  ])("the page was left and opened again meanwhile: nothing is shown or asked (%s)", async (_, happens) => {
+    const go = async (path: string) => (await useRouter().push(path), await settle(), await settle());
+    let answer = () => {};
+    const waiting = new Promise<void>((resolve) => (answer = resolve));
+    deletes(() => undefined);
+    server.hold.set(
+      `${PATH}/c`,
+      waiting.then(() => {
+        const result = happens();
+        if (result instanceof Error) throw result;
+      }),
+    );
+    await remove();
+    await go("/speisekarte/abschnitte");
+    await go("/speisekarte/extras");
+    const before = reads();
+    app.get<HTMLElement>("#gruppe-c button, main button[aria-expanded]").element.focus();
+    const had = focused();
+    answer();
+    await settle();
+    await settle();
+    expect([said("status"), said("alert")]).toEqual([[], []]);
+    expect(app.get("main").text()).toContain("Leer");
+    expect(reads()).toBe(before);
+    expect(focused()).toBe(had);
   });
 });
 
