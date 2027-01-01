@@ -83,7 +83,10 @@ const save = (group: ExtraGroup) =>
  * failed, lost, or 404 because   | without the group | the same                  | the same
  *   it is gone already           | with the group    | stays, can be deleted     | why it failed
  *                                | cannot be read    | stays, can be deleted     | why, and that the list is old
- * another branch is active       | no                | stays                     | that (useSaveState)
+ * failed or lost                 | refused (412):    | stays                     | why, and that the list is old; the
+ *                                |   another branch  |                           |   layout asks which branch to show
+ *                                |   is active by now|                           |
+ * another branch is active (412) | no                | stays                     | that (useSaveState)
  * any, after the page was left   | no                | the page shows nothing and takes no focus
  *
  * The focus, when it was in the group: on the message while there is one (with the keyboard it stays until the focus
@@ -191,7 +194,8 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
       </p>
     </div>
     <LoadError v-if="!data" :error="error" :retry="refresh" />
-    <p v-else-if="!data.groups.length" class="text-muted-foreground">
+    <!-- not above the message of the last group, which it would push down -->
+    <p v-else-if="!shown.length" class="text-muted-foreground">
       Noch keine Extras-Gruppen. Legen Sie unten die erste an, z. B. „Pizza Extras“, und haken Sie die Extras an.
     </p>
 

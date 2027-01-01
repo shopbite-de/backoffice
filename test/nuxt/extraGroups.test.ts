@@ -631,6 +631,33 @@ describe("deleting a group", () => {
     }
   });
 
+  it("the only group: that there are none is said once its message has gone, so that it does not move", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (const id of ["a", "b", "d"]) drop(id);
+      await refreshNuxtData();
+      await settle();
+      await tap("c", "Gruppe löschen");
+      await settle();
+      expect(said("status")).toEqual([DELETED]);
+      expect(app.get("main").text()).not.toContain("Noch keine Extras-Gruppen");
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(said("status")).toEqual([]);
+      expect(app.get("main").text()).toContain("Noch keine Extras-Gruppen");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the answer is lost and another branch is active by now: both are said, and the layout asks", async () => {
+    deletes(lost);
+    readsAre(() => error(412, "Andere Filiale aktiv", { branch: { id: "sued", name: "Süd" } }));
+    await remove();
+    expect(said("alert")).toEqual([expect.stringContaining("jetzt auf „Süd“"), `${FAILED}. ${OLD}`]);
+    expect(button("c", "Gruppe löschen").attributes("disabled")).toBeUndefined();
+    expectDrafts();
+  });
+
   // guard
   it("another branch is active: only that is said, and the list is not asked", async () => {
     deletes(() => error(412, "Andere Filiale aktiv", { branch: { id: "sued", name: "Süd" } }));
