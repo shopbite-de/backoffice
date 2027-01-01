@@ -1,5 +1,5 @@
 import { mountSuspended } from "@nuxt/test-utils/runtime";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearNuxtData, clearNuxtState, nextTick, useAuthState } from "#imports";
 import Oeffnungszeiten from "../../app/pages/oeffnungszeiten.vue";
 import { flush, loggedIn, server } from "./server";
@@ -213,5 +213,109 @@ describe("somebody else has saved meanwhile", () => {
     // and from what was saved
     await save();
     expect(sent()[2]).toMatchObject({ was: sent()[1]!.intervals });
+  });
+});
+
+/* The table at `save` in oeffnungszeiten.vue. A browser takes the focus from a disabled control, jsdom does not. */
+describe("the keyboard saves the week", () => {
+  const refusal = (status: number, data?: unknown) =>
+    new Response(JSON.stringify({ statusMessage: "Geht nicht", data }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  const saveButton = () => page.get<HTMLElement>("form [type=submit]").element;
+  const focused = () => {
+    expect(document.activeElement!.matches(":disabled")).toBe(false);
+    return document.activeElement;
+  };
+  /** Enter on the button, or in a field: a browser presses the button then, unless that is disabled. */
+  async function enter(used: HTMLElement) {
+    used.focus();
+    saveButton().click();
+    await settle();
+  }
+  function late() {
+    let release = () => {};
+    server.hold.set(PATH, new Promise<void>((resolve) => (release = resolve)));
+    return async () => (release(), server.hold.delete(PATH), await settle());
+  }
+
+  it.each<[string, () => unknown, string]>([
+    ["stored", () => ({ ok: true }), "Öffnungszeiten gespeichert"],
+    ["refused", () => refusal(422), "Geht nicht"],
+    ["the answer is lost", () => new TypeError("Failed to fetch"), "Das hat nicht geklappt"],
+  ])("%s: the focus stays, a second Enter sends nothing, what is typed meanwhile stays", async (_, answer, text) => {
+    for (const used of ["button", "field"]) {
+      await open(row(MO, "11:00", "22:00"));
+      server.sent = [];
+      server.data[PATH] = answer;
+      const element = used === "button" ? saveButton() : field("zu", MO).element;
+      await field("zu", MO).setValue("21:00");
+      const release = late();
+      await enter(element);
+      expect(focused()).toBe(element);
+      expect(saveButton().getAttribute("aria-disabled")).toBe("true");
+      await enter(element);
+      expect(sent()).toHaveLength(1);
+      await field("zu", MO).setValue("20:00");
+      await release();
+      expect(page.get("form").text()).toContain(text);
+      expect(focused()).toBe(element);
+      expect(saveButton().getAttribute("aria-disabled")).toBe("false");
+      expect(field("zu", MO).element.value).toBe("20:00");
+      if (used === "button") page.unmount();
+      clearNuxtData();
+    }
+  });
+
+  it("no answer in 30 s: the button can be used again", async () => {
+    await open(row(MO, "11:00", "22:00"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      void late();
+      await enter(saveButton());
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle();
+    } finally {
+      vi.useRealTimers();
+    }
+    server.hold.clear();
+    expect(page.get("form [role=alert]").text()).toBe("Das hat nicht geklappt");
+    expect(focused()).toBe(saveButton());
+    await enter(saveButton());
+    expect(sent()).toHaveLength(2);
+  });
+
+  it("somebody else has closed the day of the field meanwhile: the focus is on the button", async () => {
+    await open(row(MO, "11:00", "22:00"), row(DI, "11:00", "22:00"));
+    await field("zu", DI).setValue("23:00");
+    server.data[PATH] = () => refusal(409, { current: [row(DI, "11:00", "22:00")] });
+    await enter(field("zu", MO).element);
+    expect(said(MO)).toContain("Ruhetag");
+    expect(field("zu", DI).element.value).toBe("23:00");
+    expect(focused()).toBe(saveButton());
+  });
+
+  // guard
+  it("a week that could not be loaded is never saved", async () => {
+    server.data[PATH] = () => refusal(422);
+    page = await mountSuspended(Oeffnungszeiten, { attachTo: document.body });
+    await settle();
+    await enter(saveButton());
+    expect(sent()).toEqual([]);
+  });
+
+  it("an answer that comes after the page was left does not change the week of the page opened since", async () => {
+    await open(row(MO, "11:00", "22:00"));
+    const release = late();
+    await field("zu", MO).setValue("21:00");
+    await enter(saveButton());
+    const first = page;
+    server.hold.delete(PATH);
+    await open(row(MO, "11:00", "22:00"));
+    first.unmount();
+    await field("zu", MO).setValue("20:00");
+    await release();
+    expect(field("zu", MO).element.value).toBe("20:00");
   });
 });

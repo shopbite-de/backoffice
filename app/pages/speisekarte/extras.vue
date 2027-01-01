@@ -45,6 +45,9 @@ function toggle(list: string[], value: string, on: boolean) {
 }
 
 async function run(key: string, action: () => Promise<string | SaveState>) {
+  // the buttons are aria-disabled meanwhile, never disabled, so that the used one keeps the keyboard focus: a click
+  // and Enter in a field still come here
+  if (busy.value) return;
   busy.value = key;
   await saves.run(key, action, (said) => said);
   busy.value = null;
@@ -54,25 +57,101 @@ async function run(key: string, action: () => Promise<string | SaveState>) {
 const TIMEOUT = 30_000;
 let left = false;
 onUnmounted(() => (left = true));
-const show = (list: Partial<ExtraGroupList>) => {
-  if (!left) data.value = { ...data.value!, ...list };
-};
+/** Changes a group; when that fails or gets no answer the list says what is true, `null` = it cannot be read either. */
+const write = (group: ExtraGroup, method: "PUT" | "DELETE", body?: Draft) =>
+  api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method, body, timeout: TIMEOUT }).then(
+    (groups) => ({ list: { groups }, failure: undefined }),
+    async (failure: unknown) => {
+      if (left || otherBranch(failure) || failure instanceof BranchSwitching) throw failure;
+      const list = await api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).catch(() => null);
+      return { list, failure };
+    },
+  );
+const listIsOld = (failure: unknown): SaveState => ({
+  kind: "error",
+  message: `${errorMessage(failure).replace(/\.$/, "")}. Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.`,
+});
 
-const save = (group: ExtraGroup) =>
-  run(group.id, async () => {
+/** A group that is not in the list any more, with what is said at its place. */
+type Gone = { group: ExtraGroup; at: number; said: SaveState; held?: boolean };
+const gone = shallowRef<Gone | null>(null);
+const placeOf = (group: ExtraGroup) => data.value!.groups.findIndex(({ id }) => id === group.id);
+const shown = computed(() => {
+  const groups = [...(data.value?.groups ?? [])];
+  if (gone.value && (gone.value.held || saves.state(gone.value.group.id)))
+    groups.splice(gone.value.at, 0, gone.value.group);
+  return groups;
+});
+/**
+ * Shows the list of an answer, in which a group may stand elsewhere (by name). The message of a group that is gone
+ * comes after this, as a change that screen readers announce.
+ */
+async function show(list: Partial<ExtraGroupList>, lost?: Gone) {
+  if (left) return;
+  const card = document.activeElement?.closest<HTMLElement>("[id^=gruppe-]");
+  await keepFocus(
+    () => {
+      if (lost) gone.value = lost;
+      data.value = { ...data.value!, ...list };
+    },
+    () => (card?.id === `gruppe-${lost?.group.id}` ? card : card?.querySelector("button")),
+  );
+  // the focus of a mouse or a finger is not shown, it does not keep the message
+  if (lost && card && card === document.activeElement) gone.value = { ...lost, held: card.matches(":focus-visible") };
+}
+function letGo() {
+  // another window has the focus: it comes back here
+  if (!gone.value?.held || document.activeElement?.id === `gruppe-${gone.value.group.id}`) return;
+  saves.set(gone.value.group.id, gone.value.said);
+  gone.value = { ...gone.value, held: false };
+}
+
+/**
+ * "Speichern" of a group. Nothing is sent while another write runs, or while nothing is changed. What is typed
+ * meanwhile, here or in another group, stays in every row (the table at `useDrafts`).
+ *
+ * answer to the save             | list read again   | the group                 | what is said
+ * -------------------------------|-------------------|---------------------------|---------------------------------
+ * stored, also late              | -                 | as stored                 | "Gespeichert ..."
+ * failed or lost                 | shows what was    | as stored                 | the same
+ *                                |   sent            |                           |
+ *                                | shows other values| unsaved, can be saved     | why it failed
+ *                                | without the group | goes, message at its place| that it is gone
+ *                                | cannot be read    | unsaved, can be saved     | why, and that the list is old
+ * another branch is active (412) | no                | unsaved                   | that (useSaveState)
+ * any, after the page was left   | no                | the page shows nothing and takes no focus
+ *
+ * The focus stays on the button or field that was used, also when the group moves to another place. When that control
+ * is gone it is on the group's first button, or on the message at the place of the group.
+ */
+async function save(group: ExtraGroup) {
+  if (!changed(group)) return;
+  await run(group.id, async () => {
     const sent = toSend(group.id);
-    const groups = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, {
-      method: "PUT",
-      body: sent,
-      timeout: TIMEOUT,
-    });
+    const at = placeOf(group);
+    const { list, failure } = await write(group, "PUT", sent);
+    if (!list) return listIsOld(failure);
+    const now = list.groups.find(({ id }) => id === group.id);
+    if (!now) {
+      const said: SaveState = {
+        kind: "error",
+        message: `Nicht gespeichert. Die Gruppe ${group.name} gibt es nicht mehr.`,
+      };
+      await show(list, { group, at, said });
+      return said;
+    }
+    if (failure && !(now.name === sent.name.trim() && sameTicks(now, sent))) {
+      await show(list);
+      throw failure;
+    }
     saved(group.id, sent);
     if (fresh.value?.id === group.id) fresh.value = null;
-    show({ groups });
-    return group.dishCount
-      ? `Gespeichert, gilt sofort an ${dishes(group.dishCount)}`
+    await show(list);
+    return now.dishCount
+      ? `Gespeichert, gilt sofort an ${dishes(now.dishCount)}`
       : "Gespeichert. Die Gruppe gilt, sobald ein Gericht sie nutzt.";
   });
+}
 
 /**
  * "Gruppe löschen". What is unsaved in other groups stays in every row (the table at `useDrafts`).
@@ -92,66 +171,28 @@ const save = (group: ExtraGroup) =>
  * The focus, when it was in the group: on the message while there is one (with the keyboard it stays until the focus
  * goes on, and 4 s longer), else where it was, or on the group's first button when that control is gone.
  */
-const gone = shallowRef<{ group: ExtraGroup; at: number; held?: boolean } | null>(null);
-const deleted = (group: ExtraGroup): SaveState => ({ kind: "saved", message: `${group.name} gelöscht` });
-const shown = computed(() => {
-  const groups = [...(data.value?.groups ?? [])];
-  if (gone.value && (gone.value.held || saves.state(gone.value.group.id)))
-    groups.splice(gone.value.at, 0, gone.value.group);
-  return groups;
-});
-async function remove(group: ExtraGroup) {
-  // the button is not disabled during its own delete, so that it keeps the focus
-  if (busy.value) return;
-  await run(group.id, async () => {
-    const at = data.value!.groups.findIndex(({ id }) => id === group.id);
-    let failure: unknown;
-    const list = await api<ExtraGroup[]>(`/api/extra-groups/${group.id}`, { method: "DELETE", timeout: TIMEOUT }).then(
-      (groups) => ({ groups }),
-      (error) => {
-        if (left || otherBranch(error) || error instanceof BranchSwitching) throw error;
-        failure = error;
-        return api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).catch(() => null);
-      },
-    );
-    if (!list) {
-      const why = errorMessage(failure).replace(/\.$/, "");
-      return {
-        kind: "error",
-        message: `${why}. Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.`,
-      };
+const remove = (group: ExtraGroup) =>
+  run(group.id, async () => {
+    const at = placeOf(group);
+    const { list, failure } = await write(group, "DELETE");
+    if (!list) return listIsOld(failure);
+    if (failure && list.groups.some(({ id }) => id === group.id)) {
+      await show(list);
+      throw failure;
     }
-    const isGone = !failure || !list.groups.some(({ id }) => id === group.id);
-    if (!left) await showAfterDelete(group, list, isGone ? at : null);
-    if (!isGone) throw failure;
-    return deleted(group);
+    const said: SaveState = { kind: "saved", message: `${group.name} gelöscht` };
+    await show(list, { group, at, said });
+    return said;
   });
-}
-/** `at`: the place of the group that is gone. Its message comes after this, as a change that screen readers announce. */
-async function showAfterDelete(group: ExtraGroup, list: Partial<ExtraGroupList>, at: number | null) {
-  const card = document.getElementById(`gruppe-${group.id}`);
-  const used = document.activeElement as HTMLElement | null;
-  const wasHere = card?.contains(used);
-  if (at !== null) gone.value = { group, at };
-  show(list);
-  await nextTick();
-  if (!card || !wasHere) return;
-  if (at === null) return (used!.isConnected ? used : card.querySelector("button"))!.focus();
-  card.focus();
-  // the focus of a mouse or a finger is not shown, it does not keep the message
-  gone.value = { group, at, held: card.matches(":focus-visible") };
-}
-function letGo() {
-  // another window has the focus: it comes back here
-  if (!gone.value?.held || document.activeElement?.id === `gruppe-${gone.value.group.id}`) return;
-  saves.set(gone.value.group.id, deleted(gone.value.group));
-  gone.value = { ...gone.value, held: false };
-}
 
 const newName = ref("");
 // The group just created says what to do next at its name, where the focus goes: the create form is out of sight then.
 // It says so until the group is saved, so that the extras do not move while they are ticked.
 const fresh = ref<{ id: string; message: string } | null>(null);
+/**
+ * The focus goes from the form to the name of the new group, unless the person has gone on meanwhile: typed the next
+ * name, which stays, or left the form.
+ */
 const create = async () => {
   await run("neu", async () => {
     fresh.value = null;
@@ -162,15 +203,23 @@ const create = async () => {
       timeout: TIMEOUT,
     }).catch(async (error) => {
       // it may be stored all the same: show it before the next tap creates it a second time
-      if (!left) await api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).then(show, () => {});
+      if (!left)
+        await api<ExtraGroupList>("/api/extra-groups", { timeout: TIMEOUT }).then(
+          (list) => show(list),
+          () => {},
+        );
       throw error;
     });
-    show({ groups });
-    newName.value = "";
+    if (left) return "";
+    await show({ groups });
+    const goesOn = newName.value.trim() !== name;
+    if (!goesOn) newName.value = "";
     open.value.add(id);
     fresh.value = { id, message: "" };
     await nextTick();
-    document.getElementById(`name-${id}`)?.focus();
+    const used = document.activeElement;
+    if (!goesOn && (used === document.body || used?.closest("form")?.contains(document.getElementById("neu"))))
+      document.getElementById(`name-${id}`)?.focus();
     fresh.value.message = `${name} angelegt. Haken Sie jetzt die Extras an und speichern Sie.`;
     return fresh.value.message;
   });
@@ -207,7 +256,7 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
       @focusout="letGo"
     >
       <CardContent v-if="group.id === gone?.group.id">
-        <SaveStatus :state="saves.state(group.id) ?? deleted(group)" />
+        <SaveStatus :state="saves.state(group.id) ?? gone.said" />
       </CardContent>
       <CardContent v-else class="space-y-4">
         <button
@@ -261,13 +310,12 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
               </div>
             </fieldset>
             <div class="flex flex-wrap items-center gap-2">
-              <Button type="submit" :disabled="!changed(group) || !!busy">Speichern</Button>
+              <Button type="submit" :aria-disabled="!changed(group) || !!busy">Speichern</Button>
               <Button
                 v-if="!group.dishCount"
                 type="button"
                 variant="outline"
-                :disabled="!!busy && busy !== group.id"
-                :aria-disabled="busy === group.id"
+                :aria-disabled="!!busy"
                 @click="remove(group)"
               >
                 Gruppe löschen
@@ -294,7 +342,7 @@ const dishes = (n: number) => (n === 1 ? "1 Gericht" : `${n} Gerichten`);
             <Label for="neu">Neue Gruppe</Label>
             <Input id="neu" v-model="newName" required placeholder="z. B. Nudel Extras" />
           </div>
-          <Button type="submit" :disabled="!!busy">Anlegen</Button>
+          <Button type="submit" :aria-disabled="!!busy">Anlegen</Button>
           <SaveStatus class="basis-full" :state="fresh ? null : saves.state('neu')" />
         </form>
       </CardContent>
