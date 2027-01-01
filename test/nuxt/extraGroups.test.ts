@@ -789,6 +789,18 @@ describe("the keyboard", () => {
       expect([unsaved("a"), isUnavailable(saveA())]).toEqual([true, false]);
     });
 
+    it("the answer is lost and another branch is active by now: both are said, and the layout asks", async () => {
+      saves(lost);
+      server.data[PATH] = () => error(412, "Andere Filiale aktiv", { branch: { id: "sued", name: "Süd" } });
+      await enter(saveA());
+      expect(app.findAll("main [role=alert]").map((s) => s.text())).toEqual([
+        expect.stringContaining("jetzt auf „Süd“"),
+        `${FAILED}. Auch die Liste lässt sich gerade nicht laden, sie ist vielleicht nicht mehr aktuell.`,
+      ]);
+      expect(focused()).toBe(saveA());
+      expect([name("a"), unsaved("a"), isUnavailable(saveA())]).toEqual(["Pizza groß", true, false]);
+    });
+
     it("no answer comes in time: the list is asked, and what was stored is shown as saved", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {

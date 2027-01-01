@@ -118,6 +118,9 @@ function letGo() {
  *                                | shows other values| unsaved, can be saved     | why it failed
  *                                | without the group | goes, message at its place| that it is gone
  *                                | cannot be read    | unsaved, can be saved     | why, and that the list is old
+ * failed or lost                 | refused (412):    | unsaved, can be saved     | why, and that the list is old; the
+ *                                |   another branch  |                           |   layout asks which branch to show
+ *                                |   is active by now|                           |
  * another branch is active (412) | no                | unsaved                   | that (useSaveState)
  * any, after the page was left   | no                | the page shows nothing and takes no focus
  *

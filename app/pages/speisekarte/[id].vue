@@ -67,7 +67,10 @@ const dirty = computed(() => !!form.value && typed() !== loaded.value);
 const leaveTo = ref<string | null>(null);
 const askLeave = ref(false);
 let leaving = false;
+/** counts the questions: an answer to an earlier one does nothing any more (the table at `save`) */
+let asked = 0;
 onBeforeRouteLeave((to) => {
+  asked++;
   if (!dirty.value || leaving) return true;
   leaveTo.value = to.fullPath;
   askLeave.value = true;
@@ -80,10 +83,13 @@ async function leave(saveFirst: boolean) {
   const to = leaveTo.value;
   if (!to) return;
   if (saveFirst) {
+    const question = asked;
+    const counts = () => question === asked && !left;
     // one on its way does not hold what was typed since
     await until(saving).toBe(false);
+    if (!counts()) return;
     if (dirty.value) await save();
-    if (dirty.value || left) return;
+    if (dirty.value || !counts()) return;
   }
   leaving = true;
   await navigateTo(to);
@@ -123,13 +129,17 @@ onUnmounted(() => (left = true));
  * event                            | the form                                        | the focus
  * ---------------------------------|-------------------------------------------------|-------------------------------
  * a second save while one runs     | nothing is sent                                 | stays
- * stored                           | as stored                                       | stays; a field that came anew or
- *                                  |                                                 |   went: the one with its id now,
- *                                  |                                                 |   else the button
- * stored, something typed meanwhile| stays as typed, unsaved                         | stays
+ * stored                           | as stored                                       | stays, or on the button when the
+ *                                  |                                                 |   field went (an empty choice)
+ * stored, something typed meanwhile| stays as typed, unsaved; a new list of extras   | stays
+ *   (also half of a comma list)    |   gets its id, so the next save keeps it        |
  * refused, lost, no answer in 30 s | stays as typed, unsaved, and can be saved       | stays
  * "Speichern" on leaving the page  | waits for the save that runs, then saves what   | on the page that opens
  *                                  |   is unsaved; leaves only when nothing is       |
+ * while that waits, another link   | the waiting answer no longer counts, only the   | in the question
+ *                                  |   next one; the save that runs goes on          |
+ *   then "Nicht speichern"         | nothing more is sent, the page is left          | on the page that opens
+ *   then "Weiter bearbeiten", Esc  | nothing more is sent, the page stays            | stays on the page
  * any, after the page was left     | shows nothing                                   | is not taken
  */
 async function save() {
@@ -161,6 +171,10 @@ async function save() {
   };
   saving.value = true;
   const sent = typed();
+  const newLists = form.value.extras
+    .filter((list) => !list.id)
+    .map((list) => ({ list, name: list.name.trim(), products: list.productIds.join() }));
+  const known = body.extras.map((list) => list.id);
   await saves.run("dish", async () => {
     const stored = await api<DishDetail>(`/api/dishes/${id}`, { method: "PUT", body, timeout: TIMEOUT });
     if (left) return;
@@ -169,6 +183,12 @@ async function save() {
         goesOn = typed() !== sent;
         dish.value = stored;
         goesOn = false;
+        // in no order: a new list is known by what was sent
+        const added = stored.extras.filter((list) => !known.includes(list.id));
+        for (const { list, name, products } of newLists) {
+          const at = added.findIndex((a) => a.name === name && a.productIds.join() === products);
+          if (at >= 0) list.id = added.splice(at, 1)[0]!.id;
+        }
       },
       () => document.getElementById("speichern"),
     );
@@ -372,7 +392,7 @@ const diet = computed({
           </div>
         </div>
       </fieldset>
-      <div v-for="(extra, e) in form.extras" :key="extra.id ?? `neu-${e}`" class="space-y-3 rounded-lg border p-4">
+      <div v-for="(extra, e) in form.extras" :key="e" class="space-y-3 rounded-lg border p-4">
         <div class="flex flex-wrap items-end gap-2">
           <div class="grid min-w-48 flex-1 gap-2">
             <Label :for="`extra-${e}`">Name der Liste</Label>

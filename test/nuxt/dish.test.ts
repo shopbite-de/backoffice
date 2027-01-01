@@ -168,6 +168,81 @@ it("what is typed while the save is on its way stays unsaved, and the next save 
   expect(bar()).not.toContain(UNSAVED);
 });
 
+describe("a field for a comma list", () => {
+  const fields: [string, string, (body: DishInput) => string[]][] = [
+    ["Zutaten", "zutaten", (body) => body.ingredients],
+    ["Werte", "eigw-0", (body) => body.properties[0]!.options],
+    ["Stichwörter", "tags", (body) => body.tags],
+    ["Andere Schreibweisen", "suchwoerter", (body) => body.searchKeywords],
+  ];
+  beforeEach(async () => {
+    // a field in a closed fold cannot have the focus
+    await app
+      .findAll("main button")
+      .find((b) => b.text().startsWith("Weitere Einstellungen"))!
+      .trigger("click");
+    await named("Eigenschaft").trigger("click");
+    await type("eig-0", "Küche");
+  });
+
+  it.each(fields)("%s: what is typed while the save is on its way stays unsaved", async (_, id, listOf) => {
+    await type(id, "Tomate");
+    await input(id).trigger("change");
+    const release = late();
+    await enter(input(id).element);
+    await type(id, "Tomate, Käse");
+    await release();
+    expect(input(id).element.value).toBe("Tomate, Käse");
+    expect(bar()).toContain(UNSAVED);
+    await enter(input(id).element);
+    expect(sent().map(listOf)).toEqual([["Tomate"], ["Tomate", "Käse"]]);
+    expect(bar()).not.toContain(UNSAVED);
+  });
+
+  it("the comma for the next entry stays too, also when the server has another order", async () => {
+    saves(() => (store(), (stored = { ...stored, ingredients: [...stored.ingredients].reverse() })));
+    await type("zutaten", "Tomate, Käse");
+    await input("zutaten").trigger("change");
+    const release = late();
+    await enter(input("zutaten").element);
+    await type("zutaten", "Tomate, Käse, ");
+    await release();
+    expect(input("zutaten").element.value).toBe("Käse, Tomate, ");
+  });
+
+  it("is left alone while somebody types, and tidied when it is left", async () => {
+    const field = input("zutaten");
+    field.element.focus();
+    for (const text of ["Tomate ", "Tomate ,", "Tomate ,  ", "Tomate ,  K", "Tomate ,  K,, "]) {
+      await type("zutaten", text);
+      expect(field.element.value).toBe(text);
+      expect(bar()).toContain(UNSAVED);
+    }
+    save().focus();
+    await settle();
+    expect(field.element.value).toBe("Tomate, K");
+  });
+});
+
+it("a new list of extras keeps its id when something was typed meanwhile, whatever the order of the answer", async () => {
+  saves(() => (store(), (stored = { ...stored, extras: [...stored.extras].reverse() })));
+  for (const [i, name] of ["Beilagen", "Soßen"].entries()) {
+    await named("Liste nur für dieses Gericht").trigger("click");
+    await type(`extra-${i}`, name);
+  }
+  const release = late();
+  await enter(input("extra-1").element);
+  await type("extra-1", "Soßen und Dips");
+  const typing = input("extra-1").element;
+  await release();
+  expect(focused()).toBe(typing);
+  await enter(save());
+  expect(sent()[1]!.extras.map(({ id, name }) => [id, name])).toEqual([
+    ["id-0", "Beilagen"],
+    ["id-1", "Soßen und Dips"],
+  ]);
+});
+
 // guard
 it("without anything typed meanwhile the form shows what was stored", async () => {
   saves(() => (store(), (stored = { ...stored, name: "Margherita" })));
@@ -232,6 +307,42 @@ describe("leaving the page with something unsaved", () => {
     expect(sent()).toHaveLength(count);
     expect(stored.name).toBe(name);
     await expect.poll(page).toBe("/speisekarte/extras");
+  });
+
+  describe.each<[string, () => unknown]>([
+    ["stored", () => store()],
+    ["lost", lost],
+  ])('while an earlier "Speichern" waits for a save that is then %s, the latest answer counts:', (_, answer) => {
+    it.each([
+      ["Nicht speichern", "/speisekarte/extras"],
+      ["Weiter bearbeiten", `/speisekarte/${ID}`],
+    ])("%s", async (latest, path) => {
+      saves(answer);
+      await type("name", "Margherita groß");
+      const release = late();
+      await enter(save());
+      await type("name", "Margherita verworfen");
+      await leave("Speichern");
+      await leave(latest);
+      await release();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await settle();
+      expect(sent().map(({ name }) => name)).toEqual(["Margherita groß"]);
+      await expect.poll(page).toBe(path);
+      if (latest === "Weiter bearbeiten") expect(input("name").element.value).toBe("Margherita verworfen");
+    });
+  });
+
+  it('while an earlier "Speichern" waits, a second one saves once and goes', async () => {
+    await type("name", "Margherita groß");
+    const release = late();
+    await enter(save());
+    await type("name", "Margherita riesig");
+    await leave("Speichern");
+    await leave("Speichern");
+    await release();
+    await expect.poll(page).toBe("/speisekarte/extras");
+    expect(sent().map(({ name }) => name)).toEqual(["Margherita groß", "Margherita riesig"]);
   });
 
   // guard
