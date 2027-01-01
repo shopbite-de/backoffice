@@ -199,15 +199,57 @@ describe("a field for a comma list", () => {
     expect(bar()).not.toContain(UNSAVED);
   });
 
-  it("the comma for the next entry stays too, also when the server has another order", async () => {
-    saves(() => (store(), (stored = { ...stored, ingredients: [...stored.ingredients].reverse() })));
-    await type("zutaten", "Tomate, Käse");
-    await input("zutaten").trigger("change");
-    const release = late();
-    await enter(input("zutaten").element);
-    await type("zutaten", "Tomate, Käse, ");
-    await release();
-    expect(input("zutaten").element.value).toBe("Käse, Tomate, ");
+  describe("the answer has another order or spelling", () => {
+    const text = () => input("zutaten").element.value;
+    /** Saves `first` with Enter in the field, where `then` is typed before the answer. */
+    async function answered(first: string, then: string, ingredients: string[]) {
+      saves(() => (store(), (stored = { ...stored, ingredients })));
+      await type("zutaten", first);
+      await input("zutaten").trigger("change");
+      const release = late();
+      await enter(input("zutaten").element);
+      await type("zutaten", then);
+      await release();
+    }
+
+    it.each([
+      ["a comma at the end", "Tomate, Käse", "Tomate, Käse, ", ["Käse", "Tomate"]],
+      ["a comma in the middle", "Tomate, Käse", "Tomate, , Käse", ["Käse", "Tomate"]],
+      ["a space in the middle", "Tomate, Käse", "Tomate , Käse", ["Käse", "Tomate"]],
+      ["a space at the end", "Tomate, Käse", "Tomate, Käse ", ["Käse", "Tomate"]],
+      ["another case", "käse", "käse, ", ["Käse"]],
+      ["one entry twice", "Käse, käse", "Käse, käse, ", ["Käse"]],
+    ])("%s: stays as typed and is no change, until the field is left", async (_, first, then, ingredients) => {
+      await answered(first, then, ingredients);
+      expect(text()).toBe(then);
+      expect(bar()).not.toContain(UNSAVED);
+      await type("zutaten", `${then} `);
+      expect(text()).toBe(`${then} `);
+      expect(bar()).not.toContain(UNSAVED);
+      save().focus();
+      await settle();
+      expect(text()).toBe(ingredients.join(", "));
+      expect(bar()).not.toContain(UNSAVED);
+    });
+
+    it("the next entry is one of its own, and the next save sends all", async () => {
+      await answered("Tomate, Käse", "Tomate, , Käse", ["Käse", "Tomate"]);
+      await type("zutaten", "Tomate, Basilikum, Käse");
+      expect(bar()).toContain(UNSAVED);
+      saves(store);
+      await enter(input("zutaten").element);
+      expect(sent()[1]!.ingredients).toEqual(["Tomate", "Basilikum", "Käse"]);
+      expect(bar()).not.toContain(UNSAVED);
+    });
+
+    // guard
+    it("without the focus the field shows at once what was stored", async () => {
+      saves(() => (store(), (stored = { ...stored, ingredients: ["Käse", "Tomate"] })));
+      await type("zutaten", "Tomate, käse");
+      await enter(save());
+      expect(text()).toBe("Käse, Tomate");
+      expect(bar()).not.toContain(UNSAVED);
+    });
   });
 
   it("is left alone while somebody types, and tidied when it is left", async () => {
@@ -274,9 +316,11 @@ describe("leaving the page with something unsaved", () => {
   /** Asks for another page and answers the question. */
   async function leave(answer: string) {
     await go("/speisekarte/extras");
-    [...dialog()!.querySelectorAll("button")].find((b) => b.textContent.trim() === answer)!.click();
+    if (answer === "Esc") dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    else [...dialog()!.querySelectorAll("button")].find((b) => b.textContent.trim() === answer)!.click();
     await settle();
     await settle();
+    expect(dialog()).toBeNull();
   }
   const page = () => useRouter().currentRoute.value.path;
   beforeEach(() => {
@@ -312,10 +356,12 @@ describe("leaving the page with something unsaved", () => {
   describe.each<[string, () => unknown]>([
     ["stored", () => store()],
     ["lost", lost],
+    ["refused", refuse],
   ])('while an earlier "Speichern" waits for a save that is then %s, the latest answer counts:', (_, answer) => {
     it.each([
       ["Nicht speichern", "/speisekarte/extras"],
       ["Weiter bearbeiten", `/speisekarte/${ID}`],
+      ["Esc", `/speisekarte/${ID}`],
     ])("%s", async (latest, path) => {
       saves(answer);
       await type("name", "Margherita groß");
@@ -329,7 +375,7 @@ describe("leaving the page with something unsaved", () => {
       await settle();
       expect(sent().map(({ name }) => name)).toEqual(["Margherita groß"]);
       await expect.poll(page).toBe(path);
-      if (latest === "Weiter bearbeiten") expect(input("name").element.value).toBe("Margherita verworfen");
+      if (latest !== "Nicht speichern") expect(input("name").element.value).toBe("Margherita verworfen");
     });
   });
 
