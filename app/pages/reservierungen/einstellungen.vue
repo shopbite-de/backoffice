@@ -92,6 +92,22 @@ const switchRequests = (isOn: boolean) =>
     { mode: isOn ? "online" : "book" },
     isOn ? "Gäste können jetzt im Shop anfragen" : "Gäste können nicht mehr anfragen, offene Anfragen bleiben stehen",
   );
+/**
+ * Messages to the guests' devices. The switch stands where the plugin has it, also while requests are off: those who
+ * asked before can still have them. Switched off, here or with the book, the plugin forgets every device, and only the
+ * guests themselves can switch theirs on again. So that is asked first.
+ */
+const askMessagesOff = ref(false);
+const messagesHint = useId();
+const isSavingMessages = computed(() => saves.state("messages")?.kind === "saving");
+function switchMessages(isOn: boolean) {
+  if (isSavingMessages.value) return;
+  if (isOn) void saveMessages(true);
+  else askMessagesOff.value = true;
+}
+const saveMessages = (isOn: boolean) =>
+  save("messages", { messages: isOn }, isOn ? "Nachrichten sind an" : "Nachrichten sind aus");
+
 const askOff = ref(false);
 const switchOff = () => save("mode", { mode: "off" }, "Reservierungen sind aus");
 
@@ -238,7 +254,8 @@ const saveDurations = () =>
             </li>
             <li>Während Sie geöffnet haben, muss jemand auf neue Anfragen achten. Sie klingeln wie eine Bestellung.</li>
             <li>
-              Gäste sehen Ihre Antwort nur auf ihrer Seite im Shop, sie bekommen keine Mail. Wenn es eilt, rufen Sie an.
+              Gäste sehen Ihre Antwort {{ data.messages ? "" : "nur " }}auf ihrer Seite im Shop, sie bekommen keine
+              Mail. Wenn es eilt, rufen Sie an.
             </li>
           </ul>
           <Button size="touch" class="w-full sm:w-auto" @click="switchRequests(true)">Anfragen einschalten</Button>
@@ -323,6 +340,37 @@ const saveDurations = () =>
       </FormSection>
 
       <FormSection
+        v-if="data.messages !== null"
+        title="Nachrichten aufs Handy"
+        hint="Wer nach einem Tisch gefragt hat, kann Ihre Antwort aufs Handy bekommen: zugesagt, abgelehnt oder verschoben. Dazu Erinnerungen 24 und 2 Stunden vor dem Besuch."
+      >
+        <div class="space-y-4 text-base">
+          <ul :id="messagesHint" class="list-disc space-y-1 pl-5">
+            <li v-if="data.online && !data.online.isOn">
+              Anfragen aus dem Shop sind gerade aus. Nachrichten können nur Gäste bekommen, die vorher gefragt haben.
+            </li>
+            <li>
+              Nachrichten bekommt nur, wer sie auf seinem Gerät erlaubt hat. Sie ersetzen keinen Anruf: Wenn es eilt,
+              rufen Sie an.
+            </li>
+            <li>Ihre Datenschutzerklärung muss die Nachrichten nennen. Ergänzen Sie das, bevor Sie einschalten.</li>
+            <li>Auch Ihr Shop muss die Nachrichten anbieten können. Ältere Versionen können das nicht.</li>
+          </ul>
+          <div class="flex min-h-11 flex-wrap items-center gap-3">
+            <Switch
+              id="nachrichten"
+              :model-value="data.messages"
+              :aria-disabled="isSavingMessages"
+              :aria-describedby="messagesHint"
+              @update:model-value="switchMessages"
+            />
+            <Label for="nachrichten" class="text-base">Nachrichten an Gäste</Label>
+            <SaveStatus :state="saves.state('messages')" />
+          </div>
+        </div>
+      </FormSection>
+
+      <FormSection
         title="Wann werden Gästedaten gelöscht?"
         hint="Name, Telefonnummer und Notiz verschwinden so viele Tage nach dem Besuch von selbst."
       >
@@ -365,6 +413,22 @@ const saveDurations = () =>
       </FormSection>
     </template>
 
+    <AlertDialog v-model:open="askMessagesOff">
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Nachrichten ausschalten?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Dann bekommt kein Gast mehr eine Nachricht, auch keine Erinnerung an einen zugesagten Tisch. Schalten Sie
+            später wieder ein, müssen die Gäste die Nachrichten selbst neu einschalten.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Eingeschaltet lassen</AlertDialogCancel>
+          <AlertDialogAction variant="destructive" @click="saveMessages(false)">Ja, ausschalten</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+
     <AlertDialog v-model:open="askOff">
       <AlertDialogContent>
         <AlertDialogHeader>
@@ -372,6 +436,9 @@ const saveDurations = () =>
           <AlertDialogDescription>
             Das Personal sieht dann keine Reservierungen mehr, auch nicht die von heute. Es geht nichts verloren, Sie
             können sie jederzeit wieder einschalten.
+            <template v-if="data?.messages">
+              Nur die Nachrichten aufs Handy enden für alle Gäste, sie müssen sie danach selbst neu einschalten.
+            </template>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

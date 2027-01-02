@@ -176,6 +176,8 @@ export interface SettingsAnswer {
   lastArrivalMinutes?: number;
   largestOnlineGroup?: number;
   holdMinutes?: number;
+  /** messages to guests, only with the feature `push` and while the book is not off */
+  push?: boolean;
 }
 
 /** Since when guests are waited for: nobody is late who was entered at the door a minute ago. */
@@ -834,6 +836,7 @@ export const toSettings = (answer: SettingsAnswer, timeZone: string): Reservatio
           holdMinutes: answer.holdMinutes ?? 120,
         }
       : null,
+  messages: answer.features?.includes("push") && answer.reservations !== "off" ? answer.push === true : null,
   durations: answer.durations.map(({ upToPeople, minutes }) => ({ upToPeople, minutes })),
   deleteAfterDays: answer.deleteAfterDays,
   lastDeletion: answer.deletion.lastRunAt && momentLabel(Date.parse(answer.deletion.lastRunAt), timeZone),
@@ -844,6 +847,7 @@ export const toSettings = (answer: SettingsAnswer, timeZone: string): Reservatio
 export const NO_BOOK: ReservationSettings = {
   mode: "missing" satisfies ReservationMode,
   online: null,
+  messages: null,
   durations: [],
   deleteAfterDays: 0,
   lastDeletion: null,

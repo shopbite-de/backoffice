@@ -120,6 +120,7 @@ const settings = (isOn: boolean | null): ReservationSettings => ({
           largestOnlineGroup: 9,
           holdMinutes: 120,
         },
+  messages: null,
   durations: [{ upToPeople: null, minutes: 120 }],
   deleteAfterDays: 30,
   lastDeletion: null,
@@ -1067,5 +1068,102 @@ describe("the settings", () => {
     await open(Einstellungen, "/reservierungen/einstellungen");
     expect(document.body.textContent).toContain("Wie lange bleiben Ihre Gäste?");
     expect(document.body.textContent).not.toContain("Tischanfragen");
+  });
+
+  describe("messages to the guests' devices", () => {
+    const PATCH = "/api/reservations/setup/settings";
+    const now = (messages: boolean | null, isOn = true) => ({ ...settings(isOn), messages });
+    const toggle = () => document.querySelector<HTMLElement>("#nachrichten[role=switch]");
+    const isChecked = () => toggle()!.getAttribute("aria-checked");
+    const text = () => document.body.textContent!.replace(/\s+/g, " ");
+    const show = async (answer: ReservationSettings) => {
+      server.data[SETTINGS] = () => answer;
+      await open(Einstellungen, "/reservierungen/einstellungen");
+    };
+    const use = async () => {
+      toggle()!.click();
+      await settle();
+    };
+
+    it("are switched on with one tap, and the switch names what they need", async () => {
+      await show(now(false));
+      expect(isChecked()).toBe("false");
+      expect(document.querySelector("label[for=nachrichten]")!.textContent).toBe("Nachrichten an Gäste");
+      const needs = document.getElementById(toggle()!.getAttribute("aria-describedby")!)!.textContent;
+      expect(needs).toContain("auf seinem Gerät erlaubt");
+      expect(needs).toContain("rufen Sie an");
+      expect(needs).toContain("Datenschutzerklärung");
+      expect(needs).not.toContain("Anfragen aus dem Shop sind gerade aus");
+      server.data[PATCH] = () => now(true);
+      await use();
+      expect(server.sent).toEqual([{ path: PATCH, body: { messages: true } }]);
+      expect(isChecked()).toBe("true");
+      expect(text()).toContain("Nachrichten sind an");
+    });
+
+    it("are switched off only after the question, because every guest loses them", async () => {
+      await show(now(true));
+      await use();
+      expect(text()).toContain("müssen die Gäste die Nachrichten selbst neu einschalten");
+      await tap(body(), "Eingeschaltet lassen");
+      expect([server.sent, isChecked()]).toEqual([[], "true"]);
+      server.data[PATCH] = () => now(false);
+      await use();
+      await tap(body(), "Ja, ausschalten");
+      expect(server.sent).toEqual([{ path: PATCH, body: { messages: false } }]);
+      expect(isChecked()).toBe("false");
+      expect(text()).toContain("Nachrichten sind aus");
+    });
+
+    it("a second tap while it is saved sends nothing, and a failure leaves the switch as it was", async () => {
+      await show(now(false));
+      let answer = () => {};
+      server.hold.set(PATCH, new Promise<void>((resolve) => (answer = resolve)));
+      server.data[PATCH] = () => refusal(502, "Shopware ist gerade nicht erreichbar");
+      await use();
+      expect(toggle()!.getAttribute("aria-disabled")).toBe("true");
+      expect(toggle()!.hasAttribute("disabled")).toBe(false);
+      await use();
+      answer();
+      await settle();
+      expect(server.sent).toHaveLength(1);
+      expect(isChecked()).toBe("false");
+      expect(document.querySelector("[role=alert]")!.textContent).toContain("Shopware ist gerade nicht erreichbar");
+    });
+
+    it("the answer shows what somebody else has changed meanwhile", async () => {
+      await show(now(false));
+      server.data[PATCH] = () => now(true, false);
+      await use();
+      expect(isChecked()).toBe("true");
+      expect(text()).toContain("Anfragen einschalten");
+    });
+
+    it.each([
+      // with messages on, the page in the shop is not the only place any more
+      ["on", true, "Gäste sehen Ihre Antwort auf ihrer Seite im Shop"],
+      ["off", false, "Gäste sehen Ihre Antwort nur auf ihrer Seite im Shop"],
+    ])("while requests are off the switch stays %s and says who can still have them", async (_, isOn, answerIs) => {
+      await show(now(isOn, false));
+      expect(isChecked()).toBe(String(isOn));
+      expect(text()).toContain("nur Gäste bekommen, die vorher gefragt haben");
+      expect(text()).toContain(answerIs);
+    });
+
+    it.each([true, false])("switching the book off says that they end, when they are on: %s", async (isOn) => {
+      await show(now(isOn));
+      await tap(body(), "Reservierungen ausschalten");
+      expect(text()).toContain("Reservierungen ausschalten?");
+      expect(text().includes("Nur die Nachrichten aufs Handy enden")).toBe(isOn);
+    });
+
+    it.each<[string, ReservationSettings, string]>([
+      ["with an older plugin", now(null), "Tischanfragen aus dem Shop"],
+      ["while the book is off", { ...settings(null), mode: "off" }, "Das Reservierungsbuch ist aus"],
+    ])("are not there %s", async (_, answer, shown) => {
+      await show(answer);
+      expect(text()).toContain(shown);
+      expect([toggle(), text().includes("Nachrichten")]).toEqual([null, false]);
+    });
   });
 });

@@ -762,6 +762,7 @@ describe("the routes", () => {
     expect((await settings()).json).toEqual({
       mode: "off",
       online: null,
+      messages: null,
       durations: [{ upToPeople: null, minutes: 90 }],
       deleteAfterDays: 30,
       lastDeletion: "Dienstag, 29. Dezember um 03:00 Uhr",

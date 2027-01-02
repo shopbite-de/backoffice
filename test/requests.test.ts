@@ -298,6 +298,28 @@ describe("the routes", () => {
     ])
       expect((await patch(wrong)).status).toBe(400);
   });
+  it("messages to guests are there with the book, and only with a plugin that knows them", async () => {
+    const features = [...settings.features, "push"];
+    const messages = (change: object) => toSettings({ ...settings, features, push: true, ...change }, BERLIN).messages;
+    expect(messages({})).toBe(true);
+    expect(messages({ push: false })).toBe(false);
+    // who asked before the requests were switched off can still have them
+    expect(messages({ reservations: "book" })).toBe(true);
+    expect(messages({ reservations: "off" })).toBeNull();
+    expect(messages({ features: settings.features, push: undefined })).toBeNull();
+
+    let got: object = {};
+    shopware.answers[`${PLUGIN}/settings`] = (body) => ((got = body), { ...settings, features, ...body });
+    const patch = (body: object) => call("PATCH", "/api/reservations/setup/settings", { branch: NORD, body });
+    for (const isOn of [true, false]) {
+      expect((await patch({ messages: isOn })).json.messages).toBe(isOn);
+      expect(got).toEqual({ push: isOn });
+    }
+    // every other save sends nothing that an older plugin refuses
+    await patch({ deleteAfterDays: 14 });
+    expect(got).toEqual({ deleteAfterDays: 14 });
+    expect((await patch({ messages: "yes" })).status).toBe(400);
+  });
   it("staff of a branch answers there, reads no other one and changes no settings", async () => {
     reset();
     shopware.bound = [NORD];
@@ -306,8 +328,8 @@ describe("the routes", () => {
     shopware.answers[`${PLUGIN}/requests`] = () => ({ reservations: [row()] });
     expect((await call("GET", "/api/reservations/requests", { branch: NORD })).json.ids).toEqual([ID]);
     expect((await call("GET", "/api/reservations/requests", { branch: SUED })).status).toBe(412);
-    const body = { mode: "online" };
-    expect((await call("PATCH", "/api/reservations/setup/settings", { branch: NORD, body })).status).toBe(403);
+    for (const body of [{ mode: "online" }, { messages: true }])
+      expect((await call("PATCH", "/api/reservations/setup/settings", { branch: NORD, body })).status).toBe(403);
   });
 
   it("when they cannot be read the day comes all the same, with what the day says of those on the page", async () => {
