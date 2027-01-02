@@ -149,6 +149,8 @@ export interface ReservationSettings {
   online: OnlineRequests | null;
   /** guests can have messages about their table on their device; null = the plugin has none, or the book is off */
   messages: boolean | null;
+  /** with them on, the guest also gets one when the restaurant cancels their table (plugin newer than 1.22.0) */
+  tellsCancelled: boolean;
   durations: VisitDuration[];
   deleteAfterDays: number;
   /** when old reservations were deleted last, "Dienstag, 29. Dezember um 03:00 Uhr"; null = never yet */

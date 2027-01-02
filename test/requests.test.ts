@@ -307,6 +307,9 @@ describe("the routes", () => {
     expect(messages({ reservations: "book" })).toBe(true);
     expect(messages({ reservations: "off" })).toBeNull();
     expect(messages({ features: settings.features, push: undefined })).toBeNull();
+    // 1.22.0 sends none when the staff cancels
+    const tells = (names: string[]) => toSettings({ ...settings, features: names, push: true }, BERLIN).tellsCancelled;
+    expect([tells(features), tells([...features, "pushCancelled"])]).toEqual([false, true]);
 
     let got: object = {};
     shopware.answers[`${PLUGIN}/settings`] = (body) => ((got = body), { ...settings, features, ...body });

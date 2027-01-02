@@ -837,6 +837,7 @@ export const toSettings = (answer: SettingsAnswer, timeZone: string): Reservatio
         }
       : null,
   messages: answer.features?.includes("push") && answer.reservations !== "off" ? answer.push === true : null,
+  tellsCancelled: answer.features?.includes("pushCancelled") === true,
   durations: answer.durations.map(({ upToPeople, minutes }) => ({ upToPeople, minutes })),
   deleteAfterDays: answer.deleteAfterDays,
   lastDeletion: answer.deletion.lastRunAt && momentLabel(Date.parse(answer.deletion.lastRunAt), timeZone),
@@ -848,6 +849,7 @@ export const NO_BOOK: ReservationSettings = {
   mode: "missing" satisfies ReservationMode,
   online: null,
   messages: null,
+  tellsCancelled: false,
   durations: [],
   deleteAfterDays: 0,
   lastDeletion: null,

@@ -763,6 +763,7 @@ describe("the routes", () => {
       mode: "off",
       online: null,
       messages: null,
+      tellsCancelled: false,
       durations: [{ upToPeople: null, minutes: 90 }],
       deleteAfterDays: 30,
       lastDeletion: "Dienstag, 29. Dezember um 03:00 Uhr",
