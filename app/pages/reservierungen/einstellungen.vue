@@ -373,7 +373,7 @@ const saveDurations = () =>
       <FormSection
         v-if="data.messages !== null"
         title="Nachrichten aufs Handy"
-        hint="Wer nach einem Tisch gefragt hat, kann Ihre Antwort aufs Handy bekommen: zugesagt, abgelehnt oder verschoben. Dazu Erinnerungen 24 und 2 Stunden vor dem Besuch."
+        :hint="`Wer nach einem Tisch gefragt hat, kann Ihre Antwort aufs Handy bekommen: ${data.tellsCancelled ? 'zugesagt, abgelehnt, verschoben oder storniert' : 'zugesagt, abgelehnt oder verschoben'}. Dazu Erinnerungen 24 und 2 Stunden vor dem Besuch.`"
       >
         <div class="space-y-4 text-base">
           <ul :id="messagesHint" class="list-disc space-y-1 pl-5">
@@ -384,7 +384,9 @@ const saveDurations = () =>
               Nachrichten bekommt nur, wer sie auf seinem Gerät erlaubt hat. Sie ersetzen keinen Anruf: Wenn es eilt,
               rufen Sie an.
             </li>
-            <li>Stornieren Sie einen Tisch, bekommt der Gast keine Nachricht: Rufen Sie an.</li>
+            <li v-if="!data.tellsCancelled">
+              Stornieren Sie einen Tisch, bekommt der Gast keine Nachricht: Rufen Sie an.
+            </li>
             <li>Ihre Datenschutzerklärung muss die Nachrichten nennen. Ergänzen Sie das, bevor Sie einschalten.</li>
             <li>
               Auch Ihr Shop muss die Nachrichten anbieten, sonst bekommt niemand welche. Fragen Sie im Zweifel die

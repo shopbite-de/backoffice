@@ -1648,6 +1648,7 @@ describe("the settings", () => {
     ],
     deleteAfterDays: 30,
     messages: null,
+    tellsCancelled: false,
     lastDeletion: null,
     deletionOverdue: false,
     ...change,

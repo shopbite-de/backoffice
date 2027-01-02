@@ -121,6 +121,7 @@ const settings = (isOn: boolean | null): ReservationSettings => ({
           holdMinutes: 120,
         },
   messages: null,
+  tellsCancelled: false,
   durations: [{ upToPeople: null, minutes: 120 }],
   deleteAfterDays: 30,
   lastDeletion: null,
@@ -1102,6 +1103,21 @@ describe("the settings", () => {
       expect(isChecked()).toBe("true");
       expect(text()).toContain("Nachrichten sind an");
     });
+
+    it.each([
+      [false, "zugesagt, abgelehnt oder verschoben.", true],
+      [true, "zugesagt, abgelehnt, verschoben oder storniert.", false],
+    ])(
+      "name a cancellation by the restaurant when the plugin tells it (%s)",
+      async (tellsCancelled, said, isWarned) => {
+        await show({ ...now(true), tellsCancelled });
+        expect(text()).toContain(`kann Ihre Antwort aufs Handy bekommen: ${said} Dazu Erinnerungen`);
+        const needs = document.getElementById(toggle()!.getAttribute("aria-describedby")!)!.textContent!;
+        expect(needs.includes("Stornieren Sie einen Tisch")).toBe(isWarned);
+        // a message replaces no call, with every plugin
+        expect(needs.replace(/\s+/g, " ")).toContain("Sie ersetzen keinen Anruf: Wenn es eilt, rufen Sie an.");
+      },
+    );
 
     it("are switched off only after the question, because every guest loses them", async () => {
       await show(now(true));
