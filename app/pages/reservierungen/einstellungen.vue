@@ -46,16 +46,47 @@ const stop = watch(
   { immediate: true },
 );
 
+/**
+ * Every answer has all settings, as they were when the plugin wrote it. Two requests can overlap, and nobody knows
+ * which one the plugin took first:
+ *
+ * | the answer                                  | the page                                                    |
+ * | ------------------------------------------- | ----------------------------------------------------------- |
+ * | to a request newer than the last one shown  | shows it                                                    |
+ * | to an older one                             | does not, it would turn a newer change back                 |
+ * | none, or refused                            | stays; an older one that comes later is shown               |
+ * | the last one of requests that overlapped    | reads once more: the older one may have been written last,  |
+ * |                                             | or a lost one all the same. The read counts as a request    |
+ * | that read fails                             | stays                                                       |
+ */
+let asked = 0;
+let shown = 0;
+let running = 0;
+let isUnsure = false;
+async function inOrder(request: () => Promise<ReservationSettings>) {
+  const number = ++asked;
+  if (running++) isUnsure = true;
+  try {
+    const answer = await request();
+    if (number > shown) {
+      shown = number;
+      data.value = answer;
+    }
+  } finally {
+    running--;
+    if (!running && isUnsure) {
+      isUnsure = false;
+      void inOrder(() => api<ReservationSettings>("/api/reservations/settings", { timeout: 30_000 })).catch(() => {});
+    }
+  }
+}
 const save = (key: string, body: object, done: string) =>
   saves.run(
     key,
-    async () => {
-      data.value = await api<ReservationSettings>("/api/reservations/setup/settings", {
-        method: "PATCH",
-        body,
-        timeout: 30_000,
-      });
-    },
+    () =>
+      inOrder(() =>
+        api<ReservationSettings>("/api/reservations/setup/settings", { method: "PATCH", body, timeout: 30_000 }),
+      ),
     done,
   );
 
@@ -353,12 +384,17 @@ const saveDurations = () =>
               Nachrichten bekommt nur, wer sie auf seinem Gerät erlaubt hat. Sie ersetzen keinen Anruf: Wenn es eilt,
               rufen Sie an.
             </li>
+            <li>Stornieren Sie einen Tisch, bekommt der Gast keine Nachricht: Rufen Sie an.</li>
             <li>Ihre Datenschutzerklärung muss die Nachrichten nennen. Ergänzen Sie das, bevor Sie einschalten.</li>
-            <li>Auch Ihr Shop muss die Nachrichten anbieten können. Ältere Versionen können das nicht.</li>
+            <li>
+              Auch Ihr Shop muss die Nachrichten anbieten, sonst bekommt niemand welche. Fragen Sie im Zweifel die
+              Person, die Ihren Shop technisch betreut.
+            </li>
           </ul>
           <div class="flex min-h-11 flex-wrap items-center gap-3">
             <Switch
               id="nachrichten"
+              class="aria-disabled:cursor-default aria-disabled:opacity-50"
               :model-value="data.messages"
               :aria-disabled="isSavingMessages"
               :aria-describedby="messagesHint"
