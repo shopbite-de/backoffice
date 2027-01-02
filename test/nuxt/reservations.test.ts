@@ -1647,6 +1647,7 @@ describe("the settings", () => {
       { upToPeople: null, minutes: 120 },
     ],
     deleteAfterDays: 30,
+    messages: null,
     lastDeletion: null,
     deletionOverdue: false,
     ...change,

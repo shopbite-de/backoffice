@@ -147,6 +147,8 @@ export interface ReservationSettings {
   mode: ReservationMode;
   /** null = the installed plugin does not know requests by guests, or the book is off */
   online: OnlineRequests | null;
+  /** guests can have messages about their table on their device; null = the plugin has none, or the book is off */
+  messages: boolean | null;
   durations: VisitDuration[];
   deleteAfterDays: number;
   /** when old reservations were deleted last, "Dienstag, 29. Dezember um 03:00 Uhr"; null = never yet */

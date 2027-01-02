@@ -9,6 +9,8 @@ const Body = z
   .strictObject({
     /** `online`: the book, and guests can ask for a table in the shop */
     mode: z.enum(["off", "book", "online"]).optional(),
+    /** messages to guests; the page sends it only when the settings have it, an older plugin refuses it */
+    messages: z.boolean().optional(),
     durations: z
       .array(z.strictObject({ upToPeople: z.number().int().min(1).max(500).nullable(), minutes: Minutes }))
       .min(1)
@@ -39,13 +41,14 @@ const Body = z
   .refine((b) => Object.keys(b).length > 0);
 
 export default defineEventHandler(async (event): Promise<ReservationSettings> => {
-  const { mode, ...rest } = await readValidBody(event, Body);
+  const { mode, messages, ...rest } = await readValidBody(event, Body);
   const channel = await currentSalesChannel(event);
   const answer = await reservationApi<SettingsAnswer>(event, channel, "/settings", {
     method: "PATCH",
-    body: { ...rest, ...(mode && { reservations: mode }) },
+    body: { ...rest, ...(mode && { reservations: mode }), ...(messages !== undefined && { push: messages }) },
   });
-  // the shop shows whether, for how many people and how far ahead guests can ask
-  if (mode || "daysAhead" in rest || "largestOnlineGroup" in rest) await purgeStorefronts(event, { layout: true });
+  // the shop shows whether, for how many people and how far ahead guests can ask, and whether it offers messages
+  if (mode || messages !== undefined || "daysAhead" in rest || "largestOnlineGroup" in rest)
+    await purgeStorefronts(event, { layout: true });
   return toSettings(answer, channel.timeZone);
 });

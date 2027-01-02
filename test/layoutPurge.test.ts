@@ -31,6 +31,10 @@ vi.stubGlobal("MAX_PREORDER_DAYS", 14);
 vi.stubGlobal("loadPreorderSettings", async () => ({ days: 0, choices: [], orders: [] }));
 vi.stubGlobal("refusalOfDays", () => null);
 vi.stubGlobal("preorderDaysOf", () => 3);
+vi.stubGlobal("toSettings", () => ({}));
+vi.stubGlobal("reservationApi", async () => {
+  if (failWrite) throw new Error("Shopware 500");
+});
 vi.stubGlobal("adminApi", async () => {
   if (failWrite) throw new Error("Shopware 500");
   return { orderingOpen: false, shippingMethods: [] };
@@ -43,6 +47,7 @@ type Handler = (event: never) => Promise<unknown>;
 const load = async (path: string) => (await import(path)).default as Handler;
 const writes: [string, Handler, unknown][] = [
   ["settings", await load("../server/api/settings/index.patch"), { orderingOpen: false }],
+  ["messages to guests", await load("../server/api/reservations/setup/settings.patch"), { messages: true }],
   ["pause until tonight", await load("../server/api/settings/index.patch"), { pauseUntilTonight: true }],
   ["days ahead", await load("../server/api/preorder-days/index.patch"), { days: 3, was: 0, told: 0 }],
   [
