@@ -1093,6 +1093,8 @@ describe("the settings", () => {
       expect(needs).toContain("auf seinem Gerät erlaubt");
       expect(needs).toContain("rufen Sie an");
       expect(needs).toContain("Datenschutzerklärung");
+      expect(needs).toContain("Stornieren Sie einen Tisch, bekommt der Gast keine Nachricht");
+      expect(needs).toContain("Auch Ihr Shop muss die Nachrichten anbieten, sonst bekommt niemand welche");
       expect(needs).not.toContain("Anfragen aus dem Shop sind gerade aus");
       server.data[PATCH] = () => now(true);
       await use();
@@ -1122,6 +1124,7 @@ describe("the settings", () => {
       server.data[PATCH] = () => refusal(502, "Shopware ist gerade nicht erreichbar");
       await use();
       expect(toggle()!.getAttribute("aria-disabled")).toBe("true");
+      expect(toggle()!.className).toContain("aria-disabled:opacity-50");
       expect(toggle()!.hasAttribute("disabled")).toBe(false);
       await use();
       answer();
@@ -1129,6 +1132,86 @@ describe("the settings", () => {
       expect(server.sent).toHaveLength(1);
       expect(isChecked()).toBe("false");
       expect(document.querySelector("[role=alert]")!.textContent).toContain("Shopware ist gerade nicht erreichbar");
+    });
+
+    describe("requests are switched off, and messages on before that is answered", () => {
+      const lost = () => new TypeError("lost");
+      const refused = () => refusal(502, "Shopware ist gerade nicht erreichbar");
+      /** The next request to `path` gets this answer when the test lets it. */
+      const late = (path: string, answer: unknown) => {
+        let end = () => {};
+        server.hold.set(path, new Promise<void>((resolve) => (end = resolve)));
+        server.data[path] = () => answer;
+        return async () => (end(), await settle());
+      };
+      const reads = () => server.calls.filter((c) => c.startsWith(`GET ${SETTINGS}`)).length;
+      const page = () => ({ requests: !text().includes("Anfragen einschalten"), messages: isChecked() === "true" });
+      /** `now(messages, requests)` in each answer */
+      async function both(older: unknown, newer: unknown, read: unknown) {
+        await show(now(false));
+        const first = late(PATCH, older);
+        await tap(body(), "Anfragen ausschalten");
+        const second = late(PATCH, newer);
+        await use();
+        expect(server.sent.map((s) => s.body)).toEqual([{ mode: "book" }, { messages: true }]);
+        return { first, second, third: late(SETTINGS, read), before: reads() };
+      }
+
+      it("the older answer comes last: it turns nothing back, and the page reads once more", async () => {
+        const { first, second, third, before } = await both(now(false, false), now(true, false), now(true, false));
+        await second();
+        expect(page()).toEqual({ requests: false, messages: true });
+        await first();
+        expect(page()).toEqual({ requests: false, messages: true });
+        await third();
+        expect(page()).toEqual({ requests: false, messages: true });
+        // one save alone needs no read
+        server.hold.clear();
+        await tap(body(), "Frist speichern");
+        expect(reads() - before).toBe(1);
+      });
+
+      it.each<[string, "first" | "second", unknown, unknown, ReservationSettings]>([
+        ["the older one was written last and comes first", "first", now(true, false), now(true), now(true, false)],
+        ["the older one was written last and comes last", "second", now(true, false), now(true), now(true, false)],
+        ["the newer one is refused, before the older one", "second", now(false, false), refused, now(false, false)],
+        ["the newer one is refused, after the older one", "first", now(false, false), refused, now(false, false)],
+        ["the newer one is lost, but was stored", "second", now(false, false), lost, now(true, false)],
+        ["the older one is lost, but was stored", "first", lost, now(true), now(true, false)],
+      ])("%s: in the end the page shows what is stored", async (_, order, older, newer, stored) => {
+        const made = (answer: unknown) => (typeof answer === "function" ? answer() : answer);
+        const saves = await both(made(older), made(newer), stored);
+        await saves[order]();
+        await saves[order === "first" ? "second" : "first"]();
+        await saves.third();
+        expect(page()).toEqual({ requests: stored.online!.isOn, messages: stored.messages });
+        expect(reads() - saves.before).toBe(1);
+      });
+
+      it("the newer one is refused: the older answer counts, also when the read fails", async () => {
+        const { first, second, third, before } = await both(now(false, false), refused(), refusal(403, "nein"));
+        await second();
+        expect(page()).toEqual({ requests: true, messages: false });
+        await first();
+        await third();
+        expect(page()).toEqual({ requests: false, messages: false });
+        expect(reads() - before).toBe(1);
+      });
+
+      it("a save while the page reads is not turned back by that read, and is read once more", async () => {
+        const { first, second, third, before } = await both(now(false, false), refused(), now(false, false));
+        await second();
+        await first();
+        server.hold.delete(PATCH);
+        server.data[PATCH] = () => now(true, false);
+        await use();
+        server.hold.delete(SETTINGS);
+        server.data[SETTINGS] = () => now(true, false);
+        expect(page()).toEqual({ requests: false, messages: true });
+        await third();
+        expect(page()).toEqual({ requests: false, messages: true });
+        expect(reads() - before).toBe(2);
+      });
     });
 
     it("the answer shows what somebody else has changed meanwhile", async () => {
